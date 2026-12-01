@@ -23,13 +23,16 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_QWORD, REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE,
     RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyW, RegGetValueW,
     RegSetValueExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{PCWSTR, w};
+use windows::core::{PCSTR, PCWSTR, w};
 
 use crate::update::{
     self, InstallSource, LocalEndpoint, Session, Store, StoredValues, UpdateValues, Version,
@@ -310,6 +313,39 @@ fn windows_install() -> WindowsInstall {
     }
 }
 
+/// Every `WinHTTP` function the request calls, NUL-terminated.
+const WINHTTP_FUNCTIONS: [&[u8]; 11] = [
+    b"WinHttpCloseHandle\0",
+    b"WinHttpConnect\0",
+    b"WinHttpOpen\0",
+    b"WinHttpOpenRequest\0",
+    b"WinHttpQueryDataAvailable\0",
+    b"WinHttpQueryHeaders\0",
+    b"WinHttpReadData\0",
+    b"WinHttpReceiveResponse\0",
+    b"WinHttpSendRequest\0",
+    b"WinHttpSetOption\0",
+    b"WinHttpSetTimeouts\0",
+];
+
+/// `winhttp.dll` is delay-loaded by name. It is loaded here from System32
+/// only, so a copy beside the executable is never used, and every function
+/// the request calls is looked up, so the delay-load helper finds them all
+/// and never raises an exception on the request's thread. The module stays
+/// loaded for the process. False means no request.
+fn winhttp_loaded() -> bool {
+    // SAFETY: A fixed system DLL name with the System32-only search flag.
+    let Ok(module) =
+        (unsafe { LoadLibraryExW(w!("winhttp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) })
+    else {
+        return false;
+    };
+    WINHTTP_FUNCTIONS.iter().all(|name| {
+        // SAFETY: The module is loaded and each name is NUL-terminated ASCII.
+        unsafe { GetProcAddress(module, PCSTR(name.as_ptr())) }.is_some()
+    })
+}
+
 /// Closes a `WinHTTP` handle when it goes out of scope.
 struct Internet(*mut c_void);
 
@@ -330,15 +366,21 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// One GET: a fixed User-Agent and Accept header, no cookie, no redirect
-/// followed, no automatic logon with the user's credentials, the system's
-/// proxy settings, and a total deadline of `update::TIMEOUT_SECONDS` from
-/// the start, whatever the stage. Returns the body of a 200 answer of at
-/// most `update::MAXIMUM_RESPONSE_BYTES`, or nothing.
+/// followed, no automatic logon with the user's credentials, and the
+/// system's proxy settings. Before each blocking step `WinHTTP`'s time-outs
+/// are set to what is left of `update::TIMEOUT_SECONDS` from the start;
+/// inside `WinHttpSendRequest`, resolving, connecting and sending each get
+/// the time left then, so the thread can run past the deadline, but no
+/// answer is read or returned after it. Returns the body of a 200 answer of
+/// at most `update::MAXIMUM_RESPONSE_BYTES`, or nothing.
 #[allow(
     clippy::too_many_lines,
     reason = "one request reads top to bottom, each step bounded by the deadline"
 )]
 fn request(endpoint: Option<&LocalEndpoint>) -> Option<Vec<u8>> {
+    if !winhttp_loaded() {
+        return None;
+    }
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_secs(u64::from(update::TIMEOUT_SECONDS));
     // What is left of the deadline for the next step, in milliseconds.
