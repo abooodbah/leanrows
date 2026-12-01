@@ -49,6 +49,9 @@ impl XlsxRowLimits {
 pub struct XlsxCell {
     text: Vec<u8>,
     truncated: bool,
+    /// The stored number of a numeric cell whose text is a date or time,
+    /// kept only for a sort.
+    serial: Option<Vec<u8>>,
 }
 
 impl XlsxCell {
@@ -68,6 +71,12 @@ impl XlsxCell {
     #[must_use]
     pub const fn is_truncated(&self) -> bool {
         self.truncated
+    }
+
+    /// The stored number behind a date or time shown as text, when the row
+    /// was read for a sort.
+    pub(crate) fn serial(&self) -> Option<&[u8]> {
+        self.serial.as_deref()
     }
 }
 
@@ -106,6 +115,57 @@ impl XlsxRow {
     #[must_use]
     pub const fn is_truncated(&self) -> bool {
         self.truncated
+    }
+
+    /// Appends the row as a sort's row file keeps it: one flag byte (1 when
+    /// the row is truncated), the cell count as a little-endian `u32`, and
+    /// for each cell its text length as a little-endian `u32`, with the top
+    /// bit set when the cell is truncated, then its text.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Option<()> {
+        out.push(u8::from(self.truncated));
+        out.extend_from_slice(&u32::try_from(self.cells.len()).ok()?.to_le_bytes());
+        for cell in &self.cells {
+            let length = u32::try_from(cell.text.len())
+                .ok()
+                .filter(|length| *length < 1 << 31)?;
+            let flag = if cell.truncated { 1 << 31 } else { 0 };
+            out.extend_from_slice(&(length | flag).to_le_bytes());
+            out.extend_from_slice(&cell.text);
+        }
+        Some(())
+    }
+
+    /// Reads back a row written by `encode` as row `index`. `None` when the
+    /// bytes are not such a row.
+    pub(crate) fn decode(index: u64, bytes: &[u8]) -> Option<Self> {
+        let (flag, mut rest) = bytes.split_first()?;
+        let word = |rest: &mut &[u8]| -> Option<u32> {
+            let (head, tail) = rest.split_first_chunk::<4>()?;
+            *rest = tail;
+            Some(u32::from_le_bytes(*head))
+        };
+        let count = usize::try_from(word(&mut rest)?).ok()?;
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(count.min(rest.len() / 4)).ok()?;
+        for _ in 0..count {
+            let header = word(&mut rest)?;
+            let length = usize::try_from(header & !(1 << 31)).ok()?;
+            let (text, tail) = rest.split_at_checked(length)?;
+            rest = tail;
+            cells.push(XlsxCell {
+                text: text.to_vec(),
+                truncated: header & (1 << 31) != 0,
+                serial: None,
+            });
+        }
+        if !rest.is_empty() || *flag > 1 {
+            return None;
+        }
+        Some(Self {
+            index,
+            cells,
+            truncated: *flag == 1,
+        })
     }
 }
 
@@ -264,6 +324,8 @@ struct RowBuilder<'a> {
     limits: XlsxRowLimits,
     row: XlsxRow,
     row_bytes: usize,
+    /// Keep the stored number of dates and times shown as text, for a sort.
+    keep_serials: bool,
 }
 
 impl RowBuilder<'_> {
@@ -298,7 +360,18 @@ impl RowBuilder<'_> {
         self.row.cells.push(XlsxCell {
             text: kept.to_vec(),
             truncated,
+            serial: None,
         });
+    }
+
+    /// Records the stored number behind the date or time just placed in
+    /// `column`, when the row is read for a sort.
+    fn keep_serial(&mut self, column: u32, stored: &[u8]) {
+        if self.keep_serials
+            && let Some(cell) = self.row.cells.get_mut(column as usize)
+        {
+            cell.serial = Some(stored.to_vec());
+        }
     }
 }
 
@@ -605,7 +678,10 @@ impl SheetCursor {
                         .ok_or(XlsxError::StyleIndex { row })?
                 };
                 match serial_text(value, kind, context.date1904) {
-                    Some(text) => builder.place(cell.column, text.as_bytes(), false),
+                    Some(text) => {
+                        builder.place(cell.column, text.as_bytes(), false);
+                        builder.keep_serial(cell.column, value);
+                    }
                     None => builder.place(cell.column, value, cell.value_truncated),
                 }
             }
@@ -859,6 +935,7 @@ impl XlsxSheetScan {
             limits,
             row: XlsxRow::default(),
             row_bytes: 0,
+            keep_serials: false,
         };
         let mut rows: Vec<XlsxRow> = Vec::new();
         rows.try_reserve_exact(max_rows.min(1_024))
@@ -894,6 +971,127 @@ impl XlsxSheetScan {
             rows,
             reached_end,
         })
+    }
+}
+
+/// Reads a sheet's rows in order from the first, for a sort: every row up
+/// to the last stored one, with rows that are not stored given as empty
+/// rows, so row numbers match the sheet. Dates and times keep their stored
+/// number. After the last row the rest of the part is read, so its size and
+/// CRC-32 are checked as a full scan checks them.
+pub struct XlsxRowReader {
+    cursor: SheetCursor,
+    limits: XlsxRowLimits,
+    next_index: u64,
+    pending: Option<XlsxRow>,
+    finished: bool,
+    compressed_total: u64,
+}
+
+impl std::fmt::Debug for XlsxRowReader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("XlsxRowReader")
+            .field("next_index", &self.next_index)
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
+impl XlsxRowReader {
+    /// Starts reading `sheet` from its first row with the display `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`XlsxError`] when the sheet is not a readable worksheet.
+    pub fn new<R: PositionedRead + ?Sized>(
+        source: &R,
+        workbook: &XlsxWorkbook,
+        sheet: usize,
+        limits: XlsxRowLimits,
+    ) -> Result<Self, XlsxError> {
+        let stream = workbook.open_sheet_stream(source, sheet)?;
+        let workbook_limits = workbook.limits();
+        Ok(Self {
+            cursor: SheetCursor::new(
+                stream,
+                workbook_limits.max_tag_bytes,
+                workbook_limits.max_cell_bytes,
+            ),
+            limits,
+            next_index: 0,
+            pending: None,
+            finished: false,
+            compressed_total: stream_compressed_total(workbook, sheet),
+        })
+    }
+
+    /// The next row, or `None` once the last stored row has been given and
+    /// the part has been read to its end and checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`XlsxError`] for malformed sheet data, a failed size or
+    /// CRC-32 check, a cancelled generation, or a read failure.
+    pub fn next_row<R: PositionedRead + ?Sized>(
+        &mut self,
+        source: &R,
+        workbook: &XlsxWorkbook,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<Option<XlsxRow>, XlsxError> {
+        loop {
+            if let Some(pending) = &self.pending {
+                let row = if pending.index > self.next_index {
+                    XlsxRow {
+                        index: self.next_index,
+                        ..XlsxRow::default()
+                    }
+                } else {
+                    self.pending.take().unwrap_or_default()
+                };
+                self.next_index += 1;
+                return Ok(Some(row));
+            }
+            if self.finished {
+                return Ok(None);
+            }
+            let mut builder = RowBuilder {
+                context: &workbook.context,
+                limits: self.limits,
+                row: XlsxRow::default(),
+                row_bytes: 0,
+                keep_serials: true,
+            };
+            if self
+                .cursor
+                .next_row(source, Some((&mut builder, 0)), token, generation)?
+                .is_some()
+            {
+                self.pending = Some(builder.row);
+            } else {
+                self.cursor.drain(source, token, generation)?;
+                self.finished = true;
+            }
+        }
+    }
+
+    /// Compressed bytes of the sheet part read so far.
+    #[must_use]
+    pub const fn compressed_read(&self) -> u64 {
+        self.cursor.stream.consumed()
+    }
+
+    /// Uncompressed bytes of the sheet part read so far.
+    #[must_use]
+    pub const fn produced(&self) -> u64 {
+        self.cursor.stream.produced()
+    }
+
+    /// Compressed size of the sheet part.
+    #[must_use]
+    pub const fn compressed_total(&self) -> u64 {
+        self.compressed_total
     }
 }
 

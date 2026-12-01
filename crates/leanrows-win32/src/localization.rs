@@ -315,7 +315,6 @@ pub const MESSAGE_KEYS: &[&str] = &[
     "error_untrusted",
     "error_cancelled",
     "error_find_xlsx",
-    "error_sort_xlsx",
     "copy_too_many",
     "copy_range",
     "copy_not_cached",

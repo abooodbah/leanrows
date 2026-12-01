@@ -119,7 +119,11 @@ shared-string table is kept in memory within a 256 MiB text limit. Formulas
 are not evaluated and external relationships are not followed. The cell-text
 rules and limits are in [XLSX cell text](XLSX.md), and the decision is
 [ADR 0004](adr/0004-read-only-xlsx-workbooks.md). Find is not available for
-workbooks.
+workbooks. A sort cannot re-read scattered rows from the checkpoints in time,
+so it reads the sheet once, in order, into three files in its sort folder:
+each row's key as a one-column CSV, each row's shown cells, and each row's
+offset. The CSV sort below sorts the keys, and a sorted page reads its rows
+from the row file.
 
 JSONL and NDJSON are deliberately line-oriented in 0.7. The viewer does not
 validate every line as JSON, infer a schema, or build a JSON tree. Log and text
@@ -244,8 +248,9 @@ The inverse map is built in sequence rather than one row at a time: each
 (row, rank) pair goes to the bucket for its block of 524,288 rows in a
 temporary 16-byte-per-row file, and each bucket is then placed in memory
 (4 MiB) and written to the map in 64 KiB pieces.
-The worker reads only the bounded current viewport by exact source spans. Cache
-and accessibility lookup use display ranks; Row cells keep source numbers.
+The worker reads only the bounded current viewport by exact source spans, or,
+for a sorted worksheet, by row offsets in the sort's row file. Cache and
+accessibility lookup use display ranks; Row cells keep source numbers.
 Find remains in source order and uses the inverse map to reveal its result.
 
 A process-wide coordinator admits one active sort; each tab cancels only its

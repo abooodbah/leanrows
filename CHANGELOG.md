@@ -37,6 +37,15 @@ All notable changes to LeanRows are recorded in this file. The format follows
 - More > Encoding chooses UTF-8 or Windows-1252 for an open text file. The file
   opens again in the same tab, and Reload keeps the choice. The file is not
   changed. UTF-16 and other encodings are not read yet.
+- `.xlsx` sheets can be sorted like CSV files: by a column, in text or numeric
+  order, ascending or descending, with Restore source order and Cancel sort.
+  Text order uses the text LeanRows shows. Numeric order uses the stored number
+  of numeric cells, so dates, times and date-times sort in time order; booleans,
+  errors and other text follow the numbers, and empty cells come last. The sort
+  reads the sheet once and keeps each row's shown text in its temporary files,
+  so a sorted sheet scrolls without decompressing the workbook again. The files
+  count against the 8 GiB sort quota and are deleted when the sort is cancelled
+  or restored, or the sheet is switched, reloaded or closed.
 
 ### Fixed
 

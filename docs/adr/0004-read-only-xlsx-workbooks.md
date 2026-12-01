@@ -47,6 +47,26 @@ text, one worksheet at a time.
   is larger and must be decompressed and tokenized.
 - Literal Find does not work on workbooks, because it searches raw file bytes.
 
+## Amendment: sorting a worksheet (2026-12-01)
+
+A sorted view shows rows from all over the sheet, and a row can only be read
+by inflating forward from the nearest of at most 32 checkpoints. Measured on
+the 120,001-row fixture, reading 128 scattered rows that way took 636 to
+723 ms; reading them from a file of shown row text took 0.19 ms.
+
+- A sort reads the shown sheet once, in order, with the display bounds, and
+  writes each row's key, shown cells and offset to temporary files in the
+  sort folder. The CSV sort sorts the keys; a sorted page reads its rows from
+  the row file.
+- The files count against the 8 GiB sort quota and are deleted with the sort.
+  The reader is charged to the 16 MiB sort ledger and released before the CSV
+  sort reserves its own buffers.
+- Text order uses the shown text. Numeric order uses the stored number of
+  numeric cells, so dates and times sort by their serial. The rules are in
+  `docs/XLSX.md`.
+- Consequence: the shown text of a sorted sheet is on disk in the sort folder
+  until the sort ends, at most 4 KiB of text per row.
+
 ## Validation
 
 `crates/leanrows-core/tests/xlsx_fixtures.rs` checks the documented text

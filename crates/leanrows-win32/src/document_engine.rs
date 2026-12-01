@@ -822,13 +822,13 @@ impl DocumentEngine {
         })
     }
 
-    /// Clones the retained read-only handle for a column sort, as `query_plan`
-    /// does for Find. Workbooks cannot be sorted yet.
-    pub(crate) fn sort_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
-        if matches!(self.content, DocumentContent::Xlsx(_)) {
-            return Err(DocumentEngineError::SortUnavailable);
+    /// The workbook, the shown sheet and the retained handle, for a sort of
+    /// the sheet on the document worker. `None` for text documents.
+    pub(crate) const fn xlsx_sort_parts(&self) -> Option<(&FileSource, &XlsxWorkbook, usize)> {
+        match &self.content {
+            DocumentContent::Xlsx(xlsx) => Some((&self.source, &xlsx.workbook, xlsx.scan.sheet())),
+            DocumentContent::Text { .. } => None,
         }
-        self.query_plan()
     }
 
     /// Clones the retained read-only handle for a literal-query session.
@@ -941,7 +941,9 @@ impl DocumentEngine {
                 encoding.encoding,
                 scan,
             ),
-            DocumentContent::Xlsx(_) => return Err(DocumentEngineError::SortUnavailable),
+            DocumentContent::Xlsx(_) => {
+                return self.xlsx_snapshot_ordered(order, first_row, token, generation);
+            }
         };
         self.verify_source(true)?;
         let count = usize::try_from(order.len().saturating_sub(first_row))
@@ -986,6 +988,49 @@ impl DocumentEngine {
             columns: UiColumnLayout::new(column_kind, data_columns)?,
             reached_eof: first_row.saturating_add(count as u64) >= order.len(),
             diagnostic: scan.diagnostic(),
+            hidden: self.hidden,
+        })
+    }
+
+    /// A page of a sorted worksheet: each rank's row is read back from the
+    /// sort's row file, not from the workbook, and built as the unsorted
+    /// view builds it, hidden columns included.
+    fn xlsx_snapshot_ordered(
+        &self,
+        order: &leanrows_core::SortedOrder,
+        first_row: u64,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<UiRowSnapshot, DocumentEngineError> {
+        self.verify_source(true)?;
+        let count = usize::try_from(order.len().saturating_sub(first_row))
+            .unwrap_or(usize::MAX)
+            .min(MAX_VIEWPORT_ROWS);
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count)
+            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+        let mut data_columns = 0;
+        for index in 0..count {
+            if token.is_cancelled(generation) {
+                return Err(DocumentEngineError::Cancelled);
+            }
+            let rank = first_row
+                + u64::try_from(index).map_err(|_| DocumentEngineError::ArithmeticOverflow)?;
+            let source = order.xlsx_row(rank).map_err(|e| DocumentEngineError::Io {
+                operation: "read sorted sheet row",
+                source: io::Error::other(e),
+            })?;
+            let mut row = build_xlsx_row(&source, self.hidden)?;
+            row.display_rank = rank;
+            data_columns = data_columns.max(row.data_columns());
+            rows.push(row);
+        }
+        Ok(UiRowSnapshot {
+            first_row,
+            rows,
+            columns: UiColumnLayout::new(UiColumnKind::Cells, data_columns)?,
+            reached_eof: first_row.saturating_add(count as u64) >= order.len(),
+            diagnostic: None,
             hidden: self.hidden,
         })
     }
@@ -2077,7 +2122,6 @@ pub(crate) enum DocumentEngineError {
     Projection(FieldProjectionError),
     Xlsx(XlsxError),
     FindUnavailable,
-    SortUnavailable,
 }
 
 impl From<BudgetError> for DocumentEngineError {
@@ -2159,9 +2203,6 @@ impl fmt::Display for DocumentEngineError {
             Self::Xlsx(error) => write!(formatter, "workbook: {error}"),
             Self::FindUnavailable => {
                 formatter.write_str(crate::localization::english().error_find_xlsx)
-            }
-            Self::SortUnavailable => {
-                formatter.write_str(crate::localization::english().error_sort_xlsx)
             }
         }
     }
@@ -2480,7 +2521,6 @@ mod tests {
 
         let semicolon = ViewportFormat::Delimited(Separator::Semicolon.dialect());
         assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
-        assert_eq!(engine.sort_plan()?.into_parts().1, semicolon);
 
         let mut hidden = crate::columns::HiddenColumns::NONE;
         assert!(hidden.hide(2, 3));
@@ -2947,14 +2987,86 @@ mod tests {
         Ok(())
     }
 
+    /// Sorts the shown sheet with the session the worker uses and returns
+    /// the first three sorted rows as row number and cells A and B.
+    fn sorted_xlsx_rows(
+        engine: &DocumentEngine,
+        request: leanrows_core::SortRequest,
+    ) -> Result<Vec<Vec<String>>, String> {
+        use leanrows_core::{
+            SortConfig, SortPhase, SortResources, ViewportFormat, XlsxSortSession,
+        };
+        let (source, workbook, sheet) = engine
+            .xlsx_sort_parts()
+            .ok_or_else(|| "the workbook offers nothing to sort".to_owned())?;
+        let folder = TempFixture::directory("sort").map_err(|e| e.to_string())?;
+        let token = CancellationToken::new();
+        let mut session = XlsxSortSession::new(
+            source,
+            workbook,
+            sheet,
+            SortConfig {
+                format: ViewportFormat::Lines,
+                encoding: leanrows_core::TextEncoding::Utf8,
+                request,
+                batch_capacity: 8192,
+                merge_fan_in: 64,
+                step_bytes: 64 * 1024,
+            },
+            SortResources::new(16 * 1024 * 1024, 1 << 30),
+            folder.path(),
+        )
+        .map_err(|e| e.to_string())?;
+        while session
+            .advance(source, workbook, &token, token.snapshot())
+            .map_err(|e| e.to_string())?
+            .phase
+            != SortPhase::Complete
+        {}
+        let order = session.into_order().map_err(|e| e.to_string())?;
+        let page = engine
+            .snapshot_ordered(&order, 0, &token, token.snapshot())
+            .map_err(|e| e.to_string())?;
+        (0..3)
+            .map(|row| {
+                (0..3)
+                    .map(|column| cell_text(&page, row, column).map_err(|e| e.to_string()))
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
-    fn xlsx_sort_is_refused_with_its_own_message() -> Result<(), Box<dyn std::error::Error>> {
-        let (engine, _) = open_xlsx("libreoffice-document-smoke.xlsx", None)?;
-        let refused = engine.sort_plan();
-        assert!(matches!(refused, Err(DocumentEngineError::SortUnavailable)));
+    fn xlsx_sorted_pages_show_sheet_rows_and_keep_hidden_columns_empty()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut engine, _) = open_xlsx("openpyxl-features.xlsx", None)?;
+        let request = leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        // Column B of `Types` in text order starts with the empty cell of
+        // row 16, then `#DIV/0!` (row 15) and `-1` (row 24).
+        let rows = |values: [[&str; 3]; 3]| -> Result<Vec<Vec<String>>, String> {
+            Ok(values
+                .iter()
+                .map(|row| row.iter().map(|text| (*text).to_owned()).collect())
+                .collect())
+        };
         assert_eq!(
-            DocumentEngineError::SortUnavailable.to_string(),
-            "Sorting is not available for .xlsx workbooks yet"
+            sorted_xlsx_rows(&engine, request),
+            rows([
+                ["16", "formula without cached value", ""],
+                ["15", "error", "#DIV/0!"],
+                ["24", "negative serial", "-1"],
+            ])
+        );
+        let mut hidden = crate::columns::HiddenColumns::NONE;
+        assert!(hidden.hide(1, 2));
+        engine.set_hidden_columns(hidden);
+        assert_eq!(
+            sorted_xlsx_rows(&engine, request),
+            rows([["16", "", ""], ["15", "", "#DIV/0!"], ["24", "", "-1"]])
         );
         Ok(())
     }

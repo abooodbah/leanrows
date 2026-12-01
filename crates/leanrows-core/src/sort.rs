@@ -4,12 +4,14 @@ mod inverse;
 mod key;
 mod session;
 mod storage;
+mod xlsx;
 use crate::{TextEncoding, ViewportFormat};
 pub use session::SortSession;
 use std::{fmt, io};
 pub use storage::{
     SortMemoryReservation, SortResources, SortedOrder, SortedRecord, recover_stale_sort_files,
 };
+pub use xlsx::XlsxSortSession;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SortMode {
     Text,
@@ -65,6 +67,9 @@ pub enum SortError {
     InvalidScratch,
     InvalidConfig,
     Scan(crate::ScanError),
+    /// The worksheet being sorted could not be read. Boxed, so the error
+    /// type, which sort steps return for every key byte, stays two words.
+    Xlsx(Box<crate::XlsxError>),
 }
 impl fmt::Display for SortError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -78,6 +83,7 @@ impl fmt::Display for SortError {
             Self::InvalidScratch => f.write_str("sort scratch data is invalid"),
             Self::InvalidConfig => f.write_str("sort resource configuration is invalid"),
             Self::Scan(e) => write!(f, "sort record scan failed: {e}"),
+            Self::Xlsx(e) => write!(f, "sort sheet read failed: {e}"),
         }
     }
 }

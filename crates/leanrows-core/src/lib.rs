@@ -52,13 +52,14 @@ pub use session::{
 pub use snapshot::{SourceChange, SourceFingerprint, SourceIdentity, SourceRevision};
 pub use sort::{
     SortConfig, SortDirection, SortError, SortMemoryReservation, SortMode, SortPhase, SortRequest,
-    SortResources, SortSession, SortStep, SortedOrder, SortedRecord, recover_stale_sort_files,
+    SortResources, SortSession, SortStep, SortedOrder, SortedRecord, XlsxSortSession,
+    recover_stale_sort_files,
 };
 pub use source::{FileSource, PositionedRead};
 pub use types::{Checkpoint, RecordSpan, SpanError};
 pub use viewport::{RecordPreview, Viewport, ViewportError, ViewportFormat, read_viewport};
 pub use xlsx::{
     XLSX_MAX_COLUMNS, XLSX_MAX_ROWS, XlsxCell, XlsxError, XlsxLimits, XlsxRow, XlsxRowLimits,
-    XlsxRows, XlsxScanProgress, XlsxScanStatus, XlsxScanStep, XlsxSheet, XlsxSheetScan,
-    XlsxSheetVisibility, XlsxWorkbook,
+    XlsxRowReader, XlsxRows, XlsxScanProgress, XlsxScanStatus, XlsxScanStep, XlsxSheet,
+    XlsxSheetScan, XlsxSheetVisibility, XlsxWorkbook,
 };

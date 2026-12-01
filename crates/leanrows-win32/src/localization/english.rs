@@ -248,7 +248,6 @@ pub(super) const TABLE: Strings = Strings {
     error_untrusted: "the open document snapshot is no longer trustworthy; reload it to continue",
     error_cancelled: "the document operation was cancelled",
     error_find_xlsx: "Find is not available for .xlsx workbooks yet",
-    error_sort_xlsx: "Sorting is not available for .xlsx workbooks yet",
     accessible_row: "Row {row}",
     accessible_column: "; Column {number}: ",
     accessible_preview: "; Preview: ",

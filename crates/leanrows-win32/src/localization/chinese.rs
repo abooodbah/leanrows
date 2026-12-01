@@ -248,7 +248,6 @@ pub(super) const TABLE: Strings = Strings {
     error_untrusted: "打开的文档快照已不再可信；请重新加载以继续",
     error_cancelled: "文档操作已取消",
     error_find_xlsx: "暂不支持在 .xlsx 工作簿中查找",
-    error_sort_xlsx: "暂不支持对 .xlsx 工作簿排序",
     accessible_row: "第 {row} 行",
     accessible_column: "; 第 {number} 列：",
     accessible_preview: "; 预览：",

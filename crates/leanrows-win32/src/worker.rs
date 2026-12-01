@@ -27,7 +27,9 @@ use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{
     AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome,
 };
-use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding};
+use leanrows_core::{
+    SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding, XlsxSortSession,
+};
 
 const PROGRESS_EVENT_BYTES: u64 = 4 * 1_024 * 1_024;
 const QUERY_READ_BYTES: usize = 64 * 1_024;
@@ -622,7 +624,7 @@ struct ActiveSort {
     serial: u64,
     request: SortRequest,
     generation: CancellationGeneration,
-    session: Option<SortSession<DocumentQuerySource>>,
+    session: Option<sorting::SortWork>,
     source_memory: Option<leanrows_core::SortMemoryReservation>,
     permit: Option<SortPermit>,
     last_emit: std::time::Instant,
@@ -1909,6 +1911,54 @@ mod tests {
         Ok(())
     }
 
+    /// Times a sort of a worksheet and then sorted pages far apart, through
+    /// the worker as the window asks for them. Prints one JSON line.
+    #[test]
+    #[ignore = "benchmark: set LEANROWS_XLSX_PAGE_BENCHMARK_FILE and run with --ignored"]
+    fn xlsx_sorted_page_benchmark_from_environment() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = std::env::var_os("LEANROWS_XLSX_PAGE_BENCHMARK_FILE") else {
+            return Ok(());
+        };
+        let column = std::env::var("LEANROWS_XLSX_PAGE_BENCHMARK_COLUMN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let worker = Worker::start(Arc::new(|| {}))?;
+        let serial = worker.submit_path(PathBuf::from(path));
+        let indexed = wait_complete(&worker, Duration::from_mins(30))?;
+        let rows = indexed.progress.available_rows;
+        let started = Instant::now();
+        let sort_serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let sort_ms = match sorted_row_numbers(&worker, sort_serial, 1) {
+            Ok(_) => started.elapsed().as_millis(),
+            Err(error) => return Err(io::Error::other(error).into()),
+        };
+        let mut pages = Vec::new();
+        for first_row in [rows / 2, rows / 7, rows.saturating_sub(128), rows / 3, 128] {
+            let started = Instant::now();
+            assert!(worker.request_viewport(serial, first_row));
+            loop {
+                let event = wait_event(&worker, Duration::from_mins(1))?;
+                if event.cache_first_row == first_row && event.cached_rows > 0 {
+                    break;
+                }
+            }
+            pages.push(format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0));
+        }
+        let resources = crate::sort_coordinator::SortCoordinator::shared().resources();
+        println!(
+            "{{\"schema\":\"leanrows.worker-xlsx-page-benchmark\",\"version\":1,\"rows\":{rows},\"sort_ms\":{sort_ms},\"page_ms\":[{}],\"managed_peak_bytes\":{},\"scratch_peak_bytes\":{}}}",
+            pages.join(","),
+            resources.memory_peak(),
+            resources.disk_peak()
+        );
+        Ok(())
+    }
+
     #[test]
     fn sorted_worker_preserves_source_numbers_and_search_reveal()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2293,6 +2343,154 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        Ok(())
+    }
+
+    /// A workbook replaced on disk after it was opened, even by a copy with
+    /// the same size and bytes, fails its sort instead of being shown sorted:
+    /// the check on the user's file compares more than the size.
+    #[test]
+    fn a_sort_of_a_replaced_workbook_fails_instead_of_publishing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx"),
+        )?;
+        let fixture = TempFixture::file("xlsx", &bytes)?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(fixture.path().to_path_buf());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let replacement = fixture.path().with_extension("new");
+        fs::write(&replacement, &bytes)?;
+        // On Windows another process, such as a virus scanner reading the
+        // workbook just written, can hold it open for a moment and refuse
+        // the rename; try again for up to two seconds.
+        let mut tries = 0;
+        loop {
+            match fs::rename(&replacement, fixture.path()) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => break result?,
+            }
+        }
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let outcome = sorted_row_numbers(&worker, serial, 1);
+        assert!(
+            matches!(&outcome, Err(text) if text != "sort timed out"),
+            "{outcome:?}"
+        );
+        Ok(())
+    }
+
+    /// Waits for sort `serial` to finish and returns the row numbers of the
+    /// first `rows` rows shown, or the sort's error.
+    fn sorted_row_numbers(worker: &Worker, serial: u64, rows: u64) -> Result<Vec<String>, String> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(event) = worker.poll()
+                && let Some(sort) = event.sort.as_ref().filter(|s| s.serial == serial)
+            {
+                if let Some(error) = &sort.error {
+                    return Err(error.clone());
+                }
+                if sort.phase == leanrows_core::SortPhase::Complete {
+                    return (0..rows)
+                        .map(|row| cell_text(&event, row, 0).map_err(|e| e.to_string()))
+                        .collect();
+                }
+            }
+            if Instant::now() > deadline {
+                return Err("sort timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn xlsx_sheets_sort_restore_and_drop_the_sort_on_a_sheet_switch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx");
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(path.clone());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let numbers = |values: &[&str]| -> Result<Vec<String>, String> {
+            Ok(values.iter().map(|value| (*value).to_owned()).collect())
+        };
+        // Column B of `Types` in numeric order: -1 (row 24), -1.5e-10
+        // (row 5), the date serial 0 (row 23).
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Numeric,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 3),
+            numbers(&["24", "5", "23"])
+        );
+        let serial = worker.request_sort(None);
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 3),
+            numbers(&["1", "2", "3"])
+        );
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Descending,
+        }));
+        // Column A descending: "whitespace" (row 17) comes first.
+        assert_eq!(sorted_row_numbers(&worker, serial, 1), numbers(&["17"]));
+        // Another sheet opens unsorted: the sort went with the old one.
+        worker.submit_path_choices(
+            path,
+            crate::document_engine::OpenChoices {
+                sheet: Some(3),
+                ..crate::document_engine::OpenChoices::default()
+            },
+        );
+        let event = wait_complete(&worker, Duration::from_secs(5))?;
+        assert!(event.sort.is_none());
+        assert_eq!(cell_text(&event, 0, 0)?, "1");
+        assert_eq!(cell_text(&event, 0, 1)?, "second visible sheet");
+        Ok(())
+    }
+
+    /// A Windows-1252 `.csv` sorts by the characters its bytes stand for, in
+    /// both directions, through the same sort setup as a workbook. Byte
+    /// order would give z, \x80, \x81, \x8E, \xC9.
+    #[test]
+    fn a_windows_1252_csv_sorts_by_its_decoded_text() -> Result<(), Box<dyn std::error::Error>> {
+        // Rows: 1 euro sign (0x80), 2 E with acute (0xC9), 3 z, 4 Z with
+        // caron (0x8E), 5 the undefined byte 0x81 (sorts as U+0081).
+        let fixture = TempFixture::file("csv", b"\x80\n\xC9\nz\n\x8E\n\x81\n")?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(fixture.path().to_path_buf());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let numbers = |values: &[&str]| -> Result<Vec<String>, String> {
+            Ok(values.iter().map(|value| (*value).to_owned()).collect())
+        };
+        let mut request = leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        let serial = worker.request_sort(Some(request));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 5),
+            numbers(&["3", "5", "2", "4", "1"])
+        );
+        request.direction = leanrows_core::SortDirection::Descending;
+        let serial = worker.request_sort(Some(request));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 5),
+            numbers(&["1", "4", "2", "5", "3"])
+        );
         Ok(())
     }
 
