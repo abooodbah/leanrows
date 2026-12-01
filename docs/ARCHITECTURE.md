@@ -290,7 +290,10 @@ commands, a spreadsheet formula, a file path, a URL, or executable input.
 ## Network and persistence
 
 The application contains no network retrieval, telemetry, updater, cloud
-synchronization, authentication, or account flow. Viewing a document creates no
+synchronization, authentication, or account flow. Its only network request is
+the optional update check ([update-check.md](update-check.md), ADR 0005): off
+by default, at most one HTTPS GET a day to GitHub's releases API through a
+delay-loaded WinHTTP, and none in the Microsoft Store edition. Viewing a document creates no
 database or sidecar beside the source. Find may create a quota-limited,
 application-owned scratch file below the user's local application-data
 directory; normal shutdown removes it, and startup recovery is path-confined.

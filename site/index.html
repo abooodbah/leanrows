@@ -381,7 +381,7 @@
             </p>
           </div>
           <ul class="boundary-list">
-            <li><span>01</span><p><strong>Offline by design.</strong> No telemetry, account, cloud service, or network file path.</p></li>
+            <li><span>01</span><p><strong>Offline by design.</strong> No telemetry, account, cloud service, or network file path. The only network request is an optional daily update check, off unless you turn it on.</p></li>
             <li><span>02</span><p><strong>Local regular files only.</strong> UNC, remote, device, and reparse-point sources are rejected.</p></li>
             <li><span>03</span><p><strong>Snapshot integrity.</strong> Source identity and revision evidence are checked while work proceeds.</p></li>
             <li><span>04</span><p><strong>Visible damage.</strong> Invalid bytes are escaped and oversized display values are marked as truncated.</p></li>
@@ -500,7 +500,7 @@
             </div>
             <div class="faq-item">
               <h3>Does it send data anywhere?</h3>
-              <p>No. LeanRows has no telemetry, account, or cloud service, and it makes no network connections.</p>
+              <p>No. LeanRows has no telemetry, account, or cloud service. It makes no network connection unless you turn on the update check in Settings; then it asks GitHub once a day at most for the number of the latest release and sends nothing about you or your files; GitHub sees the IP address the request comes from. The Microsoft Store edition has no update check.</p>
             </div>
             <div class="faq-item">
               <h3>Is there a Mac or Linux version?</h3>
@@ -572,11 +572,13 @@
               <strong>Privacy policy.</strong> This program will not transfer any
               information to other networked systems unless specifically requested
               by the user or the person installing or operating it. In practice
-              LeanRows makes no network connections at all.
+              LeanRows makes no network connection unless you turn on the update
+              check in Settings, which asks GitHub once a day at most for the number
+              of the latest release. The Microsoft Store edition has no update check.
             </p>
             <p>
               <strong>Uninstallation.</strong> LeanRows is portable: close it and
-              delete the extracted folder. It also keeps its appearance and language settings
+              delete the extracted folder. It also keeps its appearance, language and update check settings
               under <code>HKCU\Software\LeanRows</code> and a search scratch folder
               under <code>%LOCALAPPDATA%\LeanRows</code>, which you can delete too.
               If you ran the optional installer, remove LeanRows from Installed apps

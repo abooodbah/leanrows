@@ -7,6 +7,7 @@ These records define the constraints adopted by the LeanRows implementation:
 - [0002 - Managed-memory accounting](0002-managed-memory-accounting.md)
 - [0003 - Malformed-input policy](0003-malformed-input-policy.md)
 - [0004 - Read-only XLSX workbooks](0004-read-only-xlsx-workbooks.md)
+- [0005 - Opt-in update check](0005-opt-in-update-check.md)
 
 `Accepted` means that the decision governs the current implementation. It does
 not turn an unrun benchmark or extended assurance campaign into passing

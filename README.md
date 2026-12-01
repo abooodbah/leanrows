@@ -23,7 +23,8 @@ copy onto a locked-down work machine and run. For the other options, see
 [how to open a CSV file that is too large for Excel](https://abooodbah.github.io/leanrows/open-csv-too-large-for-excel/).
 
 It is strictly read-only, so it cannot alter the file it is inspecting. There is
-no telemetry and no network access of any kind.
+no telemetry, and LeanRows makes no network request unless you turn on the
+update check in Settings. The Microsoft Store edition has no update check.
 
 ## Install
 
@@ -132,8 +133,10 @@ local files easier to inspect without changing them.
   and bounded clipboard copy operate without constructing a whole-file model.
 - **Native Windows interface:** a responsive command bar and virtual owner-data
   grid use Win32 controls rather than a browser engine or bundled web runtime.
-- **Local operation:** the application contains no telemetry, update checker,
-  account system, or network retrieval path.
+- **Local operation:** the application contains no telemetry, account system,
+  or network retrieval path. Its only network request is an optional update
+  check, off unless you turn it on, which asks GitHub once a day at most for
+  the number of the latest release; the Microsoft Store edition has none.
 - **Visible malformed data:** invalid bytes are escaped and oversized values are
   marked as truncated instead of being silently normalized.
 
@@ -325,9 +328,19 @@ qualification records full process-tree memory independently; see
   are LeanMark's, from 50% to 300%. Only the rows and their column titles
   zoom; the toolbar and tabs keep their size. The zoom is remembered.
 - `Ctrl+/` or `F1` opens the settings panel, and `Escape` closes it. The
-  panel, as in LeanMark, has the theme, the zoom, the language, and the list
-  of every keyboard shortcut and mouse action, sorting included. The settings button
+  panel, as in LeanMark, has the theme, the zoom, the language, the update
+  check, the list of every keyboard shortcut and mouse action, sorting
+  included, and the version of LeanRows that is running. The settings button
   next to Open does the same.
+- Updates in the settings panel has one tick box, "Check for a new version
+  once a day", off by default. When it is on, LeanRows asks GitHub at most
+  once a day, after the first table is shown, for the number of its latest
+  release, with a fixed User-Agent and no cookie; nothing about you or your
+  files is sent, and nothing is downloaded. If a newer version exists, a line
+  under the toolbar says so and offers its release page, or, for a winget,
+  Scoop or Chocolatey install, shows the command that updates it.
+  [docs/update-check.md](docs/update-check.md) gives the details. The
+  Microsoft Store edition has no update check: the Store updates it.
 - `Ctrl+Shift+T` changes the theme, as the theme button does. The button shows
   a coloured dot for the current theme, and its tooltip names the theme.
 - `Ctrl+Tab` and `Ctrl+Shift+Tab` (or `Ctrl+PgDn` and `Ctrl+PgUp`) move between
@@ -420,9 +433,14 @@ This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or operating
 it.
 
-In practice LeanRows makes no network connections at all. It has no telemetry,
-update checker, account system, or network retrieval path, and it refuses
-remote and UNC file paths.
+In practice LeanRows makes no network connection unless you turn on the update
+check in Settings, which is off by default. When it is on, LeanRows sends one
+request a day at most to GitHub (`api.github.com`) for the number of its latest
+release. The request carries a fixed User-Agent and no cookie, identifier, or
+file data; GitHub receives it, and with it your IP address, under GitHub's own
+privacy terms. The Microsoft Store edition has no update check. LeanRows has no
+telemetry, account system, or network retrieval path, and it refuses remote and
+UNC file paths.
 
 ## Uninstallation
 
@@ -430,7 +448,8 @@ LeanRows is portable. To remove it, close it and delete the folder you
 extracted it to. Outside that folder it keeps two things, which you can delete
 as well:
 
-- the theme, zoom and language settings, under `HKCU\Software\LeanRows`
+- the theme, zoom, language and update check settings, under
+  `HKCU\Software\LeanRows`
 - a scratch folder for search results, under `%LOCALAPPDATA%\LeanRows`
 
 ```powershell

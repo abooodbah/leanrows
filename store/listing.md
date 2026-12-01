@@ -26,7 +26,7 @@ Click a column header to sort the whole file, as text or as numbers.
 Hide columns you do not need, per tab, without changing the file.
 Search the whole file, jump to any row, and open several files as tabs.
 A single program of about 1 MB. No installer, no admin rights, no runtime. Read-only, so your file is never changed.
-No telemetry and no network access.
+No telemetry and no network access: the Store keeps LeanRows up to date, so this edition has no update check of its own.
 Five themes, including two softer dark themes.
 The interface is in English, Simplified Chinese or Japanese.
 
