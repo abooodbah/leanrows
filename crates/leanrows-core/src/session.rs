@@ -1,8 +1,8 @@
 use crate::{
     AdaptiveRowIndex, CancellationGeneration, CancellationToken, Checkpoint, CheckpointIndexError,
-    CsvBoundaryScanner, CsvDiagnostic, DocumentFormat, EmitControl, LineBoundaryScanner,
-    PositionedRead, RecordSpan, ScanError, ScanProgress, ScanStatus, SourceChange,
-    SourceFingerprint,
+    CsvBoundaryScanner, CsvDiagnostic, EmitControl, LineBoundaryScanner, PositionedRead,
+    RecordSpan, ScanError, ScanProgress, ScanStatus, SourceChange, SourceFingerprint,
+    ViewportFormat,
 };
 use core::fmt;
 use std::io;
@@ -142,10 +142,10 @@ enum SessionScanner {
 }
 
 impl SessionScanner {
-    fn new(format: DocumentFormat) -> Self {
-        match format.delimited_dialect() {
-            Some(dialect) => Self::Delimited(CsvBoundaryScanner::new(dialect)),
-            None => Self::Lines(LineBoundaryScanner::new()),
+    const fn new(format: ViewportFormat) -> Self {
+        match format {
+            ViewportFormat::Delimited(dialect) => Self::Delimited(CsvBoundaryScanner::new(dialect)),
+            ViewportFormat::Lines => Self::Lines(LineBoundaryScanner::new()),
         }
     }
 
@@ -196,7 +196,7 @@ impl SessionScanner {
 /// Completed record boundaries become available in [`Self::index`] after
 /// every step; callers do not need to wait for the whole source to finish.
 pub struct ScanSession {
-    format: DocumentFormat,
+    format: ViewportFormat,
     snapshot: SourceFingerprint,
     scanner: Option<SessionScanner>,
     index: AdaptiveRowIndex,
@@ -217,15 +217,18 @@ enum ScanSourceFailure {
 }
 
 impl ScanSession {
-    /// Starts a session without scanning source content.
+    /// Starts a session without scanning source content. `format` is a
+    /// [`DocumentFormat`](crate::DocumentFormat) or the boundary rules of a
+    /// chosen dialect.
     ///
     /// # Errors
     /// Returns [`ScanSessionError`] for I/O or invalid configuration.
     pub fn new<R: PositionedRead + ?Sized>(
         source: &R,
-        format: DocumentFormat,
+        format: impl Into<ViewportFormat>,
         config: ScanSessionConfig,
     ) -> Result<Self, ScanSessionError> {
+        let format = format.into();
         let read_buffer_bytes =
             NonZeroUsize::new(config.read_buffer_bytes).ok_or(ScanSessionError::ZeroReadBuffer)?;
         let cancellation_check_bytes = NonZeroUsize::new(config.cancellation_check_bytes)
@@ -351,9 +354,9 @@ impl ScanSession {
         })
     }
 
-    /// Returns the source format used by this session.
+    /// Returns the boundary rules used by this session.
     #[must_use]
-    pub const fn format(&self) -> DocumentFormat {
+    pub const fn format(&self) -> ViewportFormat {
         self.format
     }
 

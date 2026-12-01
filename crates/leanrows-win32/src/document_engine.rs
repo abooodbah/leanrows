@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use leanrows_core::{
     BudgetError, CancellationGeneration, CancellationToken, CsvDiagnostic, DocumentFormat,
     EngineLimits, FieldProjectionError, FieldProjectionLimits, FieldUtf8Status, FileSource,
-    ManagedMemoryBudget, PositionedRead, RecordPreview, ScanSession, ScanSessionConfig,
-    ScanSessionError, ScanStepStatus, Separator, SourceChange, SourceFingerprint, ViewportError,
-    ViewportFormat, XlsxError, XlsxLimits, XlsxRow, XlsxRowLimits, XlsxScanStatus, XlsxSheetScan,
-    XlsxWorkbook, project_delimited_record, read_viewport,
+    ManagedMemoryBudget, PositionedRead, RecordPreview, SEPARATOR_SAMPLE_BYTES, ScanSession,
+    ScanSessionConfig, ScanSessionError, ScanStepStatus, Separator, SeparatorEvidence,
+    SourceChange, SourceFingerprint, ViewportError, ViewportFormat, XlsxError, XlsxLimits, XlsxRow,
+    XlsxRowLimits, XlsxScanStatus, XlsxSheetScan, XlsxWorkbook, project_delimited_record,
+    read_viewport,
 };
 
 use crate::columns::HiddenColumns;
@@ -288,10 +289,6 @@ pub(crate) struct OpenChoices {
 
 /// How an open document's separator was decided.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "stub until the separator change sets them")
-)]
 pub(crate) enum SeparatorOrigin {
     /// The extension's: tab for `.tsv`, or comma when nothing in a `.csv`
     /// sample decided.
@@ -313,6 +310,84 @@ pub(crate) struct DocumentSeparator {
     pub(crate) extension_default: Separator,
 }
 
+impl DocumentSeparator {
+    /// The separator for a text document of `format`: the reader's choice,
+    /// tab for `.tsv`, or what the first bytes of a `.csv` say. Line formats
+    /// have none. `sample` reads the first bytes when they are needed.
+    fn decide(
+        format: DocumentFormat,
+        chosen: Option<Separator>,
+        sample: impl FnOnce() -> Result<(Vec<u8>, bool), DocumentEngineError>,
+    ) -> Result<Option<Self>, DocumentEngineError> {
+        let extension_default = match format {
+            DocumentFormat::Csv => Separator::Comma,
+            DocumentFormat::Tsv => Separator::Tab,
+            DocumentFormat::Jsonl | DocumentFormat::Log => return Ok(None),
+        };
+        let (separator, origin) = match (chosen, format) {
+            (Some(chosen), _) => (chosen, SeparatorOrigin::Chosen),
+            (None, DocumentFormat::Csv) => {
+                let (bytes, whole_file) = sample()?;
+                let guess = leanrows_core::detect_separator(&bytes, whole_file);
+                let origin = match guess.evidence() {
+                    SeparatorEvidence::SepLine => SeparatorOrigin::SepLine,
+                    SeparatorEvidence::Sample => SeparatorOrigin::Sample,
+                    SeparatorEvidence::Default => SeparatorOrigin::Extension,
+                };
+                (guess.separator(), origin)
+            }
+            (None, _) => (extension_default, SeparatorOrigin::Extension),
+        };
+        Ok(Some(Self {
+            separator,
+            origin,
+            extension_default,
+        }))
+    }
+
+    /// The boundary and field rules a text document is read with: this
+    /// separator's dialect, or lines when there is no separator. Display,
+    /// hidden columns, Find and sort all take them from here.
+    const fn rules(separator: Option<Self>) -> ViewportFormat {
+        match separator {
+            Some(separator) => ViewportFormat::Delimited(separator.separator.dialect()),
+            None => ViewportFormat::Lines,
+        }
+    }
+}
+
+/// Reads at most the first `SEPARATOR_SAMPLE_BYTES` of the snapshot, and
+/// whether they are the whole file.
+fn read_sample(source: &FileSource, size: u64) -> Result<(Vec<u8>, bool), DocumentEngineError> {
+    let length = usize::try_from(size)
+        .unwrap_or(usize::MAX)
+        .min(SEPARATOR_SAMPLE_BYTES);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+    bytes.resize(length, 0);
+    let mut filled = 0;
+    while filled < length {
+        let offset = u64::try_from(filled).map_err(|_| DocumentEngineError::ArithmeticOverflow)?;
+        let count = source
+            .read_at(offset, &mut bytes[filled..])
+            .map_err(|source| DocumentEngineError::Io {
+                operation: "read the first bytes of the file",
+                source,
+            })?;
+        if count == 0 || count > length - filled {
+            return Err(DocumentEngineError::Io {
+                operation: "read the first bytes of the file",
+                source: io::Error::from(io::ErrorKind::UnexpectedEof),
+            });
+        }
+        filled += count;
+    }
+    let whole_file = u64::try_from(length).is_ok_and(|length| length == size);
+    Ok((bytes, whole_file))
+}
+
 /// The format-specific part of an open document.
 #[allow(
     clippy::large_enum_variant,
@@ -320,7 +395,10 @@ pub(crate) struct DocumentSeparator {
 )]
 enum DocumentContent {
     Text {
+        /// The extension's format; the separator decides how it is read.
+        #[cfg(test)]
         format: DocumentFormat,
+        separator: Option<DocumentSeparator>,
         scan: ScanSession,
     },
     Xlsx(Box<XlsxContent>),
@@ -402,19 +480,32 @@ impl DocumentEngine {
                 source,
             })?;
         let content = match kind {
-            DocumentKind::Text(format) => DocumentContent::Text {
-                format,
-                scan: ScanSession::new(
-                    &source,
+            DocumentKind::Text(format) => {
+                // The separator is decided here, on the document worker,
+                // before the scan starts. Its sample is freed before the scan
+                // session allocates its own read buffer.
+                let separator = DocumentSeparator::decide(format, choices.separator, || {
+                    read_sample(&source, source_snapshot.size())
+                })?;
+                if token.is_cancelled(generation) {
+                    return Err(DocumentEngineError::Cancelled);
+                }
+                DocumentContent::Text {
+                    #[cfg(test)]
                     format,
-                    ScanSessionConfig::new(
-                        INDEX_CAPACITY,
-                        INITIAL_ROW_STRIDE,
-                        READ_BUFFER_BYTES,
-                        CANCELLATION_CHECK_BYTES,
-                    ),
-                )?,
-            },
+                    separator,
+                    scan: ScanSession::new(
+                        &source,
+                        DocumentSeparator::rules(separator),
+                        ScanSessionConfig::new(
+                            INDEX_CAPACITY,
+                            INITIAL_ROW_STRIDE,
+                            READ_BUFFER_BYTES,
+                            CANCELLATION_CHECK_BYTES,
+                        ),
+                    )?,
+                }
+            }
             DocumentKind::Xlsx => {
                 DocumentContent::Xlsx(Box::new(open_xlsx(&source, sheet, token, generation)?))
             }
@@ -454,27 +545,14 @@ impl DocumentEngine {
         }
     }
 
-    /// The separator a `.csv` or `.tsv` document is read with.
-    ///
-    /// Stub until the separator change: the extension's, as on `main`.
+    /// The separator a `.csv` or `.tsv` document is read with, and how it
+    /// was decided.
     #[must_use]
     pub(crate) const fn separator(&self) -> Option<DocumentSeparator> {
-        let separator = match &self.content {
-            DocumentContent::Text {
-                format: DocumentFormat::Csv,
-                ..
-            } => Separator::Comma,
-            DocumentContent::Text {
-                format: DocumentFormat::Tsv,
-                ..
-            } => Separator::Tab,
-            DocumentContent::Text { .. } | DocumentContent::Xlsx(_) => return None,
-        };
-        Some(DocumentSeparator {
-            separator,
-            origin: SeparatorOrigin::Extension,
-            extension_default: separator,
-        })
+        match &self.content {
+            DocumentContent::Text { separator, .. } => *separator,
+            DocumentContent::Xlsx(_) => None,
+        }
     }
 
     /// The visible worksheets of a workbook and the one shown, if any.
@@ -606,8 +684,10 @@ impl DocumentEngine {
             return Err(DocumentEngineError::Cancelled);
         }
         self.verify_source(true)?;
-        let (format, scan) = match &self.content {
-            DocumentContent::Text { format, scan } => (*format, scan),
+        let (rules, scan) = match &self.content {
+            DocumentContent::Text {
+                separator, scan, ..
+            } => (DocumentSeparator::rules(*separator), scan),
             DocumentContent::Xlsx(xlsx) => {
                 let snapshot = self.xlsx_snapshot(xlsx, first_row, token, generation)?;
                 self.verify_source(true)?;
@@ -616,7 +696,7 @@ impl DocumentEngine {
         };
         let viewport = match read_viewport(
             &self.source,
-            format.viewport_format(),
+            rules,
             scan.index(),
             first_row,
             self.viewport_limits,
@@ -638,17 +718,13 @@ impl DocumentEngine {
         let mut rows = Vec::new();
         rows.try_reserve_exact(viewport.records().len())
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        let column_kind = if format.delimited_dialect().is_some() {
-            UiColumnKind::Fields
-        } else {
-            UiColumnKind::Preview
-        };
+        let column_kind = column_kind(rules);
         let mut data_columns = usize::from(column_kind == UiColumnKind::Preview);
         for record in viewport.records() {
             if token.is_cancelled(generation) {
                 return Err(DocumentEngineError::Cancelled);
             }
-            let row = build_cached_row(record, format, self.projection_limits, self.hidden)?;
+            let row = build_cached_row(record, rules, self.projection_limits, self.hidden)?;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
         }
@@ -677,8 +753,8 @@ impl DocumentEngine {
     /// returned, and the returned source continues performing strong path and
     /// handle checks for the lifetime of the query.
     pub(crate) fn query_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
-        let format = match &self.content {
-            DocumentContent::Text { format, .. } => *format,
+        let rules = match &self.content {
+            DocumentContent::Text { separator, .. } => DocumentSeparator::rules(*separator),
             DocumentContent::Xlsx(_) => return Err(DocumentEngineError::FindUnavailable),
         };
         self.verify_source(true)?;
@@ -712,7 +788,7 @@ impl DocumentEngine {
         self.verify_source(true)?;
         Ok(DocumentQueryPlan {
             source: query_source,
-            format: format.viewport_format(),
+            format: rules,
         })
     }
 
@@ -770,8 +846,10 @@ impl DocumentEngine {
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<UiRowSnapshot, DocumentEngineError> {
-        let (format, scan) = match &self.content {
-            DocumentContent::Text { format, scan } => (*format, scan),
+        let (rules, scan) = match &self.content {
+            DocumentContent::Text {
+                separator, scan, ..
+            } => (DocumentSeparator::rules(*separator), scan),
             DocumentContent::Xlsx(_) => return Err(DocumentEngineError::SortUnavailable),
         };
         self.verify_source(true)?;
@@ -781,11 +859,7 @@ impl DocumentEngine {
         let mut rows = Vec::new();
         rows.try_reserve_exact(count)
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        let column_kind = if format.delimited_dialect().is_some() {
-            UiColumnKind::Fields
-        } else {
-            UiColumnKind::Preview
-        };
+        let column_kind = column_kind(rules);
         let mut data_columns = usize::from(column_kind == UiColumnKind::Preview);
         for index in 0..count {
             let rank = first_row
@@ -803,7 +877,7 @@ impl DocumentEngine {
                 generation,
             )
             .map_err(map_viewport_error)?;
-            let mut row = build_cached_row(&record, format, self.projection_limits, self.hidden)?;
+            let mut row = build_cached_row(&record, rules, self.projection_limits, self.hidden)?;
             row.display_rank = rank;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
@@ -1454,9 +1528,17 @@ impl PreviewBuilder {
     }
 }
 
+/// Delimited documents show field columns, line documents one preview.
+const fn column_kind(rules: ViewportFormat) -> UiColumnKind {
+    match rules {
+        ViewportFormat::Delimited(_) => UiColumnKind::Fields,
+        ViewportFormat::Lines => UiColumnKind::Preview,
+    }
+}
+
 fn build_cached_row(
     record: &RecordPreview,
-    format: DocumentFormat,
+    rules: ViewportFormat,
     projection_limits: FieldProjectionLimits,
     hidden: HiddenColumns,
 ) -> Result<UiCachedRow, DocumentEngineError> {
@@ -1464,7 +1546,7 @@ fn build_cached_row(
     let mut display_truncated = false;
     let mut escaped_non_utf8 = false;
     let mut cells = Vec::new();
-    if let Some(dialect) = format.delimited_dialect() {
+    if let ViewportFormat::Delimited(dialect) = rules {
         let projection = project_delimited_record(record, dialect, projection_limits)?;
         source_truncated |= projection.are_fields_truncated();
         cells

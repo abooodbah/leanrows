@@ -67,7 +67,11 @@ impl AdaptiveIndex {
     }
 
     fn observe(&mut self, candidate: Checkpoint) -> Result<IndexUpdate, CheckpointIndexError> {
-        if candidate == self.last_observed {
+        // Row 0 is the origin. It starts at byte 0, or after a byte order
+        // mark there, and a scan from byte 0 skips the mark again.
+        if candidate == self.last_observed
+            || (candidate.row() == 0 && self.last_observed.row() == 0)
+        {
             return Ok(IndexUpdate {
                 stored: false,
                 compacted: false,

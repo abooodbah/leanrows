@@ -108,7 +108,7 @@ use self::layout::{CommandLayoutMode, UiLayout, UiRect, tab_item_width};
 use self::tabs::TabHover;
 use self::theme::{EffectiveTheme, ThemeMode, ThemeResources};
 use crate::columns::HiddenColumns;
-use crate::document_engine::{UiColumnKind, UiColumnLayout};
+use crate::document_engine::{DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout};
 use crate::worker::{
     QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
     WorkerResult, WorkerSheets,
@@ -283,6 +283,8 @@ struct WindowState {
     active_serial: Option<u64>,
     /// Visible worksheets when the active document is a workbook.
     sheets: Option<Arc<WorkerSheets>>,
+    /// The separator of the active `.csv` or `.tsv` document.
+    separator: Option<DocumentSeparator>,
     columns: NativeColumns,
     /// Data columns the active tab hides from the view.
     hidden_columns: HiddenColumns,
@@ -448,6 +450,7 @@ struct BackgroundTab {
     path: Option<PathBuf>,
     serial: Option<u64>,
     sheets: Option<Arc<WorkerSheets>>,
+    separator: Option<DocumentSeparator>,
     columns: NativeColumns,
     hidden_columns: HiddenColumns,
     column_widths: Vec<i32>,
@@ -474,6 +477,7 @@ impl BackgroundTab {
             != event.sort.as_ref().and_then(|s| s.committed);
         let chrome = event_chrome(event);
         self.sheets.clone_from(&event.sheets);
+        self.separator = event.separator;
         self.sort.clone_from(&event.sort);
         self.chrome.file_meta = file_meta_text(chrome.source_bytes);
         self.chrome.grid_visible = chrome.grid_visible;
@@ -681,6 +685,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         current_path: None,
         active_serial: None,
         sheets: None,
+        separator: None,
         columns: NativeColumns::preview(),
         hidden_columns: HiddenColumns::NONE,
         sort: None,
@@ -2695,6 +2700,7 @@ fn show_overflow_menu(window: HWND) -> Result<(), ShellError> {
         "",
         several_sheets,
     )?;
+    separator::append_menu(menu.handle(), state)?;
     // SAFETY: The guarded popup is mutable until TrackPopupMenuEx returns.
     unsafe { AppendMenuW(menu.handle(), MF_SEPARATOR, 0, None) }.map_err(menu_error)?;
     append_menu_keys(
@@ -2866,6 +2872,25 @@ fn submodule_command(window: HWND, command: u16) -> bool {
         || separator::command(window, command)
 }
 
+/// Opens the active file again as a new snapshot, with the same sheet and
+/// the separator the reader chose, if any.
+fn reload_active(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: The path is cloned while the UI-owned state is attached.
+    let target = unsafe { pointer.as_ref() }.and_then(|state| {
+        let choices = OpenChoices {
+            sheet: state.sheets.as_ref().map(|sheets| sheets.current),
+            separator: separator::kept_on_reload(state.separator),
+        };
+        state.current_path.clone().map(|path| (path, choices))
+    });
+    if let Some((path, choices)) = target
+        && let Err(error) = queue_path_choices(window, path, choices)
+    {
+        set_status(window, &translate_message(&error.to_string()));
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one dispatch table maps every command to its handler"
@@ -2889,19 +2914,7 @@ fn handle_command(window: HWND, command: u16) {
         ID_SHEET_NEXT => switch_sheet(window, true),
         ID_SHEET_PREVIOUS => switch_sheet(window, false),
         ID_TAB_SELECT_FIRST..=ID_TAB_SELECT_LAST => select_tab_number(window, command),
-        ID_FILE_RELOAD => {
-            let pointer = state_pointer_for(window);
-            // SAFETY: The path is cloned while the UI-owned state is attached.
-            let target = unsafe { pointer.as_ref() }.and_then(|state| {
-                let sheet = state.sheets.as_ref().map(|sheets| sheets.current);
-                state.current_path.clone().map(|path| (path, sheet))
-            });
-            if let Some((path, sheet)) = target
-                && let Err(error) = queue_path_sheet(window, path, sheet)
-            {
-                set_status(window, &translate_message(&error.to_string()));
-            }
-        }
+        ID_FILE_RELOAD => reload_active(window),
         ID_EDIT_COPY => match copy_selected_rows(window) {
             Ok((rows, bytes)) => set_status(
                 window,
@@ -6919,18 +6932,24 @@ fn switch_sheet(window: HWND, forward: bool) {
         let sheet = state.sheets.as_ref()?.adjacent(forward)?;
         state.current_path.clone().map(|path| (path, sheet))
     });
-    if let Some((path, sheet)) = target
-        && let Err(error) = queue_path_sheet(window, path, Some(sheet))
-    {
-        set_status(window, &error.to_string());
+    if let Some((path, sheet)) = target {
+        let choices = OpenChoices {
+            sheet: Some(sheet),
+            ..OpenChoices::default()
+        };
+        if let Err(error) = queue_path_choices(window, path, choices) {
+            set_status(window, &error.to_string());
+        }
     }
 }
 
 fn queue_path(window: HWND, path: PathBuf) -> Result<(), ShellError> {
-    queue_path_sheet(window, path, None)
+    queue_path_choices(window, path, OpenChoices::default())
 }
 
-fn queue_path_sheet(window: HWND, path: PathBuf, sheet: Option<usize>) -> Result<(), ShellError> {
+/// Opens `path` in the active tab with the reader's choices: a new file, or
+/// the same file again with another sheet or separator.
+fn queue_path_choices(window: HWND, path: PathBuf, choices: OpenChoices) -> Result<(), ShellError> {
     let pointer = state_pointer_for(window);
     // SAFETY: Commands are handled only while the window state is attached.
     let Some(state) = (unsafe { pointer.as_mut() }) else {
@@ -6956,12 +6975,9 @@ fn queue_path_sheet(window: HWND, path: PathBuf, sheet: Option<usize>) -> Result
         .worker
         .as_ref()
         .ok_or_else(|| ShellError::new("document worker is unavailable"))?;
-    let choices = crate::document_engine::OpenChoices {
-        sheet,
-        ..Default::default()
-    };
     let serial = worker.submit_path_choices(path.clone(), choices);
     state.sheets = None;
+    state.separator = None;
     state.grid_visible = false;
     state.progress_visible = true;
     set_file_identity(state, &path, None)?;
@@ -7133,6 +7149,7 @@ fn stash_active(state: &mut WindowState) -> Result<BackgroundTab, ShellError> {
         path: state.current_path.take(),
         serial: state.active_serial.take(),
         sheets: state.sheets.take(),
+        separator: state.separator.take(),
         columns: state.columns,
         hidden_columns: std::mem::take(&mut state.hidden_columns),
         column_widths,
@@ -7160,6 +7177,7 @@ fn restore_tab(
     state.current_path = tab.path;
     state.active_serial = tab.serial;
     state.sheets = tab.sheets;
+    state.separator = tab.separator;
     state.active_find = tab.active_find;
     state.sort = tab.sort;
     state.sort_column = tab.sort_column;
@@ -7849,6 +7867,7 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
         != event.sort.as_ref().and_then(|s| s.committed);
     update_document_chrome(state, event);
     state.sheets.clone_from(&event.sheets);
+    state.separator = event.separator;
     state.sort.clone_from(&event.sort);
 
     if let Some(columns) = event.columns

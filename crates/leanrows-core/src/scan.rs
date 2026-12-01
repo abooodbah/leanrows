@@ -224,6 +224,125 @@ enum CsvState {
     QuoteClosed,
 }
 
+/// The CSV state after one byte, by a dialect's quote rules: a quote opens
+/// a field only at its start, and a doubled quote inside one escapes a
+/// quote. Line ends outside quotes are left to the scanner. A macro, so the
+/// scanner's hot loop keeps this match inline, as it was measured; a call,
+/// even an inlined one, made the loop slower.
+macro_rules! csv_state_after {
+    ($state:expr, $byte:expr, $dialect:expr) => {
+        match ($state, $byte) {
+            (CsvState::FieldStart, value) if value == $dialect.quote => CsvState::Quoted,
+            (CsvState::FieldStart, value) if value == $dialect.delimiter => CsvState::FieldStart,
+            (CsvState::Unquoted, value) if value == $dialect.delimiter => CsvState::FieldStart,
+            (CsvState::Quoted, value) if value == $dialect.quote => CsvState::QuoteClosed,
+            (CsvState::Quoted, _) => CsvState::Quoted,
+            (CsvState::QuoteClosed, value) if value == $dialect.quote => CsvState::Quoted,
+            (CsvState::QuoteClosed, value) if value == $dialect.delimiter => CsvState::FieldStart,
+            (CsvState::FieldStart | CsvState::Unquoted | CsvState::QuoteClosed, _) => {
+                CsvState::Unquoted
+            }
+        }
+    };
+}
+
+impl CsvState {
+    /// The state after `byte`; see `csv_state_after`.
+    #[allow(
+        clippy::match_same_arms,
+        reason = "the arms and their order are the scanner's hot loop as it was measured"
+    )]
+    const fn after(self, byte: u8, dialect: CsvDialect) -> Self {
+        csv_state_after!(self, byte, dialect)
+    }
+}
+
+/// Counts the fields of one record's bytes by `dialect`'s quote rules, the
+/// rules the scanner follows, and calls `on_delimiter` with the index of
+/// each delimiter outside quotes.
+pub(crate) fn count_fields(
+    record: &[u8],
+    dialect: CsvDialect,
+    mut on_delimiter: impl FnMut(usize),
+) -> usize {
+    let mut state = CsvState::FieldStart;
+    let mut fields = 1_usize;
+    for (index, byte) in record.iter().enumerate() {
+        state = state.after(*byte, dialect);
+        if state == CsvState::FieldStart {
+            fields = fields.saturating_add(1);
+            on_delimiter(index);
+        }
+    }
+    fields
+}
+
+/// The UTF-8 byte order mark. At byte 0 of a file it is not data: both
+/// scanners consume it before the first record, so no record, and so no
+/// field, sort key or Find match, includes it.
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// A scanner's progress through a byte order mark at byte 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MarkCheck {
+    /// The scanner started after byte 0, or the check has ended.
+    Done,
+    /// This many bytes of the mark have matched so far.
+    Matched(usize),
+}
+
+/// What the bytes at the start of a chunk said about a byte order mark.
+enum MarkStep {
+    /// They all matched; the mark may go on in the next chunk.
+    Pending(usize),
+    /// The mark ended after this many bytes of the chunk.
+    Mark(usize),
+    /// This is not a mark. The chunk's first bytes up to the count matched,
+    /// and they and the earlier matched bytes are data.
+    Data(usize, &'static [u8]),
+}
+
+impl MarkCheck {
+    const fn at(offset: u64) -> Self {
+        if offset == 0 {
+            Self::Matched(0)
+        } else {
+            Self::Done
+        }
+    }
+
+    fn advance(&mut self, chunk: &[u8]) -> MarkStep {
+        let Self::Matched(mut matched) = *self else {
+            return MarkStep::Pending(0);
+        };
+        let mut taken = 0;
+        while let (Some(byte), Some(expected)) = (chunk.get(taken), UTF8_BOM.get(matched)) {
+            if byte != expected {
+                *self = Self::Done;
+                return MarkStep::Data(taken, UTF8_BOM.get(..matched).unwrap_or_default());
+            }
+            matched += 1;
+            taken += 1;
+            if matched == UTF8_BOM.len() {
+                *self = Self::Done;
+                return MarkStep::Mark(taken);
+            }
+        }
+        *self = Self::Matched(matched);
+        MarkStep::Pending(taken)
+    }
+
+    /// At the end of the input, an unfinished mark's bytes are data.
+    fn finish(&mut self) -> &'static [u8] {
+        let matched = match *self {
+            Self::Matched(matched) => matched,
+            Self::Done => 0,
+        };
+        *self = Self::Done;
+        UTF8_BOM.get(..matched).unwrap_or_default()
+    }
+}
+
 /// Incrementally discovers CSV/TSV record boundaries without retaining fields.
 #[derive(Clone, Debug)]
 pub struct CsvBoundaryScanner {
@@ -232,6 +351,7 @@ pub struct CsvBoundaryScanner {
     offset: u64,
     record_start: u64,
     pending_cr_end: Option<u64>,
+    mark: MarkCheck,
 }
 
 impl CsvBoundaryScanner {
@@ -241,7 +361,8 @@ impl CsvBoundaryScanner {
         Self::at_offset(dialect, 0)
     }
 
-    /// Creates a scanner at a known record-start checkpoint.
+    /// Creates a scanner at a known record-start checkpoint. At byte 0 it
+    /// skips a UTF-8 byte order mark before the first record.
     #[must_use]
     pub const fn at_offset(dialect: CsvDialect, offset: u64) -> Self {
         Self {
@@ -250,6 +371,7 @@ impl CsvBoundaryScanner {
             offset,
             record_start: offset,
             pending_cr_end: None,
+            mark: MarkCheck::at(offset),
         }
     }
 
@@ -305,6 +427,33 @@ impl CsvBoundaryScanner {
     }
 
     fn feed_inner<F>(
+        &mut self,
+        chunk: &[u8],
+        cancel: Option<CancelCheck<'_>>,
+        emit: F,
+    ) -> Result<ScanProgress, ScanError>
+    where
+        F: FnMut(RecordSpan) -> EmitControl,
+    {
+        if self.mark == MarkCheck::Done {
+            return self.scan(chunk, cancel, emit);
+        }
+        if cancel.is_some_and(|check| check.token.is_cancelled(check.generation)) {
+            return Ok(ScanProgress {
+                consumed: 0,
+                status: ScanStatus::Cancelled,
+            });
+        }
+        let taken = self.skip_mark(chunk)?;
+        let rest = self.scan(chunk.get(taken..).unwrap_or_default(), cancel, emit)?;
+        Ok(ScanProgress {
+            consumed: taken + rest.consumed,
+            status: rest.status,
+        })
+    }
+
+    /// The scanner's loop over a chunk, after any byte order mark.
+    fn scan<F>(
         &mut self,
         chunk: &[u8],
         cancel: Option<CancelCheck<'_>>,
@@ -367,24 +516,7 @@ impl CsvBoundaryScanner {
                 continue;
             }
 
-            self.state = match (self.state, byte) {
-                (CsvState::FieldStart, value) if value == self.dialect.quote => CsvState::Quoted,
-                (CsvState::FieldStart, value) if value == self.dialect.delimiter => {
-                    CsvState::FieldStart
-                }
-                (CsvState::Unquoted, value) if value == self.dialect.delimiter => {
-                    CsvState::FieldStart
-                }
-                (CsvState::Quoted, value) if value == self.dialect.quote => CsvState::QuoteClosed,
-                (CsvState::Quoted, _) => CsvState::Quoted,
-                (CsvState::QuoteClosed, value) if value == self.dialect.quote => CsvState::Quoted,
-                (CsvState::QuoteClosed, value) if value == self.dialect.delimiter => {
-                    CsvState::FieldStart
-                }
-                (CsvState::FieldStart | CsvState::Unquoted | CsvState::QuoteClosed, _) => {
-                    CsvState::Unquoted
-                }
-            };
+            self.state = csv_state_after!(self.state, byte, self.dialect);
             self.advance_offset()?;
             consumed += 1;
         }
@@ -395,12 +527,36 @@ impl CsvBoundaryScanner {
         })
     }
 
+    /// Consumes a byte order mark, or the part of one, at the start of
+    /// `chunk`. Bytes that turn out not to be a mark are data, and the
+    /// fields they start take them in.
+    fn skip_mark(&mut self, chunk: &[u8]) -> Result<usize, ScanError> {
+        let step = self.mark.advance(chunk);
+        let (MarkStep::Pending(taken) | MarkStep::Mark(taken) | MarkStep::Data(taken, _)) = step;
+        for _ in 0..taken {
+            self.advance_offset()?;
+        }
+        match step {
+            MarkStep::Mark(_) => self.record_start = self.offset,
+            MarkStep::Data(_, data) => {
+                for byte in data {
+                    self.state = self.state.after(*byte, self.dialect);
+                }
+            }
+            MarkStep::Pending(_) => {}
+        }
+        Ok(taken)
+    }
+
     /// Consumes the scanner, emits a final unterminated record, and diagnoses an
     /// open quoted field without attempting content repair.
     pub fn finish<F>(mut self, mut emit: F) -> CsvFinish
     where
         F: FnMut(RecordSpan) -> EmitControl,
     {
+        for byte in self.mark.finish() {
+            self.state = self.state.after(*byte, self.dialect);
+        }
         let diagnostic = (self.state == CsvState::Quoted).then_some(CsvDiagnostic {
             kind: CsvDiagnosticKind::UnterminatedQuotedField,
             offset: self.offset,
@@ -491,6 +647,7 @@ pub struct LineBoundaryScanner {
     offset: u64,
     record_start: u64,
     pending_cr_end: Option<u64>,
+    mark: MarkCheck,
 }
 
 impl LineBoundaryScanner {
@@ -500,13 +657,15 @@ impl LineBoundaryScanner {
         Self::at_offset(0)
     }
 
-    /// Creates a scanner at a known line boundary.
+    /// Creates a scanner at a known line boundary. At byte 0 it skips a
+    /// UTF-8 byte order mark before the first line.
     #[must_use]
     pub const fn at_offset(offset: u64) -> Self {
         Self {
             offset,
             record_start: offset,
             pending_cr_end: None,
+            mark: MarkCheck::at(offset),
         }
     }
 
@@ -557,6 +716,41 @@ impl LineBoundaryScanner {
     }
 
     fn feed_inner<F>(
+        &mut self,
+        chunk: &[u8],
+        cancel: Option<CancelCheck<'_>>,
+        emit: F,
+    ) -> Result<ScanProgress, ScanError>
+    where
+        F: FnMut(RecordSpan) -> EmitControl,
+    {
+        if self.mark == MarkCheck::Done {
+            return self.scan(chunk, cancel, emit);
+        }
+        if cancel.is_some_and(|check| check.token.is_cancelled(check.generation)) {
+            return Ok(ScanProgress {
+                consumed: 0,
+                status: ScanStatus::Cancelled,
+            });
+        }
+        // Bytes that turn out not to be a mark are already in the line.
+        let step = self.mark.advance(chunk);
+        let (MarkStep::Pending(taken) | MarkStep::Mark(taken) | MarkStep::Data(taken, _)) = step;
+        for _ in 0..taken {
+            self.advance_offset()?;
+        }
+        if matches!(step, MarkStep::Mark(_)) {
+            self.record_start = self.offset;
+        }
+        let rest = self.scan(chunk.get(taken..).unwrap_or_default(), cancel, emit)?;
+        Ok(ScanProgress {
+            consumed: taken + rest.consumed,
+            status: rest.status,
+        })
+    }
+
+    /// The scanner's loop over a chunk, after any byte order mark.
+    fn scan<F>(
         &mut self,
         chunk: &[u8],
         cancel: Option<CancelCheck<'_>>,
@@ -631,6 +825,8 @@ impl LineBoundaryScanner {
     where
         F: FnMut(RecordSpan) -> EmitControl,
     {
+        // An unfinished mark's bytes are already in the line.
+        self.mark.finish();
         if let Some(record_end) = self.pending_cr_end.take() {
             let stopped = self.complete_record(record_end, self.offset, &mut emit);
             return LineFinish {
