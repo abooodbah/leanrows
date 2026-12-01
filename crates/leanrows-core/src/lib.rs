@@ -8,6 +8,7 @@
 
 mod budget;
 mod cancel;
+mod encoding;
 mod format;
 mod index;
 mod projection;
@@ -24,6 +25,7 @@ mod xlsx;
 
 pub use budget::{BudgetError, EngineLimits, ManagedMemoryBudget};
 pub use cancel::{CancellationGeneration, CancellationToken};
+pub use encoding::{Decoded, TextEncoding, detect_encoding};
 pub use format::DocumentFormat;
 pub use index::{
     AdaptiveByteIndex, AdaptiveRowIndex, CheckpointIndexError, CheckpointLookup, IndexUpdate,

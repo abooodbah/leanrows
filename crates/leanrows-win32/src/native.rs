@@ -5,6 +5,7 @@ mod clipboard;
 mod column_smoke;
 mod column_view;
 mod drop_files;
+mod encoding;
 mod header;
 mod hover;
 #[cfg(test)]
@@ -2870,6 +2871,7 @@ fn submodule_command(window: HWND, command: u16) -> bool {
     sorting::command(window, command)
         || column_view::command(window, command)
         || separator::command(window, command)
+        || encoding::command(window, command)
 }
 
 /// Opens the active file again as a new snapshot, with the same sheet and
@@ -2881,6 +2883,7 @@ fn reload_active(window: HWND) {
         let choices = OpenChoices {
             sheet: state.sheets.as_ref().map(|sheets| sheets.current),
             separator: separator::kept_on_reload(state.separator),
+            encoding: None,
         };
         state.current_path.clone().map(|path| (path, choices))
     });
@@ -8327,6 +8330,7 @@ fn event_status(
         ));
     }
     status.push_str(&separator::status_prefix(event.separator));
+    status.push_str(&encoding::status_prefix(event.encoding));
     status.push_str(&fill(
         text.status_rows,
         &[
@@ -8525,6 +8529,7 @@ mod tests {
             escaped_non_utf8_rows: 0,
             sheets: None,
             separator: None,
+            encoding: None,
         }
     }
 
@@ -9038,6 +9043,53 @@ mod tests {
             assert_eq!(status(comma, origin, comma), plain);
             assert_eq!(status(tab, origin, tab), plain);
         }
+    }
+
+    /// The status names an encoding other than UTF-8 and how it was
+    /// decided, after the separator note.
+    #[test]
+    fn the_status_names_an_encoding_other_than_utf8() {
+        use crate::document_engine::{
+            DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+        };
+        use leanrows_core::{Separator, TextEncoding};
+
+        let plain = worker_status(&ready_event(), None, HiddenColumns::NONE);
+        let status = |encoding, origin| {
+            let mut event = ready_event();
+            event.encoding = Some(DocumentEncoding { encoding, origin });
+            worker_status(&event, None, HiddenColumns::NONE)
+        };
+        assert_eq!(
+            status(TextEncoding::Windows1252, EncodingOrigin::Sample),
+            ["Encoding: Windows-1252 (detected) | ", plain.as_str()].concat()
+        );
+        assert_eq!(
+            status(TextEncoding::Windows1252, EncodingOrigin::Chosen),
+            ["Encoding: Windows-1252 (chosen) | ", plain.as_str()].concat()
+        );
+        for origin in [
+            EncodingOrigin::Default,
+            EncodingOrigin::Sample,
+            EncodingOrigin::Chosen,
+        ] {
+            assert_eq!(status(TextEncoding::Utf8, origin), plain);
+        }
+        let mut both = ready_event();
+        both.separator = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Sample,
+            extension_default: Separator::Comma,
+        });
+        both.encoding = Some(DocumentEncoding {
+            encoding: TextEncoding::Windows1252,
+            origin: EncodingOrigin::Sample,
+        });
+        assert!(
+            worker_status(&both, None, HiddenColumns::NONE).starts_with(
+                "Separator: semicolon (detected) | Encoding: Windows-1252 (detected) | "
+            )
+        );
     }
 
     #[test]

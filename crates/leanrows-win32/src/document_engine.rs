@@ -15,9 +15,9 @@ use leanrows_core::{
     EngineLimits, FieldProjectionError, FieldProjectionLimits, FieldUtf8Status, FileSource,
     ManagedMemoryBudget, PositionedRead, RecordPreview, SEPARATOR_SAMPLE_BYTES, ScanSession,
     ScanSessionConfig, ScanSessionError, ScanStepStatus, Separator, SeparatorEvidence,
-    SourceChange, SourceFingerprint, ViewportError, ViewportFormat, XlsxError, XlsxLimits, XlsxRow,
-    XlsxRowLimits, XlsxScanStatus, XlsxSheetScan, XlsxWorkbook, project_delimited_record,
-    read_viewport,
+    SourceChange, SourceFingerprint, TextEncoding, ViewportError, ViewportFormat, XlsxError,
+    XlsxLimits, XlsxRow, XlsxRowLimits, XlsxScanStatus, XlsxSheetScan, XlsxWorkbook,
+    project_delimited_record, read_viewport,
 };
 
 use crate::columns::HiddenColumns;
@@ -285,6 +285,30 @@ pub(crate) struct OpenChoices {
     pub(crate) sheet: Option<usize>,
     /// The separator of a `.csv` or `.tsv` file.
     pub(crate) separator: Option<Separator>,
+    /// The encoding of a text file.
+    pub(crate) encoding: Option<TextEncoding>,
+}
+
+/// How an open text document's encoding was decided.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "stub until the encoding change sets them")
+)]
+pub(crate) enum EncodingOrigin {
+    /// UTF-8, the default: the first bytes are UTF-8 or say nothing else.
+    Default,
+    /// The first bytes are not UTF-8 and hold no UTF-8 character.
+    Sample,
+    /// The reader chose it in the More menu.
+    Chosen,
+}
+
+/// The encoding a text document is read with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DocumentEncoding {
+    pub(crate) encoding: TextEncoding,
+    pub(crate) origin: EncodingOrigin,
 }
 
 /// How an open document's separator was decided.
@@ -551,6 +575,20 @@ impl DocumentEngine {
     pub(crate) const fn separator(&self) -> Option<DocumentSeparator> {
         match &self.content {
             DocumentContent::Text { separator, .. } => *separator,
+            DocumentContent::Xlsx(_) => None,
+        }
+    }
+
+    /// The encoding a text document is read with, and how it was decided.
+    ///
+    /// Stub until the encoding change: UTF-8, as on `main`.
+    #[must_use]
+    pub(crate) const fn encoding(&self) -> Option<DocumentEncoding> {
+        match &self.content {
+            DocumentContent::Text { .. } => Some(DocumentEncoding {
+                encoding: TextEncoding::Utf8,
+                origin: EncodingOrigin::Default,
+            }),
             DocumentContent::Xlsx(_) => None,
         }
     }
@@ -2099,12 +2137,15 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use leanrows_core::{CancellationToken, DocumentFormat, Separator, ViewportFormat};
+    use leanrows_core::{
+        CancellationToken, DocumentFormat, Separator, TextEncoding, ViewportFormat,
+    };
 
     use super::{
-        DocumentEngine, DocumentEngineError, DocumentKind, DocumentScanStatus, DocumentSeparator,
-        MAX_PREVIEW_UTF16_UNITS, OpenChoices, SeparatorOrigin, UiColumnKind, UiRowSnapshot,
-        infer_format, validate_local_regular_path, validate_path_syntax,
+        DocumentEncoding, DocumentEngine, DocumentEngineError, DocumentKind, DocumentScanStatus,
+        DocumentSeparator, EncodingOrigin, MAX_PREVIEW_UTF16_UNITS, OpenChoices, SeparatorOrigin,
+        UiColumnKind, UiRowSnapshot, infer_format, validate_local_regular_path,
+        validate_path_syntax,
     };
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -2326,6 +2367,19 @@ mod tests {
             .map(super::OpenedDocument::into_parts)
     }
 
+    fn open_choices(
+        fixture: &TempFixture,
+        choices: OpenChoices,
+    ) -> Result<(DocumentEngine, UiRowSnapshot), DocumentEngineError> {
+        let token = CancellationToken::new();
+        DocumentEngine::open_sheet(fixture.path(), choices, &token, token.snapshot())
+            .map(super::OpenedDocument::into_parts)
+    }
+
+    const fn read_as(encoding: TextEncoding, origin: EncodingOrigin) -> DocumentEncoding {
+        DocumentEncoding { encoding, origin }
+    }
+
     fn scan_to_end(engine: &mut DocumentEngine) -> Result<u64, DocumentEngineError> {
         let token = CancellationToken::new();
         while engine.scan_step(&token, token.snapshot())?.status() != DocumentScanStatus::Complete {
@@ -2500,10 +2554,90 @@ mod tests {
         Ok(())
     }
 
+    /// A file whose first bytes are not UTF-8 and hold no UTF-8 character is
+    /// read as Windows-1252, decoded once for its cells: the five bytes the
+    /// encoding does not define show as `\xNN`, and only they count as
+    /// escaped.
+    #[test]
+    fn a_windows_1252_file_is_decoded_for_its_cells() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempFixture::file(
+            "csv",
+            b"name;city\nRen\xE9;Z\xFCrich\n\x93q\x94;\x80 5\nodd;\x81\n",
+        )?;
+        let (engine, first) = open(&fixture)?;
+        assert_eq!(
+            engine.encoding(),
+            Some(read_as(TextEncoding::Windows1252, EncodingOrigin::Sample))
+        );
+        assert_eq!(
+            engine.separator().map(|chosen| chosen.separator),
+            Some(Separator::Semicolon)
+        );
+        assert_eq!(row_text(&first, 1)?, ["Ren\u{e9}", "Z\u{fc}rich"]);
+        assert_eq!(row_text(&first, 2)?, ["\u{201c}q\u{201d}", "\u{20ac} 5"]);
+        assert_eq!(row_text(&first, 3)?, ["odd", r"\x81"]);
+        let decoded = first.row(1).ok_or("row 1 is missing")?;
+        assert!(!decoded.escaped_non_utf8());
+        let undefined = first.row(3).ok_or("row 3 is missing")?;
+        assert!(undefined.escaped_non_utf8());
+
+        let log = TempFixture::file("log", b"caf\xE9 au lait\n")?;
+        let (engine, first) = open(&log)?;
+        assert_eq!(
+            engine.encoding(),
+            Some(read_as(TextEncoding::Windows1252, EncodingOrigin::Sample))
+        );
+        assert_eq!(cell_text(&first, 0, 1)?, "caf\u{e9} au lait");
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_stays_the_default_and_a_chosen_encoding_replaces_detection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // A mostly UTF-8 file with one bad byte stays UTF-8 and shows it.
+        let mostly = TempFixture::file("csv", b"caf\xC3\xA9,ok\nbad\xFF,x\n")?;
+        let (engine, first) = open(&mostly)?;
+        assert_eq!(
+            engine.encoding(),
+            Some(read_as(TextEncoding::Utf8, EncodingOrigin::Default))
+        );
+        assert_eq!(row_text(&first, 0)?, ["caf\u{e9}", "ok"]);
+        assert_eq!(row_text(&first, 1)?, [r"bad\xFF", "x"]);
+
+        let windows = TempFixture::file("csv", b"Ren\xE9,Z\xFCrich\n")?;
+        let utf8 = OpenChoices {
+            encoding: Some(TextEncoding::Utf8),
+            ..OpenChoices::default()
+        };
+        let (engine, first) = open_choices(&windows, utf8)?;
+        assert_eq!(
+            engine.encoding(),
+            Some(read_as(TextEncoding::Utf8, EncodingOrigin::Chosen))
+        );
+        assert_eq!(row_text(&first, 0)?, [r"Ren\xE9", r"Z\xFCrich"]);
+
+        let cp1252 = OpenChoices {
+            encoding: Some(TextEncoding::Windows1252),
+            ..OpenChoices::default()
+        };
+        let (engine, first) = open_choices(&mostly, cp1252)?;
+        assert_eq!(
+            engine.encoding(),
+            Some(read_as(TextEncoding::Windows1252, EncodingOrigin::Chosen))
+        );
+        assert_eq!(row_text(&first, 0)?, ["caf\u{c3}\u{a9}", "ok"]);
+
+        let (workbook, _) = open_xlsx("libreoffice-document-smoke.xlsx", None)?;
+        assert_eq!(workbook.encoding(), None);
+        Ok(())
+    }
+
+    /// The UTF-8 character keeps the file UTF-8; a file whose only
+    /// non-ASCII bytes are not UTF-8 is read as Windows-1252.
     #[test]
     fn invalid_utf8_is_rendered_as_exact_visible_byte_escapes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut bytes = b"good\nbad".to_vec();
+        let mut bytes = "good caf\u{e9}\nbad".as_bytes().to_vec();
         bytes.push(0xff);
         bytes.extend_from_slice(b"tail\n");
         let fixture = TempFixture::file("log", &bytes)?;

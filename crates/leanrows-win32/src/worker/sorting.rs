@@ -7,6 +7,7 @@ use super::*;
 use crate::native::free_disk_bytes;
 #[cfg(not(windows))]
 use crate::native_stub::free_disk_bytes;
+use leanrows_core::TextEncoding;
 /// Prepares the sort folder and removes stale sort data once per process.
 ///
 /// A failure is not cached: it fails only the sort that asked, and the next
@@ -229,6 +230,10 @@ pub(super) fn advance_sort(runtime: &WorkerRuntime, document: &mut ActiveDocumen
                 source,
                 SortConfig {
                     format,
+                    encoding: document
+                        .engine
+                        .encoding()
+                        .map_or(TextEncoding::Utf8, |encoding| encoding.encoding),
                     request: active.request,
                     batch_capacity: 8192,
                     merge_fan_in: 64,

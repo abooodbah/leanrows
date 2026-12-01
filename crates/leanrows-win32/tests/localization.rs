@@ -366,6 +366,50 @@ fn the_separator_strings_name_each_separator_once() {
     );
 }
 
+/// The encoding strings in every language: two menu items with different
+/// access keys that name the encoding, status notes that keep `{encoding}`
+/// and end like the other status pieces, and a Find message that names the
+/// character and the encoding and arrives from the worker in English.
+#[test]
+fn the_encoding_strings_name_each_encoding() {
+    let notes = ["status_encoding_detected", "status_encoding_chosen"];
+    for language in Language::ALL {
+        let table = strings_for(language);
+        let get = |key: &str| table.get(key).unwrap_or_default();
+        let mut keys = BTreeSet::new();
+        for (item, name) in [
+            ("menu_encoding_utf8", "UTF-8"),
+            ("menu_encoding_windows_1252", "Windows-1252"),
+        ] {
+            let text = get(item);
+            assert!(text.contains(name), "{} {item}: {text:?}", language.tag());
+            let key = text.split('&').nth(1).and_then(|rest| rest.chars().next());
+            keys.insert(key.map(|c| c.to_ascii_uppercase()));
+        }
+        assert_eq!(keys.len(), 2, "{} access keys", language.tag());
+        assert!(!keys.contains(&None), "{} access keys", language.tag());
+        assert!(get("menu_encoding").contains('&'), "{}", language.tag());
+        for note in notes {
+            let text = get(note);
+            assert!(text.contains("{encoding}"), "{} {note}", language.tag());
+            assert!(text.ends_with(" | "), "{} {note}", language.tag());
+        }
+        let refusal = get("search_not_encodable");
+        assert!(
+            refusal.contains("{character}") && refusal.contains("{encoding}"),
+            "{} search_not_encodable: {refusal:?}",
+            language.tag()
+        );
+    }
+    assert!(MESSAGE_KEYS.contains(&"search_not_encodable"));
+    let english = strings_for(Language::English);
+    assert_eq!(english.get("menu_encoding"), Some("&Encoding"));
+    assert_eq!(
+        english.get("status_encoding_detected"),
+        Some("Encoding: {encoding} (detected) | ")
+    );
+}
+
 #[test]
 fn the_system_language_picks_the_interface() {
     for tag in ["ja", "ja-JP", "JA-jp", "ja_JP.UTF-8", "ja_JP", "ja-Jpan-JP"] {
