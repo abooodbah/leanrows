@@ -13,8 +13,8 @@ use super::{
     SortConfig, SortError, SortMode, SortPhase, SortResources, SortSession, SortStep, SortedOrder,
 };
 use crate::{
-    CancellationGeneration, CancellationToken, CsvDialect, PositionedRead, TextEncoding,
-    ViewportFormat, XlsxError, XlsxRow, XlsxRowLimits, XlsxRowReader, XlsxWorkbook,
+    CancellationGeneration, CancellationToken, CsvDialect, PositionedRead, SourceFingerprint,
+    TextEncoding, ViewportFormat, XlsxError, XlsxRow, XlsxRowLimits, XlsxRowReader, XlsxWorkbook,
 };
 use std::{fs::File, io, path::Path, sync::Arc};
 
@@ -38,6 +38,9 @@ pub struct XlsxSortSession {
     config: SortConfig,
     column: usize,
     stage: Stage,
+    /// The workbook's file as the sort found it; every step compares it, as
+    /// a CSV sort compares its source.
+    snapshot: SourceFingerprint,
 }
 
 enum Stage {
@@ -107,6 +110,7 @@ impl XlsxSortSession {
         if config.batch_capacity == 0 || config.merge_fan_in < 2 || config.step_bytes == 0 {
             return Err(SortError::InvalidConfig);
         }
+        let snapshot = SourceFingerprint::capture(source)?;
         let memory = resources.reserve(READER_BYTES, true)?;
         let reader = XlsxRowReader::new(source, workbook, sheet, XlsxRowLimits::standard())
             .map_err(SortError::Xlsx)?;
@@ -129,6 +133,7 @@ impl XlsxSortSession {
             resources,
             config,
             column,
+            snapshot,
             stage: Stage::Reading(Box::new(Reading {
                 reader,
                 owner,
@@ -157,6 +162,13 @@ impl XlsxSortSession {
     ) -> Result<SortStep, SortError> {
         if token.is_cancelled(generation) {
             self.stage = Stage::Cancelled;
+        }
+        if self
+            .snapshot
+            .compare(SourceFingerprint::capture(source)?)
+            .is_changed()
+        {
+            return Err(SortError::SourceChanged);
         }
         match &mut self.stage {
             Stage::Reading(reading) => {

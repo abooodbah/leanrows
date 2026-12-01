@@ -197,7 +197,8 @@ page reads its rows back from those files, so scrolling never decompresses the
 workbook again. The files count against the 8 GiB sort quota and are deleted
 when the sort is cancelled or restored, or the sheet is switched, reloaded or
 closed. Reading the sheet for a sort applies every limit below, including the
-CRC-32 check at the end of the part.
+CRC-32 check at the end of the part, and every step of the sort checks that the
+workbook's file has not changed, as a CSV sort checks its file.
 
 ## Limits
 
