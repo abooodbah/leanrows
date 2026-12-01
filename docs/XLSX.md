@@ -152,6 +152,53 @@ Example from the `Sparse` sheet of openpyxl-features.xlsx, which stores `A1`,
 
 The row count is 1,048,576 and row 1,048,576 shows `last row` in column A.
 
+## Sorting
+
+A sheet is sorted by one column as a CSV file is: text or numeric order,
+ascending or descending, equal keys in sheet order, and the first row is a
+normal row. Rows that are not stored in the sheet are empty rows and take part.
+The key is the cell as shown (the rules above), with one exception in numeric
+order.
+
+- **Text order** compares the shown text byte by byte in UTF-8, which is code
+  point order, case sensitive, with no locale rules. Dates show as
+  `YYYY-MM-DD` and date-times as `YYYY-MM-DD HH:MM:SS`, so they also come out
+  in time order in text order. A time of day sorts as its `HH:MM:SS` text.
+  Booleans sort as `TRUE` and `FALSE`, errors as their text (`#DIV/0!`). An
+  empty cell is the empty text: first ascending, last descending.
+- **Numeric order** uses the stored number of every numeric cell (no `t`, or
+  `t="n"`), not its shown text. A date, time or date-time sorts by its serial,
+  so dates, times and date-times are in time order together, and a format that
+  LeanRows does not apply (percent, currency) does not matter. Every other cell
+  uses its shown text as a CSV numeric sort does: text that reads as a number,
+  such as the text cell `007`, sorts as that number.
+- **Kinds in numeric order**, in both directions: numbers first, then
+  booleans, errors, `t="d"` cells (ISO text) and other text in text order
+  (reversed when descending), then empty cells, in sheet order. Empty means no
+  value, a formula with no cached value, a missing cell, or a row that is not
+  stored.
+- The key is the shown text, so it has the display bounds of
+  [Limits](#limits): 1 KiB per cell and 4 KiB per row. Shared strings are kept
+  up to 1 KiB anyway; only a longer inline string or a long row can have text
+  that takes no part.
+
+Example: column B of the `Types` sheet of openpyxl-features.xlsx in ascending
+numeric order is `-1`, `-1.5e-10`, `1900-01-00` (serial 0), `0.25`,
+`06:30:15` (0.27), `0.3`, `12:00:00` (1.5), `007`, `42`, `1900-02-28`,
+`1900-02-29`, `1900-03-01`, `12345`, `1999-12-31`, `2000-01-01`,
+`2024-02-29`, `2024-02-29 13:45:30`, `2024-03-01 00:00:00`, then `#DIV/0!`,
+`FALSE`, `TRUE`, `bold and plain`, the multi-line text, `plain text`,
+`value`, and last the formula with no cached value.
+
+How the desktop app does it: the sort reads the sheet once, in order, with
+the display bounds, and writes each row's key, shown cells and offset to
+temporary files in its sort folder. The CSV sort sorts the keys, and a sorted
+page reads its rows back from those files, so scrolling never decompresses the
+workbook again. The files count against the 8 GiB sort quota and are deleted
+when the sort is cancelled or restored, or the sheet is switched, reloaded or
+closed. Reading the sheet for a sort applies every limit below, including the
+CRC-32 check at the end of the part.
+
 ## Limits
 
 Inputs beyond these limits are refused with a message. Nothing past a limit is
@@ -215,6 +262,19 @@ times slower than the equivalent CSV. The command is:
 
 ```sh
 cargo run --release -p leanrows-core --example xlsx_measure -- tests/fixtures/xlsx/xlsxwriter-large.xlsx
+```
+
+Sorting, through the desktop worker on Linux (release build, same host, three
+runs each, text order of one column, then 128-row pages at five positions far
+apart):
+
+| Sheet | Sort | One sorted page | Managed peak | Temporary disk peak |
+| --- | --- | --- | --- | --- |
+| `xlsxwriter-large.xlsx`, 120,001 rows by 6 columns | 0.76 to 0.88 s | 1.1 to 1.3 ms (one 2.4 ms) | 6,963,200 bytes | 41,844,795 bytes |
+| Generated, 100,000 rows by 12 columns, 58 MB of sheet XML | 1.24 to 1.37 s | 1.1 to 2.5 ms | 6,963,200 bytes | 52,171,667 bytes |
+
+```sh
+LEANROWS_XLSX_PAGE_BENCHMARK_FILE=tests/fixtures/xlsx/xlsxwriter-large.xlsx cargo test -p leanrows-win32 --release --lib -- --ignored --exact worker::tests::xlsx_sorted_page_benchmark_from_environment --nocapture
 ```
 
 These numbers are from one host and are not a Windows working-set

@@ -260,9 +260,10 @@ limit and 8 GiB temporary-disk quota. Only one sort runs at a time; a sort in
 another tab waits for it rather than cancelling it. A sort needs about 256 bytes
 of temporary disk space per row at its peak (about 2.4 GB for 10 million rows),
 so files above roughly 33 million rows cannot be sorted. LeanRows checks the
-free space before it starts and says so if the drive is too full. No database is
-created and the source is never rewritten. Closing/reloading releases the sort
-data.
+free space before it starts and says so if the drive is too full. A `.xlsx` sheet
+also keeps the shown text of every row in the sort data, at most 4 KiB of text
+per row, counted in the same 8 GiB. No database is created and the source is
+never rewritten. Closing/reloading releases the sort data.
 
 Text order compares complete keys by Unicode code point, case sensitively and
 without locale collation: a UTF-8 key by its bytes, a Windows-1252 key by the
@@ -271,8 +272,14 @@ key. Numeric mode compares decimal integers, fractions and scientific notation
 exactly, without floating-point rounding. Numbers precede text and empty/missing
 values in both directions. Equal keys retain original row order. CSV/TSV's first
 record remains data. Row numbers, Find results and Go to row identify the
-original source rows. Sorting is not available for `.xlsx` workbooks yet; it
-reports that instead.
+original source rows.
+
+A `.xlsx` sheet sorts the same way, by the text LeanRows shows. Numeric order uses
+the stored number of a numeric cell, so dates, times and date-times sort in time
+order; booleans, errors and other text follow the numbers. The sort reads the
+sheet once and keeps each row's shown text in its temporary files, so a sorted
+sheet scrolls without decompressing the workbook again. The order of each kind
+of cell is in [XLSX cell text](docs/XLSX.md#sorting).
 
 ## Hiding columns
 
