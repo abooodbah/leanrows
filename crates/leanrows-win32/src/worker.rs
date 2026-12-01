@@ -2362,7 +2362,19 @@ mod tests {
         wait_complete(&worker, Duration::from_secs(5))?;
         let replacement = fixture.path().with_extension("new");
         fs::write(&replacement, &bytes)?;
-        fs::rename(&replacement, fixture.path())?;
+        // On Windows another process, such as a virus scanner reading the
+        // workbook just written, can hold it open for a moment and refuse
+        // the rename; try again for up to two seconds.
+        let mut tries = 0;
+        loop {
+            match fs::rename(&replacement, fixture.path()) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => break result?,
+            }
+        }
         let serial = worker.request_sort(Some(leanrows_core::SortRequest {
             column: 1,
             mode: leanrows_core::SortMode::Text,
