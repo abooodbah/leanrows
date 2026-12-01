@@ -3,7 +3,8 @@
 Every workbook is written by a real producer: LibreOffice (soffice
 --convert-to), openpyxl or XlsxWriter. The hostile files start from one of
 those workbooks and change it the way an attacker would, with Python's
-zipfile module. README.md records the producer and version of each file and
+zipfile module, and two workbooks are edited the same way to hold text no
+producer here writes (a phonetic run, quotes for the sort). README.md records the producer and version of each file and
 the SHA-256 of the committed bytes.
 
 LibreOffice and openpyxl store timestamps, so a rerun gives different bytes.
@@ -395,6 +396,32 @@ def stored_crc_mismatch():
     open(out("hostile-crc-mismatch.xlsx"), "wb").write(data)
 
 
+def stored_crc_mismatch_after_data():
+    """Store the sheet uncompressed with a 256 KiB comment after its data,
+    then change one byte of the comment. Only reading the part to its end
+    finds the CRC-32 mismatch.
+    """
+    with zipfile.ZipFile(out("libreoffice-document-smoke.xlsx")) as source:
+        sheet = source.read("xl/worksheets/sheet1.xml").decode()
+    end = sheet.index("</sheetData>") + len("</sheetData>")
+    padded = sheet[:end] + "<!--" + "x" * (256 * 1024) + "-->" + sheet[end:]
+    with zipfile.ZipFile(out("libreoffice-document-smoke.xlsx")) as source, zipfile.ZipFile(
+        out("hostile-crc-after-data.xlsx"), "w", zipfile.ZIP_DEFLATED
+    ) as target:
+        for info in source.infolist():
+            if info.filename == "xl/worksheets/sheet1.xml":
+                target.writestr(info.filename, padded.encode(), zipfile.ZIP_STORED)
+            else:
+                target.writestr(info.filename, source.read(info.filename))
+    data = bytearray(open(out("hostile-crc-after-data.xlsx"), "rb").read())
+    marker = b"<!--" + b"x" * 1024
+    position = data.find(marker)
+    if position == -1:
+        raise RuntimeError("comment not found")
+    data[position + 200 * 1024] = ord("y")
+    open(out("hostile-crc-after-data.xlsx"), "wb").write(data)
+
+
 def excel_style_phonetic():
     """Add an Excel-style phonetic run to the first shared string.
 
@@ -419,6 +446,40 @@ def excel_style_phonetic():
     )
 
 
+def sort_quotes():
+    """Replace the sheet of the inline-strings workbook with cells whose text
+    holds double quotes, a comma and a line break, written once as a literal
+    quote and once as &quot;. A sort writes its keys as quoted CSV fields,
+    so these check that the quotes are doubled.
+    """
+    with zipfile.ZipFile(out("xlsxwriter-inline-strings.xlsx")) as source:
+        sheet = source.read("xl/worksheets/sheet1.xml").decode()
+    start = sheet.index("<sheetData>")
+    end = sheet.index("</sheetData>") + len("</sheetData>")
+    texts = [
+        'say "hi"',
+        "a,b",
+        "line1\nline2",
+        "&quot;quoted&quot;",
+        "plain",
+        'x"',
+    ]
+    rows = "".join(
+        f'<row r="{number}"><c r="A{number}" t="inlineStr"><is>'
+        f'<t xml:space="preserve">{text}</t></is></c></row>'
+        for number, text in enumerate(texts, start=1)
+    )
+    rewrite_zip(
+        "xlsxwriter-inline-strings.xlsx",
+        "edited-sort-quotes.xlsx",
+        {
+            "xl/worksheets/sheet1.xml": (
+                sheet[:start] + "<sheetData>" + rows + "</sheetData>" + sheet[end:]
+            ).encode()
+        },
+    )
+
+
 def main():
     libreoffice_document_smoke()
     openpyxl_features()
@@ -429,7 +490,9 @@ def main():
     libreoffice_resaved()
     hostile_files()
     stored_crc_mismatch()
+    stored_crc_mismatch_after_data()
     excel_style_phonetic()
+    sort_quotes()
     for name in sorted(os.listdir(HERE)):
         if name.endswith(".xlsx"):
             digest = hashlib.sha256(open(out(name), "rb").read()).hexdigest()

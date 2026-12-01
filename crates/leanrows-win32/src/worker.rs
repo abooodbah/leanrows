@@ -2296,6 +2296,79 @@ mod tests {
         Ok(())
     }
 
+    /// Waits for sort `serial` to finish and returns the row numbers of the
+    /// first `rows` rows shown, or the sort's error.
+    fn sorted_row_numbers(worker: &Worker, serial: u64, rows: u64) -> Result<Vec<String>, String> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(event) = worker.poll()
+                && let Some(sort) = event.sort.as_ref().filter(|s| s.serial == serial)
+            {
+                if let Some(error) = &sort.error {
+                    return Err(error.clone());
+                }
+                if sort.phase == leanrows_core::SortPhase::Complete {
+                    return (0..rows)
+                        .map(|row| cell_text(&event, row, 0).map_err(|e| e.to_string()))
+                        .collect();
+                }
+            }
+            if Instant::now() > deadline {
+                return Err("sort timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn xlsx_sheets_sort_restore_and_drop_the_sort_on_a_sheet_switch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx");
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(path.clone());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let numbers = |values: &[&str]| -> Result<Vec<String>, String> {
+            Ok(values.iter().map(|value| (*value).to_owned()).collect())
+        };
+        // Column B of `Types` in numeric order: -1 (row 24), -1.5e-10
+        // (row 5), the date serial 0 (row 23).
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Numeric,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 3),
+            numbers(&["24", "5", "23"])
+        );
+        let serial = worker.request_sort(None);
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 3),
+            numbers(&["1", "2", "3"])
+        );
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Descending,
+        }));
+        // Column A descending: "whitespace" (row 17) comes first.
+        assert_eq!(sorted_row_numbers(&worker, serial, 1), numbers(&["17"]));
+        // Another sheet opens unsorted: the sort went with the old one.
+        worker.submit_path_choices(
+            path,
+            crate::document_engine::OpenChoices {
+                sheet: Some(3),
+                ..crate::document_engine::OpenChoices::default()
+            },
+        );
+        let event = wait_complete(&worker, Duration::from_secs(5))?;
+        assert!(event.sort.is_none());
+        assert_eq!(cell_text(&event, 0, 0)?, "1");
+        assert_eq!(cell_text(&event, 0, 1)?, "second visible sheet");
+        Ok(())
+    }
+
     #[test]
     fn sort_in_another_tab_does_not_cancel_this_tab() -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file("csv", b"c,3\na,1\nb,2\n")?;
