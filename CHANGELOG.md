@@ -4,7 +4,10 @@ All notable changes to LeanRows are recorded in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-01
+
+LeanRows opens files with other separators and Windows-1252 text, sorts Excel
+sheets, and can tell you when a newer version exists.
 
 ### Added
 
@@ -53,6 +56,16 @@ All notable changes to LeanRows are recorded in this file. The format follows
   start of the first cell, and a quote right after it opens the first field
   again, so a comma or a line break inside that field stays in it. Sorting and
   Find no longer see the mark either.
+
+### Measured
+
+On GitHub Actions Windows runners, main before these changes against this
+version. The executable is 1,319,424 bytes (0.7.0: 1,164,800 bytes). A 250 MB
+CSV is ready for input after 92 ms (main: 92 ms), with a peak working set of
+16.5 MiB (main: 16.5 MiB). Three further runs against main gave 80 ms against
+104 ms, 68 against 68 and 67 against 67, in the order main, this version, and
+16.4 against 16.5 MiB in one run. Sorting a CSV in the app took 15.7 s (main:
+15.3 s), inside the spread of five alternating runs.
 
 ## [0.7.0] - 2026-11-25
 
@@ -380,6 +393,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.8.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.8.0
 [0.7.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.7.0
 [0.6.1]: https://github.com/abooodbah/leanrows/releases/tag/v0.6.1
 [0.6.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.6.0
