@@ -2346,6 +2346,36 @@ mod tests {
         Ok(())
     }
 
+    /// A workbook replaced on disk after it was opened, even by a copy with
+    /// the same size and bytes, fails its sort instead of being shown sorted:
+    /// the check on the user's file compares more than the size.
+    #[test]
+    fn a_sort_of_a_replaced_workbook_fails_instead_of_publishing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx"),
+        )?;
+        let fixture = TempFixture::file("xlsx", &bytes)?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(fixture.path().to_path_buf());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let replacement = fixture.path().with_extension("new");
+        fs::write(&replacement, &bytes)?;
+        fs::rename(&replacement, fixture.path())?;
+        let serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let outcome = sorted_row_numbers(&worker, serial, 1);
+        assert!(
+            matches!(&outcome, Err(text) if text != "sort timed out"),
+            "{outcome:?}"
+        );
+        Ok(())
+    }
+
     /// Waits for sort `serial` to finish and returns the row numbers of the
     /// first `rows` rows shown, or the sort's error.
     fn sorted_row_numbers(worker: &Worker, serial: u64, rows: u64) -> Result<Vec<String>, String> {

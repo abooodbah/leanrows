@@ -3,11 +3,12 @@
 //! Expected orders are worked out by hand from docs/XLSX.md.
 
 use leanrows_core::{
-    CancellationToken, FileSource, SortConfig, SortDirection, SortMode, SortPhase, SortRequest,
-    SortResources, SortedOrder, TextEncoding, ViewportFormat, XlsxLimits, XlsxSortSession,
-    XlsxWorkbook,
+    CancellationToken, FileSource, PositionedRead, SortConfig, SortDirection, SortMode, SortPhase,
+    SortRequest, SortResources, SortedOrder, SourceFingerprint, SourceRevision, TextEncoding,
+    ViewportFormat, XlsxLimits, XlsxSortSession, XlsxWorkbook,
 };
 use std::{
+    cell::Cell,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -469,4 +470,81 @@ fn quotes_commas_and_line_breaks_in_keys_keep_one_record_per_row() {
         ranks(&sort(&book, 0, config(0, TEXT, UP, 3), &scratch)?)
     };
     assert_eq!(run(), Ok(vec![3, 1, 2, 4, 0, 5]));
+}
+
+/// A workbook whose file times the test can move, as a write to the user's
+/// file moves them.
+struct Touchable {
+    file: FileSource,
+    revision: Cell<u128>,
+}
+
+impl PositionedRead for Touchable {
+    fn size(&self) -> io::Result<u64> {
+        self.file.size()
+    }
+
+    fn fingerprint(&self) -> io::Result<SourceFingerprint> {
+        Ok(SourceFingerprint::with_evidence(
+            self.size()?,
+            None,
+            Some(SourceRevision::new(self.revision.get(), 0)),
+        ))
+    }
+
+    fn read_at(&self, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
+        self.file.read_at(offset, destination)
+    }
+}
+
+#[test]
+fn a_workbook_that_changes_while_its_sort_reads_fails_the_sort() {
+    let run = || -> Result<Vec<String>, String> {
+        let book = book("xlsxwriter-large.xlsx")?;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/xlsx/xlsxwriter-large.xlsx");
+        let source = Touchable {
+            file: FileSource::open(&path).map_err(|e| e.to_string())?,
+            revision: Cell::new(1),
+        };
+        let scratch = Scratch::new().map_err(|e| e.to_string())?;
+        let resources = SortResources::new(16 * MIB, 8 * GIB);
+        let mut session = XlsxSortSession::new(
+            &source,
+            &book.workbook,
+            0,
+            config(1, TEXT, UP, 8192),
+            resources.clone(),
+            &scratch.0,
+        )
+        .map_err(|e| e.to_string())?;
+        let generation = book.token.snapshot();
+        let mut seen = Vec::new();
+        let step = session
+            .advance(&source, &book.workbook, &book.token, generation)
+            .map_err(|e| e.to_string())?;
+        seen.push(format!("{:?}", step.phase));
+        // The file changes while the sheet is still being read.
+        source.revision.set(2);
+        seen.push(
+            session
+                .advance(&source, &book.workbook, &book.token, generation)
+                .map_or_else(|e| e.to_string(), |step| format!("{:?}", step.phase)),
+        );
+        drop(session);
+        seen.push(format!(
+            "files {} {}",
+            scratch.entries()?,
+            resources.disk_bytes()
+        ));
+        Ok(seen)
+    };
+    assert_eq!(
+        run(),
+        Ok(vec![
+            "Extracting".to_owned(),
+            "sort source changed; reload required".to_owned(),
+            "files 0 0".to_owned(),
+        ])
+    );
 }
