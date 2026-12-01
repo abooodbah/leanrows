@@ -99,6 +99,18 @@ first record, so it reaches no cell, sort key or Find match, and a quote
 after it opens a field. The index keeps its origin at byte 0; a scan from
 there skips the mark again.
 
+Record boundaries are found in bytes, which is the same for UTF-8 and
+Windows-1252 because both keep ASCII separators, quotes and line breaks as
+they are. The worker that opens a text file decides its `TextEncoding` from
+the same first 64 KiB it reads for the separator, one read for both
+([ADR 0003](adr/0003-malformed-input-policy.md)), and the More menu's
+Encoding submenu reopens the tab with a chosen one. `TextEncoding::decode` in
+`leanrows-core` is the one step that turns file bytes into text: cells, copy
+and screen reader names all use what it returns. Find writes the query in the
+file's encoding and searches bytes, and the sort keys of a Windows-1252 file
+are compared as the UTF-8 of their characters, so text order is code point
+order in both encodings.
+
 An `.xlsx` workbook is read through its ZIP central directory. The shown
 worksheet is decompressed through a fixed 32 KiB window and tokenized as it
 streams; the worksheet XML is never held in memory. The scan keeps at most 32
@@ -130,7 +142,8 @@ cells are capped at 1,024 UTF-16 code units plus a terminator.
 
 The caps are part of the 0.7 correctness and availability contract. They do not
 imply that the source value is shorter. Cache metadata records source and
-display truncation, and invalid UTF-8 bytes are rendered as `\xNN` escapes.
+display truncation, and bytes that are not text in the file's encoding are
+rendered as `\xNN` escapes.
 
 ## Worker and UI model
 

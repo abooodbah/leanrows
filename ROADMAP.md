@@ -26,10 +26,12 @@ branch, with explicit text/numeric ordering and bounded memory/disk resources.
 It is not part of the published 0.2.0 release. See README for its controls and
 VALIDATION_STATUS for local observations.
 
-- Provide explicit format and encoding overrides. The separator of a `.csv`
-  file is already detected and can be chosen in the More menu; detection is
-  never silent, because the status bar names a separator that is not the
-  extension's (ADR 0006).
+- Provide explicit format overrides and more encodings. The separator of a
+  `.csv` file is already detected and can be chosen in the More menu, and so
+  can UTF-8 or Windows-1252 for a text file; detection is never silent,
+  because the status bar names a separator that is not the extension's and
+  an encoding that is not UTF-8 (ADR 0003, ADR 0006). UTF-16 and other
+  encodings are not read yet.
 - Improve CSV column naming and schema inspection while preserving bounded
   field projection.
 - Add native automation coverage for find, go-to-row, and clipboard workflows
