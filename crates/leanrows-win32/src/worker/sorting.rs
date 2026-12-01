@@ -189,6 +189,93 @@ fn sort_failed(document: &mut ActiveDocument, message: String) {
         state.error = Some(bounded_query_message(message));
     }
 }
+/// A sort in progress: of a text document's records, or of a worksheet's
+/// rows.
+pub(super) enum SortWork {
+    Text(Box<SortSession<DocumentQuerySource>>),
+    Xlsx(XlsxSortSession),
+}
+
+impl SortWork {
+    fn advance(
+        &mut self,
+        engine: &DocumentEngine,
+        token: &leanrows_core::CancellationToken,
+        generation: leanrows_core::CancellationGeneration,
+    ) -> Result<leanrows_core::SortStep, leanrows_core::SortError> {
+        match self {
+            Self::Text(session) => session.advance(token, generation),
+            Self::Xlsx(session) => {
+                let (source, workbook, _) = engine
+                    .xlsx_sort_parts()
+                    .ok_or(leanrows_core::SortError::InvalidConfig)?;
+                session.advance(source, workbook, token, generation)
+            }
+        }
+    }
+
+    fn into_order(self) -> Result<SortedOrder, leanrows_core::SortError> {
+        match self {
+            Self::Text(session) => session.into_order(),
+            Self::Xlsx(session) => session.into_order(),
+        }
+    }
+}
+
+/// Reserves the source buffer, checks the space and starts the sort: a
+/// worksheet is read once into the sort's own files and sorted from them; a
+/// text document is sorted from a cloned handle.
+fn start_session(
+    runtime: &WorkerRuntime,
+    engine: &DocumentEngine,
+    active: &mut ActiveSort,
+) -> Result<SortWork, String> {
+    active.source_memory = Some(
+        runtime
+            .coordinator
+            .resources()
+            .reserve_memory(64 * 1024)
+            .map_err(|e| e.to_string())?,
+    );
+    let directory = default_sort_directory().map_err(|e| e.to_string())?;
+    check_space_for(runtime, engine.progress(), &directory)?;
+    let settings = |format, encoding| SortConfig {
+        format,
+        encoding,
+        request: active.request,
+        batch_capacity: 8192,
+        merge_fan_in: 64,
+        step_bytes: 64 * 1024,
+    };
+    if let Some((source, workbook, sheet)) = engine.xlsx_sort_parts() {
+        return XlsxSortSession::new(
+            source,
+            workbook,
+            sheet,
+            // A workbook's cell text, and so its sort keys, is UTF-8.
+            settings(leanrows_core::ViewportFormat::Lines, TextEncoding::Utf8),
+            runtime.coordinator.resources(),
+            &directory,
+        )
+        .map(SortWork::Xlsx)
+        .map_err(|e| e.to_string());
+    }
+    let (source, format) = engine.sort_plan().map_err(|e| e.to_string())?.into_parts();
+    SortSession::new(
+        source,
+        settings(
+            format,
+            engine
+                .encoding()
+                .map_or(TextEncoding::Utf8, |encoding| encoding.encoding),
+        ),
+        runtime.coordinator.resources(),
+        &directory,
+    )
+    .map(|session| SortWork::Text(Box::new(session)))
+    .map_err(|e| e.to_string())
+}
+
 pub(super) fn advance_sort(runtime: &WorkerRuntime, document: &mut ActiveDocument) {
     let Some(active) = &mut document.sort else {
         return;
@@ -211,39 +298,7 @@ pub(super) fn advance_sort(runtime: &WorkerRuntime, document: &mut ActiveDocumen
         }
     }
     if active.session.is_none() {
-        let result = (|| {
-            active.source_memory = Some(
-                runtime
-                    .coordinator
-                    .resources()
-                    .reserve_memory(64 * 1024)
-                    .map_err(|e| e.to_string())?,
-            );
-            let (source, format) = document
-                .engine
-                .sort_plan()
-                .map_err(|e| e.to_string())?
-                .into_parts();
-            let directory = default_sort_directory().map_err(|e| e.to_string())?;
-            check_space_for(runtime, document.engine.progress(), &directory)?;
-            SortSession::new(
-                source,
-                SortConfig {
-                    format,
-                    encoding: document
-                        .engine
-                        .encoding()
-                        .map_or(TextEncoding::Utf8, |encoding| encoding.encoding),
-                    request: active.request,
-                    batch_capacity: 8192,
-                    merge_fan_in: 64,
-                    step_bytes: 64 * 1024,
-                },
-                runtime.coordinator.resources(),
-                &directory,
-            )
-            .map_err(|e| e.to_string())
-        })();
+        let result = start_session(runtime, &document.engine, active);
         match result {
             Ok(session) => active.session = Some(session),
             Err(e) => {
@@ -258,7 +313,11 @@ pub(super) fn advance_sort(runtime: &WorkerRuntime, document: &mut ActiveDocumen
     };
     let source_check = &mut active.source_check;
     let result = session
-        .advance(&runtime.sort_cancellation, active.generation)
+        .advance(
+            &document.engine,
+            &runtime.sort_cancellation,
+            active.generation,
+        )
         .and_then(|step| {
             if source_check.due() || step.phase == SortPhase::Complete {
                 document
@@ -277,6 +336,7 @@ pub(super) fn advance_sort(runtime: &WorkerRuntime, document: &mut ActiveDocumen
             if let Some(state) = &mut document.sort_state {
                 state.phase = step.phase;
                 state.scanned_bytes = step.scanned_bytes;
+                state.source_bytes = step.source_bytes;
             }
             if step.phase == SortPhase::Complete {
                 complete_sort(runtime, document);

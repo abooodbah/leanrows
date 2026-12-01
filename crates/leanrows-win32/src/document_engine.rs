@@ -824,17 +824,16 @@ impl DocumentEngine {
 
     /// The workbook, the shown sheet and the retained handle, for a sort of
     /// the sheet on the document worker. `None` for text documents.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "stub: the worker does not sort workbooks yet")
-    )]
-    #[allow(clippy::unused_self, reason = "stub: workbooks cannot be sorted yet")]
     pub(crate) const fn xlsx_sort_parts(&self) -> Option<(&FileSource, &XlsxWorkbook, usize)> {
-        None
+        match &self.content {
+            DocumentContent::Xlsx(xlsx) => Some((&self.source, &xlsx.workbook, xlsx.scan.sheet())),
+            DocumentContent::Text { .. } => None,
+        }
     }
 
-    /// Clones the retained read-only handle for a column sort, as `query_plan`
-    /// does for Find. Workbooks cannot be sorted yet.
+    /// Clones the retained read-only handle for a column sort of a text
+    /// document, as `query_plan` does for Find. A workbook is sorted from
+    /// `xlsx_sort_parts` instead.
     pub(crate) fn sort_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
         if matches!(self.content, DocumentContent::Xlsx(_)) {
             return Err(DocumentEngineError::SortUnavailable);
@@ -952,7 +951,9 @@ impl DocumentEngine {
                 encoding.encoding,
                 scan,
             ),
-            DocumentContent::Xlsx(_) => return Err(DocumentEngineError::SortUnavailable),
+            DocumentContent::Xlsx(_) => {
+                return self.xlsx_snapshot_ordered(order, first_row, token, generation);
+            }
         };
         self.verify_source(true)?;
         let count = usize::try_from(order.len().saturating_sub(first_row))
@@ -997,6 +998,49 @@ impl DocumentEngine {
             columns: UiColumnLayout::new(column_kind, data_columns)?,
             reached_eof: first_row.saturating_add(count as u64) >= order.len(),
             diagnostic: scan.diagnostic(),
+            hidden: self.hidden,
+        })
+    }
+
+    /// A page of a sorted worksheet: each rank's row is read back from the
+    /// sort's row file, not from the workbook, and built as the unsorted
+    /// view builds it, hidden columns included.
+    fn xlsx_snapshot_ordered(
+        &self,
+        order: &leanrows_core::SortedOrder,
+        first_row: u64,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<UiRowSnapshot, DocumentEngineError> {
+        self.verify_source(true)?;
+        let count = usize::try_from(order.len().saturating_sub(first_row))
+            .unwrap_or(usize::MAX)
+            .min(MAX_VIEWPORT_ROWS);
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count)
+            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+        let mut data_columns = 0;
+        for index in 0..count {
+            if token.is_cancelled(generation) {
+                return Err(DocumentEngineError::Cancelled);
+            }
+            let rank = first_row
+                + u64::try_from(index).map_err(|_| DocumentEngineError::ArithmeticOverflow)?;
+            let source = order.xlsx_row(rank).map_err(|e| DocumentEngineError::Io {
+                operation: "read sorted sheet row",
+                source: io::Error::other(e),
+            })?;
+            let mut row = build_xlsx_row(&source, self.hidden)?;
+            row.display_rank = rank;
+            data_columns = data_columns.max(row.data_columns());
+            rows.push(row);
+        }
+        Ok(UiRowSnapshot {
+            first_row,
+            rows,
+            columns: UiColumnLayout::new(UiColumnKind::Cells, data_columns)?,
+            reached_eof: first_row.saturating_add(count as u64) >= order.len(),
+            diagnostic: None,
             hidden: self.hidden,
         })
     }

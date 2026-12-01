@@ -145,19 +145,31 @@ fn metadata_fingerprint(metadata: &Metadata) -> SourceFingerprint {
 }
 
 #[cfg(unix)]
-fn positioned_file_read(file: &File, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn positioned_file_read(
+    file: &File,
+    offset: u64,
+    destination: &mut [u8],
+) -> io::Result<usize> {
     use std::os::unix::fs::FileExt;
     file.read_at(destination, offset)
 }
 
 #[cfg(windows)]
-fn positioned_file_read(file: &File, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn positioned_file_read(
+    file: &File,
+    offset: u64,
+    destination: &mut [u8],
+) -> io::Result<usize> {
     use std::os::windows::fs::FileExt;
     file.seek_read(destination, offset)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn positioned_file_read(file: &File, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn positioned_file_read(
+    file: &File,
+    offset: u64,
+    destination: &mut [u8],
+) -> io::Result<usize> {
     use std::io::{Read, Seek, SeekFrom};
     let mut private = file.try_clone()?;
     private.seek(SeekFrom::Start(offset))?;

@@ -20,8 +20,8 @@ use self::zip::{EntryStream, ZipDirectory};
 use crate::{CancellationGeneration, CancellationToken, PositionedRead};
 
 pub use self::sheet::{
-    XlsxCell, XlsxRow, XlsxRowLimits, XlsxRows, XlsxScanProgress, XlsxScanStatus, XlsxScanStep,
-    XlsxSheetScan,
+    XlsxCell, XlsxRow, XlsxRowLimits, XlsxRowReader, XlsxRows, XlsxScanProgress, XlsxScanStatus,
+    XlsxScanStep, XlsxSheetScan,
 };
 
 /// Excel's row limit, also enforced here.

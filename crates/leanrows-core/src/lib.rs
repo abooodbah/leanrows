@@ -60,6 +60,6 @@ pub use types::{Checkpoint, RecordSpan, SpanError};
 pub use viewport::{RecordPreview, Viewport, ViewportError, ViewportFormat, read_viewport};
 pub use xlsx::{
     XLSX_MAX_COLUMNS, XLSX_MAX_ROWS, XlsxCell, XlsxError, XlsxLimits, XlsxRow, XlsxRowLimits,
-    XlsxRows, XlsxScanProgress, XlsxScanStatus, XlsxScanStep, XlsxSheet, XlsxSheetScan,
-    XlsxSheetVisibility, XlsxWorkbook,
+    XlsxRowReader, XlsxRows, XlsxScanProgress, XlsxScanStatus, XlsxScanStep, XlsxSheet,
+    XlsxSheetScan, XlsxSheetVisibility, XlsxWorkbook,
 };

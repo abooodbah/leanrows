@@ -432,6 +432,8 @@ pub struct SortedOrder {
     pub(super) count: u64,
     pub(super) source_size: u64,
     pub(super) memory: Reservation,
+    /// The shown rows of a sorted worksheet, read back by source row.
+    pub(super) rows: Option<super::xlsx::SortedRows>,
 }
 impl SortedOrder {
     #[must_use]

@@ -27,7 +27,9 @@ use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{
     AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome,
 };
-use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding};
+use leanrows_core::{
+    SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding, XlsxSortSession,
+};
 
 const PROGRESS_EVENT_BYTES: u64 = 4 * 1_024 * 1_024;
 const QUERY_READ_BYTES: usize = 64 * 1_024;
@@ -622,7 +624,7 @@ struct ActiveSort {
     serial: u64,
     request: SortRequest,
     generation: CancellationGeneration,
-    session: Option<SortSession<DocumentQuerySource>>,
+    session: Option<sorting::SortWork>,
     source_memory: Option<leanrows_core::SortMemoryReservation>,
     permit: Option<SortPermit>,
     last_emit: std::time::Instant,
@@ -1903,6 +1905,54 @@ mod tests {
             "{{\"schema\":\"leanrows.worker-sort-benchmark\",\"version\":1,\"rows\":{},\"elapsed_ms\":{},\"managed_peak_bytes\":{},\"scratch_peak_bytes\":{}}}",
             indexed.progress.indexed_rows,
             elapsed.as_millis(),
+            resources.memory_peak(),
+            resources.disk_peak()
+        );
+        Ok(())
+    }
+
+    /// Times a sort of a worksheet and then sorted pages far apart, through
+    /// the worker as the window asks for them. Prints one JSON line.
+    #[test]
+    #[ignore = "benchmark: set LEANROWS_XLSX_PAGE_BENCHMARK_FILE and run with --ignored"]
+    fn xlsx_sorted_page_benchmark_from_environment() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = std::env::var_os("LEANROWS_XLSX_PAGE_BENCHMARK_FILE") else {
+            return Ok(());
+        };
+        let column = std::env::var("LEANROWS_XLSX_PAGE_BENCHMARK_COLUMN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let worker = Worker::start(Arc::new(|| {}))?;
+        let serial = worker.submit_path(PathBuf::from(path));
+        let indexed = wait_complete(&worker, Duration::from_mins(30))?;
+        let rows = indexed.progress.available_rows;
+        let started = Instant::now();
+        let sort_serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let sort_ms = match sorted_row_numbers(&worker, sort_serial, 1) {
+            Ok(_) => started.elapsed().as_millis(),
+            Err(error) => return Err(io::Error::other(error).into()),
+        };
+        let mut pages = Vec::new();
+        for first_row in [rows / 2, rows / 7, rows.saturating_sub(128), rows / 3, 128] {
+            let started = Instant::now();
+            assert!(worker.request_viewport(serial, first_row));
+            loop {
+                let event = wait_event(&worker, Duration::from_mins(1))?;
+                if event.cache_first_row == first_row && event.cached_rows > 0 {
+                    break;
+                }
+            }
+            pages.push(format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0));
+        }
+        let resources = crate::sort_coordinator::SortCoordinator::shared().resources();
+        println!(
+            "{{\"schema\":\"leanrows.worker-xlsx-page-benchmark\",\"version\":1,\"rows\":{rows},\"sort_ms\":{sort_ms},\"page_ms\":[{}],\"managed_peak_bytes\":{},\"scratch_peak_bytes\":{}}}",
+            pages.join(","),
             resources.memory_peak(),
             resources.disk_peak()
         );

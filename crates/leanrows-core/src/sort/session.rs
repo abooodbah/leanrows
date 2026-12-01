@@ -159,6 +159,26 @@ impl<R: PositionedRead> SortSession<R> {
         resources: Arc<SortResources>,
         directory: &Path,
     ) -> Result<Self, SortError> {
+        Self::create(source, config, resources, |resources| {
+            Owner::create(directory, resources)
+        })
+    }
+    /// A sort whose files go in `owner`'s folder, next to files the caller
+    /// keeps there.
+    pub(super) fn in_owner(
+        source: R,
+        config: SortConfig,
+        resources: Arc<SortResources>,
+        owner: Arc<Owner>,
+    ) -> Result<Self, SortError> {
+        Self::create(source, config, resources, |_| Ok(owner))
+    }
+    fn create(
+        source: R,
+        config: SortConfig,
+        resources: Arc<SortResources>,
+        owner: impl FnOnce(&Arc<SortResources>) -> Result<Arc<Owner>, SortError>,
+    ) -> Result<Self, SortError> {
         if config.batch_capacity == 0 || config.merge_fan_in < 2 || config.step_bytes == 0 {
             return Err(SortError::InvalidConfig);
         }
@@ -202,7 +222,7 @@ impl<R: PositionedRead> SortSession<R> {
             .map_err(|_| SortError::Allocation)?;
         pages.push(ReadPage::new()?);
         resources.retry_cleanup();
-        let owner = Owner::create(directory, &resources)?;
+        let owner = owner(&resources)?;
         let run_file = DiskFile::create(&owner, &resources, "runs-0.bin")?;
         let scanner = match config.format {
             ViewportFormat::Delimited(d) => Scanner::Csv(CsvBoundaryScanner::new(d)),
@@ -312,6 +332,7 @@ impl<R: PositionedRead> SortSession<R> {
             count: self.records,
             source_size: self.snapshot.size(),
             memory: self.resources.reserve(4096, true)?,
+            rows: None,
         })
     }
     fn extract(&mut self, budget: &mut usize) -> Result<(), SortError> {
