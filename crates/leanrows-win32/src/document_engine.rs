@@ -2521,7 +2521,6 @@ mod tests {
 
         let semicolon = ViewportFormat::Delimited(Separator::Semicolon.dialect());
         assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
-        assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
 
         let mut hidden = crate::columns::HiddenColumns::NONE;
         assert!(hidden.hide(2, 3));
