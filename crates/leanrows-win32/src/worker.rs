@@ -2369,6 +2369,39 @@ mod tests {
         Ok(())
     }
 
+    /// A Windows-1252 `.csv` sorts by the characters its bytes stand for, in
+    /// both directions, through the same sort setup as a workbook. Byte
+    /// order would give z, \x80, \x81, \x8E, \xC9.
+    #[test]
+    fn a_windows_1252_csv_sorts_by_its_decoded_text() -> Result<(), Box<dyn std::error::Error>> {
+        // Rows: 1 euro sign (0x80), 2 E with acute (0xC9), 3 z, 4 Z with
+        // caron (0x8E), 5 the undefined byte 0x81 (sorts as U+0081).
+        let fixture = TempFixture::file("csv", b"\x80\n\xC9\nz\n\x8E\n\x81\n")?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(fixture.path().to_path_buf());
+        wait_complete(&worker, Duration::from_secs(5))?;
+        let numbers = |values: &[&str]| -> Result<Vec<String>, String> {
+            Ok(values.iter().map(|value| (*value).to_owned()).collect())
+        };
+        let mut request = leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        let serial = worker.request_sort(Some(request));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 5),
+            numbers(&["3", "5", "2", "4", "1"])
+        );
+        request.direction = leanrows_core::SortDirection::Descending;
+        let serial = worker.request_sort(Some(request));
+        assert_eq!(
+            sorted_row_numbers(&worker, serial, 5),
+            numbers(&["1", "4", "2", "5", "3"])
+        );
+        Ok(())
+    }
+
     #[test]
     fn sort_in_another_tab_does_not_cancel_this_tab() -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file("csv", b"c,3\na,1\nb,2\n")?;
