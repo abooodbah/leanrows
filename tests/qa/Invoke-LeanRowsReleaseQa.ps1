@@ -262,6 +262,24 @@ try {
         )
         $expectedCells = @{ 'small-semicolon.csv' = @('a,b', 'c', 'line1\nline2') }
 
+        # Windows-1252 bytes that are not UTF-8: e with acute (0xE9), u with
+        # diaeresis (0xFC) and the euro sign (0x80) must show as those
+        # characters, not as \xNN. Every character here is below 0x100, so
+        # its code is its byte.
+        $windows1252Text = [string]::Concat(
+            'Ren', [char]0xE9, ',Z', [char]0xFC, 'rich,', [char]0x80, ' 5', $lineFeed,
+            '1,2,3', $lineFeed
+        )
+        [System.IO.File]::WriteAllBytes(
+            (Join-Path $smallFixtureDirectory 'small-windows-1252.csv'),
+            [byte[]][int[]][char[]]$windows1252Text
+        )
+        $expectedCells['small-windows-1252.csv'] = @(
+            [string]::Concat('Ren', [char]0x00E9),
+            [string]::Concat('Z', [char]0x00FC, 'rich'),
+            [string]::Concat([char]0x20AC, ' 5')
+        )
+
         # A workbook written by LibreOffice from the CSV smoke fixture.
         [System.IO.File]::Copy(
             (Join-Path $repositoryRoot 'tests/fixtures/xlsx/libreoffice-document-smoke.xlsx'),
@@ -277,6 +295,7 @@ try {
             'giant-record.csv',
             'small.tsv',
             'small-semicolon.csv',
+            'small-windows-1252.csv',
             'small.ndjson',
             'small.txt',
             'small.xlsx'

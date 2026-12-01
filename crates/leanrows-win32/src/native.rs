@@ -5,6 +5,7 @@ mod clipboard;
 mod column_smoke;
 mod column_view;
 mod drop_files;
+mod encoding;
 mod header;
 mod hover;
 #[cfg(test)]
@@ -108,7 +109,9 @@ use self::layout::{CommandLayoutMode, UiLayout, UiRect, tab_item_width};
 use self::tabs::TabHover;
 use self::theme::{EffectiveTheme, ThemeMode, ThemeResources};
 use crate::columns::HiddenColumns;
-use crate::document_engine::{DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout};
+use crate::document_engine::{
+    DocumentEncoding, DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout,
+};
 use crate::worker::{
     QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
     WorkerResult, WorkerSheets,
@@ -285,6 +288,8 @@ struct WindowState {
     sheets: Option<Arc<WorkerSheets>>,
     /// The separator of the active `.csv` or `.tsv` document.
     separator: Option<DocumentSeparator>,
+    /// The encoding of the active text document.
+    encoding: Option<DocumentEncoding>,
     columns: NativeColumns,
     /// Data columns the active tab hides from the view.
     hidden_columns: HiddenColumns,
@@ -451,6 +456,7 @@ struct BackgroundTab {
     serial: Option<u64>,
     sheets: Option<Arc<WorkerSheets>>,
     separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
     columns: NativeColumns,
     hidden_columns: HiddenColumns,
     column_widths: Vec<i32>,
@@ -478,6 +484,7 @@ impl BackgroundTab {
         let chrome = event_chrome(event);
         self.sheets.clone_from(&event.sheets);
         self.separator = event.separator;
+        self.encoding = event.encoding;
         self.sort.clone_from(&event.sort);
         self.chrome.file_meta = file_meta_text(chrome.source_bytes);
         self.chrome.grid_visible = chrome.grid_visible;
@@ -686,6 +693,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         active_serial: None,
         sheets: None,
         separator: None,
+        encoding: None,
         columns: NativeColumns::preview(),
         hidden_columns: HiddenColumns::NONE,
         sort: None,
@@ -2701,6 +2709,7 @@ fn show_overflow_menu(window: HWND) -> Result<(), ShellError> {
         several_sheets,
     )?;
     separator::append_menu(menu.handle(), state)?;
+    encoding::append_menu(menu.handle(), state)?;
     // SAFETY: The guarded popup is mutable until TrackPopupMenuEx returns.
     unsafe { AppendMenuW(menu.handle(), MF_SEPARATOR, 0, None) }.map_err(menu_error)?;
     append_menu_keys(
@@ -2870,6 +2879,7 @@ fn submodule_command(window: HWND, command: u16) -> bool {
     sorting::command(window, command)
         || column_view::command(window, command)
         || separator::command(window, command)
+        || encoding::command(window, command)
 }
 
 /// Opens the active file again as a new snapshot, with the same sheet and
@@ -2881,6 +2891,7 @@ fn reload_active(window: HWND) {
         let choices = OpenChoices {
             sheet: state.sheets.as_ref().map(|sheets| sheets.current),
             separator: separator::kept_on_reload(state.separator),
+            encoding: encoding::kept_on_reload(state.encoding),
         };
         state.current_path.clone().map(|path| (path, choices))
     });
@@ -6978,6 +6989,7 @@ fn queue_path_choices(window: HWND, path: PathBuf, choices: OpenChoices) -> Resu
     let serial = worker.submit_path_choices(path.clone(), choices);
     state.sheets = None;
     state.separator = None;
+    state.encoding = None;
     state.grid_visible = false;
     state.progress_visible = true;
     set_file_identity(state, &path, None)?;
@@ -7150,6 +7162,7 @@ fn stash_active(state: &mut WindowState) -> Result<BackgroundTab, ShellError> {
         serial: state.active_serial.take(),
         sheets: state.sheets.take(),
         separator: state.separator.take(),
+        encoding: state.encoding.take(),
         columns: state.columns,
         hidden_columns: std::mem::take(&mut state.hidden_columns),
         column_widths,
@@ -7178,6 +7191,7 @@ fn restore_tab(
     state.active_serial = tab.serial;
     state.sheets = tab.sheets;
     state.separator = tab.separator;
+    state.encoding = tab.encoding;
     state.active_find = tab.active_find;
     state.sort = tab.sort;
     state.sort_column = tab.sort_column;
@@ -7868,6 +7882,7 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
     update_document_chrome(state, event);
     state.sheets.clone_from(&event.sheets);
     state.separator = event.separator;
+    state.encoding = event.encoding;
     state.sort.clone_from(&event.sort);
 
     if let Some(columns) = event.columns
@@ -8327,6 +8342,7 @@ fn event_status(
         ));
     }
     status.push_str(&separator::status_prefix(event.separator));
+    status.push_str(&encoding::status_prefix(event.encoding));
     status.push_str(&fill(
         text.status_rows,
         &[
@@ -8525,6 +8541,7 @@ mod tests {
             escaped_non_utf8_rows: 0,
             sheets: None,
             separator: None,
+            encoding: None,
         }
     }
 
@@ -9038,6 +9055,53 @@ mod tests {
             assert_eq!(status(comma, origin, comma), plain);
             assert_eq!(status(tab, origin, tab), plain);
         }
+    }
+
+    /// The status names an encoding other than UTF-8 and how it was
+    /// decided, after the separator note.
+    #[test]
+    fn the_status_names_an_encoding_other_than_utf8() {
+        use crate::document_engine::{
+            DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+        };
+        use leanrows_core::{Separator, TextEncoding};
+
+        let plain = worker_status(&ready_event(), None, HiddenColumns::NONE);
+        let status = |encoding, origin| {
+            let mut event = ready_event();
+            event.encoding = Some(DocumentEncoding { encoding, origin });
+            worker_status(&event, None, HiddenColumns::NONE)
+        };
+        assert_eq!(
+            status(TextEncoding::Windows1252, EncodingOrigin::Sample),
+            ["Encoding: Windows-1252 (detected) | ", plain.as_str()].concat()
+        );
+        assert_eq!(
+            status(TextEncoding::Windows1252, EncodingOrigin::Chosen),
+            ["Encoding: Windows-1252 (chosen) | ", plain.as_str()].concat()
+        );
+        for origin in [
+            EncodingOrigin::Default,
+            EncodingOrigin::Sample,
+            EncodingOrigin::Chosen,
+        ] {
+            assert_eq!(status(TextEncoding::Utf8, origin), plain);
+        }
+        let mut both = ready_event();
+        both.separator = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Sample,
+            extension_default: Separator::Comma,
+        });
+        both.encoding = Some(DocumentEncoding {
+            encoding: TextEncoding::Windows1252,
+            origin: EncodingOrigin::Sample,
+        });
+        assert!(
+            worker_status(&both, None, HiddenColumns::NONE).starts_with(
+                "Separator: semicolon (detected) | Encoding: Windows-1252 (detected) | "
+            )
+        );
     }
 
     #[test]

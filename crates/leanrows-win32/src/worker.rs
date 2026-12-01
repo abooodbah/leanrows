@@ -19,14 +19,15 @@ use leanrows_core::{
 
 use crate::columns::HiddenColumns;
 use crate::document_engine::{
-    DocumentEngine, DocumentEngineError, DocumentProgress, DocumentQuerySource, DocumentScanStatus,
-    DocumentSeparator, OpenChoices, SheetChoice, UiColumnKind, UiColumnLayout, UiRowSnapshot,
+    DocumentEncoding, DocumentEngine, DocumentEngineError, DocumentProgress, DocumentQuerySource,
+    DocumentScanStatus, DocumentSeparator, OpenChoices, SheetChoice, UiColumnKind, UiColumnLayout,
+    UiRowSnapshot,
 };
 use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{
     AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome,
 };
-use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder};
+use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding};
 
 const PROGRESS_EVENT_BYTES: u64 = 4 * 1_024 * 1_024;
 const QUERY_READ_BYTES: usize = 64 * 1_024;
@@ -212,6 +213,8 @@ pub(crate) struct WorkerEvent {
     /// The separator a delimited document is read with, and how it was
     /// decided.
     pub(crate) separator: Option<DocumentSeparator>,
+    /// The encoding a text document is read with, and how it was decided.
+    pub(crate) encoding: Option<DocumentEncoding>,
     pub(crate) sort: Option<WorkerSortState>,
     pub(crate) reveal_rank: Option<u64>,
     pub(crate) query_rank: Option<u64>,
@@ -477,6 +480,8 @@ impl Worker {
     }
 
     /// Starts a bounded literal query for the current document snapshot.
+    /// `needle` is the query as UTF-8 text; the worker writes it in the
+    /// document's encoding.
     ///
     /// The returned nonzero serial identifies the query. A stale document
     /// serial is rejected without allocating, cancelling, or touching disk.
@@ -941,6 +946,28 @@ fn start_document_query(
     }
 
     document.query = None;
+    // The query is text; the file is searched as bytes in its own encoding.
+    let encoding = document
+        .engine
+        .encoding()
+        .map_or(TextEncoding::Utf8, |encoding| encoding.encoding);
+    let needle = match std::str::from_utf8(needle).map(|text| encoding.encode(text)) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(character)) => {
+            document.query = Some(failed_query(
+                query_serial,
+                generation,
+                document.engine.progress().source_bytes(),
+                crate::localization::fill(
+                    crate::localization::english().search_not_encodable,
+                    &[("character", &character), ("encoding", &encoding.name())],
+                ),
+            ));
+            return emit_active(runtime, document, current_document_phase(document), None);
+        }
+        Err(_) => needle.to_vec(),
+    };
+    let needle = needle.as_slice();
     let session: Result<QuerySession<DocumentQuerySource>, String> = (|| {
         let plan = document
             .engine
@@ -1350,6 +1377,7 @@ fn emit_failed_open(runtime: &WorkerRuntime, path: PathBuf, serial: u64, message
         query: None,
         sheets: None,
         separator: None,
+        encoding: None,
         sort: None,
         reveal_rank: None,
         query_rank: None,
@@ -1409,6 +1437,7 @@ fn emit_active(
         query: document.query.as_ref().map(|query| query.state.clone()),
         sheets: document.sheets.clone(),
         separator: document.engine.separator(),
+        encoding: document.engine.encoding(),
         sort: document.sort_state.clone(),
         reveal_rank: document.reveal_rank,
         query_rank,
@@ -2134,6 +2163,80 @@ mod tests {
         Ok(())
     }
 
+    /// A Windows-1252 file is read as text everywhere: its events name the
+    /// encoding, Find writes the query in it and says when a character has
+    /// no byte there, text sort compares the decoded text, and choosing UTF-8
+    /// reopens the file with it.
+    #[test]
+    fn find_sort_and_events_read_a_windows_1252_file_as_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempFixture::file(
+            "csv",
+            b"name;n\nZ\xFCrich;1\n\x80uro;2\nzebra;3\n\xC9cole;4\n",
+        )?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        let serial = worker.submit_path(fixture.path().to_path_buf());
+        let opened = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(
+            opened
+                .encoding
+                .map(|encoding| (encoding.encoding, encoding.origin)),
+            Some((TextEncoding::Windows1252, EncodingOrigin::Sample))
+        );
+        assert_eq!(cell_text(&opened, 1, 1)?, "Z\u{fc}rich");
+
+        let query = worker
+            .start_query(serial, "Z\u{fc}rich".as_bytes().to_vec(), true)
+            .ok_or("query was not accepted")?;
+        let found = wait_query(&worker, query, Duration::from_secs(5), |state| {
+            matches!(
+                state.phase,
+                WorkerQueryPhase::MatchReady | WorkerQueryPhase::Complete
+            )
+        })?;
+        assert_eq!(found.query.and_then(|state| state.active_row), Some(1));
+
+        let query = worker
+            .start_query(serial, "\u{15d}".as_bytes().to_vec(), true)
+            .ok_or("query was not accepted")?;
+        let refused = wait_query(&worker, query, Duration::from_secs(5), |state| {
+            state.phase != WorkerQueryPhase::Searching
+        })?;
+        let state = refused.query.ok_or("no query state")?;
+        assert_eq!(state.phase, WorkerQueryPhase::Failed);
+        assert_eq!(
+            state.message,
+            "Find cannot search for \u{15d}: the file is read as Windows-1252, which has no such character."
+        );
+
+        let request = leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        let sorted = wait_sort_complete(&worker, worker.request_sort(Some(request)))?;
+        let order: Vec<String> = (0..5)
+            .map(|rank| cell_text(&sorted, rank, 0))
+            .collect::<io::Result<_>>()?;
+        // Z (U+005A) < n < z < \u{c9} (U+00C9) < the euro sign (U+20AC).
+        assert_eq!(order, ["2", "1", "4", "5", "3"]);
+
+        let choices = OpenChoices {
+            encoding: Some(TextEncoding::Utf8),
+            ..OpenChoices::default()
+        };
+        worker.submit_path_choices(fixture.path().to_path_buf(), choices);
+        let chosen = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(
+            chosen
+                .encoding
+                .map(|encoding| (encoding.encoding, encoding.origin)),
+            Some((TextEncoding::Utf8, EncodingOrigin::Chosen))
+        );
+        assert_eq!(cell_text(&chosen, 1, 1)?, r"Z\xFCrich");
+        Ok(())
+    }
+
     fn wait_sort_complete(worker: &Worker, serial: u64) -> io::Result<WorkerEvent> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -2264,8 +2367,10 @@ mod tests {
         WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState, WorkerResult, WorkerSheets,
         is_query_active_marker_name, prepare_query_scratch, remove_owned_active_marker,
     };
-    use crate::document_engine::{OpenChoices, SeparatorOrigin, UiColumnKind, UiColumnLayout};
-    use leanrows_core::Separator;
+    use crate::document_engine::{
+        EncodingOrigin, OpenChoices, SeparatorOrigin, UiColumnKind, UiColumnLayout,
+    };
+    use leanrows_core::{Separator, TextEncoding};
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -2754,13 +2859,14 @@ mod tests {
         assert_eq!(empty_event.cached_rows, 0);
         assert_eq!(empty_event.progress.indexed_rows, 0);
 
-        let mut invalid_bytes = b"bad".to_vec();
+        // The UTF-8 character keeps the file UTF-8.
+        let mut invalid_bytes = "caf\u{e9}\nbad".as_bytes().to_vec();
         invalid_bytes.push(0xff);
         invalid_bytes.push(b'\n');
         let invalid = TempFixture::file("log", &invalid_bytes)?;
         worker.submit_path(invalid.path().to_path_buf());
         let invalid_event = wait_complete(&worker, Duration::from_secs(5))?;
-        assert_eq!(cell_text(&invalid_event, 0, 1)?, r"bad\xFF");
+        assert_eq!(cell_text(&invalid_event, 1, 1)?, r"bad\xFF");
         assert_eq!(invalid_event.escaped_non_utf8_rows, 1);
 
         let missing = std::env::temp_dir().join(format!(

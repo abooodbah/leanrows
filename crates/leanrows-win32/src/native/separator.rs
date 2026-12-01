@@ -138,7 +138,8 @@ pub(super) fn append_menu(menu: HMENU, state: &WindowState) -> Result<(), ShellE
 }
 
 /// Handles the Separator commands; returns false for any other command.
-/// Choosing the separator the tab already uses does nothing.
+/// Choosing the separator the tab already uses does nothing. A chosen
+/// encoding is kept.
 pub(super) fn command(window: HWND, command: u16) -> bool {
     let Some(separator) = chosen(command) else {
         return false;
@@ -150,16 +151,17 @@ pub(super) fn command(window: HWND, command: u16) -> bool {
         if current.separator == separator {
             return None;
         }
-        state.current_path.clone()
-    });
-    if let Some(path) = target {
         let choices = OpenChoices {
             separator: Some(separator),
+            encoding: super::encoding::kept_on_reload(state.encoding),
             ..OpenChoices::default()
         };
-        if let Err(error) = queue_path_choices(window, path, choices) {
-            set_status(window, &translate_message(&error.to_string()));
-        }
+        state.current_path.clone().map(|path| (path, choices))
+    });
+    if let Some((path, choices)) = target
+        && let Err(error) = queue_path_choices(window, path, choices)
+    {
+        set_status(window, &translate_message(&error.to_string()));
     }
     true
 }

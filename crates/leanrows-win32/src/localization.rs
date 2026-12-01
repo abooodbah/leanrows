@@ -297,6 +297,7 @@ pub const MESSAGE_KEYS: &[&str] = &[
     "search_no_matches",
     "search_no_more",
     "search_quota",
+    "search_not_encodable",
     "sort_too_large",
     "sort_space_busy",
     "sort_disk_full",

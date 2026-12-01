@@ -229,10 +229,19 @@ Reload keeps the choice. The file is never changed. The rule is
 [ADR 0006](docs/adr/0006-csv-separator-detection.md).
 
 Input is treated as bytes and decoded for display as UTF-8; invalid bytes are
-shown as `\xNN`. A UTF-8 byte order mark at the start of a text file is
-skipped: it is not shown in the first cell, and a quote right after it opens
-the first field. Long records, fields, and display strings use bounded
-previews and are marked when truncated.
+shown as `\xNN`. A text file whose first 64 KiB are not valid UTF-8 and hold
+no UTF-8 character of two or more bytes is read as Windows-1252 (Western
+European) instead, and the status bar then says `Encoding: Windows-1252
+(detected)`. A file that is mostly UTF-8 with a few bad bytes stays UTF-8 and
+shows those bytes as `\xNN`, and so do the five bytes Windows-1252 does not
+define (0x81, 0x8D, 0x8F, 0x90 and 0x9D). More > Encoding chooses UTF-8 or
+Windows-1252 for the open text file: it opens again in the same tab, and
+Reload keeps the choice. UTF-16 and other encodings are not read yet; such a
+file shows as UTF-8, as before. The rule is in
+[ADR 0003](docs/adr/0003-malformed-input-policy.md). A UTF-8 byte order mark
+at the start of a text file is skipped: it is not shown in the first cell,
+and a quote right after it opens the first field. Long records, fields, and
+display strings use bounded previews and are marked when truncated.
 
 LeanRows 0.7 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
@@ -255,13 +264,15 @@ free space before it starts and says so if the drive is too full. No database is
 created and the source is never rewritten. Closing/reloading releases the sort
 data.
 
-Text order compares complete decoded bytes, case sensitively and without locale
-collation; displayed truncation does not truncate the sort key. Numeric mode
-compares decimal integers, fractions and scientific notation exactly, without
-floating-point rounding. Numbers precede text and empty/missing values in both
-directions. Equal keys retain original row order. CSV/TSV's first record remains
-data. Row numbers, Find results and Go to row identify the original source rows.
-Sorting is not available for `.xlsx` workbooks yet; it reports that instead.
+Text order compares complete keys by Unicode code point, case sensitively and
+without locale collation: a UTF-8 key by its bytes, a Windows-1252 key by the
+characters its bytes stand for. Displayed truncation does not truncate the sort
+key. Numeric mode compares decimal integers, fractions and scientific notation
+exactly, without floating-point rounding. Numbers precede text and empty/missing
+values in both directions. Equal keys retain original row order. CSV/TSV's first
+record remains data. Row numbers, Find results and Go to row identify the
+original source rows. Sorting is not available for `.xlsx` workbooks yet; it
+reports that instead.
 
 ## Hiding columns
 
@@ -362,9 +373,11 @@ qualification records full process-tree memory independently; see
   tab.
 - Standard list navigation keys move through the virtual row control.
 
-Find compares raw UTF-8 bytes. Its optional case-insensitive mode folds ASCII
-letters only; non-ASCII bytes remain exact. Regular expressions are not
-supported in 0.7.
+Find compares raw bytes: the query is written in the file's encoding, UTF-8
+or Windows-1252, and matched against the file's bytes. When a Windows-1252
+file has no byte for a character of the query, Find says so and does not
+search. Its optional case-insensitive mode folds ASCII letters only; non-ASCII
+bytes remain exact. Regular expressions are not supported in 0.7.
 
 The interface provides five themes, the same as LeanMark: System, Light, Dark,
 Dim, and Dusk. Dim and Dusk are softer dark themes. System follows the active

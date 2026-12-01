@@ -26,6 +26,17 @@ All notable changes to LeanRows are recorded in this file. The format follows
 - More > Separator chooses comma, semicolon, tab or pipe for an open `.csv` or
   `.tsv` file. The file opens again in the same tab with that separator, and
   Reload keeps it. The file is not changed.
+- Text files in Windows-1252 (Western European) show their accented letters,
+  euro signs and curly quotes. A file is read as Windows-1252 only when its
+  first 64 KiB are not valid UTF-8 and hold no UTF-8 character of two or more
+  bytes; UTF-8 stays the default, and a mostly UTF-8 file with a bad byte stays
+  UTF-8. The status bar then names the encoding. Copy, sorting and screen
+  reader names use the decoded text. Find looks for the query's Windows-1252
+  bytes and says so when a character of the query does not exist in
+  Windows-1252.
+- More > Encoding chooses UTF-8 or Windows-1252 for an open text file. The file
+  opens again in the same tab, and Reload keeps the choice. The file is not
+  changed. UTF-16 and other encodings are not read yet.
 
 ### Fixed
 

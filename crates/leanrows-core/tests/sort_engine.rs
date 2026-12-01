@@ -155,6 +155,7 @@ impl Drop for Scratch {
 fn config(mode: SortMode, direction: SortDirection, column: usize) -> SortConfig {
     SortConfig {
         format: ViewportFormat::Delimited(CsvDialect::csv()),
+        encoding: leanrows_core::TextEncoding::Utf8,
         request: SortRequest {
             column,
             mode,
@@ -188,6 +189,37 @@ fn rows(input: &[u8], config: SortConfig) -> Result<Vec<u64>, Box<dyn Error>> {
     assert_eq!(resources.disk_bytes(), 0);
     Ok(result)
 }
+/// Text order compares the text a Windows-1252 file decodes to. Byte order
+/// would put the euro sign (0x80, U+20AC) before Ž (0x8E, U+017D) and É
+/// (0xC9, U+00C9); the byte 0x81, which Windows-1252 does not define, sorts
+/// as U+0081.
+#[test]
+fn windows_1252_text_sorts_by_its_characters() -> Result<(), Box<dyn Error>> {
+    let mut windows_1252 = config(SortMode::Text, SortDirection::Ascending, 0);
+    windows_1252.encoding = leanrows_core::TextEncoding::Windows1252;
+    assert_eq!(
+        rows(b"\x80\n\xC9\nz\n\x8E\n\x81\n", windows_1252)?,
+        vec![2, 4, 1, 3, 0]
+    );
+    // Past the 32 bytes each key keeps, the full keys are compared the same way.
+    let mut long = Vec::new();
+    for last in *b"\x80\xC9z" {
+        long.extend_from_slice(&[b'a'; 40]);
+        long.push(last);
+        long.push(b'\n');
+    }
+    assert_eq!(rows(&long, windows_1252)?, vec![2, 1, 0]);
+    // UTF-8 keys keep byte order, which is their character order.
+    assert_eq!(
+        rows(
+            "\u{20ac}\n\u{c9}\nz\n".as_bytes(),
+            config(SortMode::Text, SortDirection::Ascending, 0)
+        )?,
+        vec![2, 1, 0]
+    );
+    Ok(())
+}
+
 #[test]
 fn tiny_batches_force_global_merge() -> Result<(), Box<dyn Error>> {
     assert_eq!(

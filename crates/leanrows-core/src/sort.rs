@@ -4,7 +4,7 @@ mod inverse;
 mod key;
 mod session;
 mod storage;
-use crate::ViewportFormat;
+use crate::{TextEncoding, ViewportFormat};
 pub use session::SortSession;
 use std::{fmt, io};
 pub use storage::{
@@ -29,6 +29,8 @@ pub struct SortRequest {
 #[derive(Clone, Copy, Debug)]
 pub struct SortConfig {
     pub format: ViewportFormat,
+    /// The file's encoding. Text order compares the text it decodes to.
+    pub encoding: TextEncoding,
     pub request: SortRequest,
     pub batch_capacity: usize,
     pub merge_fan_in: usize,

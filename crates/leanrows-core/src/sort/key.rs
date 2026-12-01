@@ -1,5 +1,6 @@
 use super::{SortDirection, SortError, SortMode, SortRequest};
-use crate::{PositionedRead, RecordSpan, ViewportFormat};
+use crate::encoding::windows_1252_sort_char;
+use crate::{PositionedRead, RecordSpan, TextEncoding, ViewportFormat};
 use std::cmp::Ordering;
 pub(super) const PREFIX: usize = 32;
 
@@ -167,9 +168,16 @@ pub(super) struct Cursor {
     closed: bool,
     first: bool,
     quote: u8,
+    /// Keys of a Windows-1252 file are compared as the UTF-8 of the text
+    /// they decode to, whose byte order is the characters' order. These are
+    /// the rest of one character's UTF-8 bytes.
+    encoding: TextEncoding,
+    pending: [u8; 4],
+    pending_at: usize,
+    pending_len: usize,
 }
 impl Cursor {
-    fn new(d: Descriptor, quote: u8) -> Self {
+    fn new(d: Descriptor, quote: u8, encoding: TextEncoding) -> Self {
         Self {
             offset: d.key_start,
             end: d.key_end,
@@ -180,13 +188,35 @@ impl Cursor {
             closed: false,
             first: true,
             quote,
+            encoding,
+            pending: [0; 4],
+            pending_at: 0,
+            pending_len: 0,
         }
+    }
+    /// One byte of the key's text: the byte itself, or for a Windows-1252
+    /// byte from 0x80 the first byte of its character's UTF-8.
+    fn text(&mut self, byte: u8) -> ByteStep {
+        if self.encoding == TextEncoding::Utf8 || byte.is_ascii() {
+            return ByteStep::Byte(byte);
+        }
+        let length = windows_1252_sort_char(byte)
+            .encode_utf8(&mut self.pending)
+            .len();
+        self.pending_at = 1;
+        self.pending_len = length;
+        ByteStep::Byte(self.pending[0])
     }
     fn next<R: PositionedRead>(
         &mut self,
         source: &R,
         budget: &mut usize,
     ) -> Result<ByteStep, SortError> {
+        if self.pending_at < self.pending_len {
+            let byte = self.pending[self.pending_at];
+            self.pending_at += 1;
+            return Ok(ByteStep::Byte(byte));
+        }
         while *budget > 0 {
             if self.pos == self.count {
                 if self.offset == self.end {
@@ -216,14 +246,14 @@ impl Cursor {
                         return Ok(ByteStep::Byte(byte));
                     }
                     self.quoted = false;
-                    return Ok(ByteStep::Byte(byte));
+                    return Ok(self.text(byte));
                 }
                 if byte == self.quote {
                     self.closed = true;
                     continue;
                 }
             }
-            return Ok(ByteStep::Byte(byte));
+            return Ok(self.text(byte));
         }
         Ok(ByteStep::Yield)
     }
@@ -365,10 +395,10 @@ pub(super) struct Builder {
     number: Number,
 }
 impl Builder {
-    pub fn new(d: Descriptor, quote: u8) -> Self {
+    pub fn new(d: Descriptor, quote: u8, encoding: TextEncoding) -> Self {
         Self {
             descriptor: d,
-            cursor: Cursor::new(d, quote),
+            cursor: Cursor::new(d, quote, encoding),
             number: Number::default(),
         }
     }
@@ -409,7 +439,8 @@ struct Digits {
 impl Digits {
     fn new(d: Descriptor, quote: u8) -> Self {
         Self {
-            cursor: Cursor::new(d, quote),
+            // Digits are ASCII in both encodings.
+            cursor: Cursor::new(d, quote, TextEncoding::Utf8),
             skip: d.leading,
             ended: false,
         }
@@ -521,13 +552,19 @@ pub(super) struct Comparison {
     left: Option<Option<u8>>,
 }
 impl Comparison {
-    pub fn new(a: Descriptor, b: Descriptor, request: SortRequest, quote: u8) -> Self {
+    pub fn new(
+        a: Descriptor,
+        b: Descriptor,
+        request: SortRequest,
+        quote: u8,
+        encoding: TextEncoding,
+    ) -> Self {
         Self {
             a,
             b,
             request,
-            ca: Cursor::new(a, quote),
-            cb: Cursor::new(b, quote),
+            ca: Cursor::new(a, quote, encoding),
+            cb: Cursor::new(b, quote, encoding),
             da: Digits::new(a, quote),
             db: Digits::new(b, quote),
             numeric: request.mode == SortMode::Numeric && a.group == 0 && b.group == 0,

@@ -125,6 +125,7 @@ pub(super) fn run(arguments: Vec<OsString>) -> Result<String, AppError> {
     let resources = SortResources::new(16 * 1024 * 1024, 8 * 1024 * 1024 * 1024);
     let config = SortConfig {
         format: format.viewport_format(),
+        encoding: leanrows_core::TextEncoding::Utf8,
         request,
         batch_capacity: 8192,
         merge_fan_in: 64,
