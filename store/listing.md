@@ -1,13 +1,13 @@
 # LeanRows Microsoft Store listing
 
-Paste each field into Partner Center > your app > Submission > Store listings > English (United States). Every value below was checked against the README and the app on 2026-10-24. The version, file types, description, features and "What's new" were updated for 0.3.0 on 2026-10-30 from the README and the 0.3.0 release notes. The version and "What's new" were updated for 0.4.0 on 2026-11-02 and for 0.5.0 on 2026-11-06, and for 0.5.1 on 2026-11-07. For 0.6.0 on 2026-11-14 the version, description, features and "What's new" were updated; the description is the AlternativeTo full description with the hide-columns line. For 0.6.1 on 2026-11-15 the version and "What's new" were updated; the package now shows the reserved name LeanRows CSV Viewer. For 0.7.0 on 2026-11-25 the version, description, features and "What's new" were updated, and "What's new" is given for the Japanese, Simplified Chinese and Traditional Chinese listings too.
+Paste each field into Partner Center > your app > Submission > Store listings > English (United States). Every value below was checked against the README and the app on 2026-10-24. The version, file types, description, features and "What's new" were updated for 0.3.0 on 2026-10-30 from the README and the 0.3.0 release notes. The version and "What's new" were updated for 0.4.0 on 2026-11-02 and for 0.5.0 on 2026-11-06, and for 0.5.1 on 2026-11-07. For 0.6.0 on 2026-11-14 the version, description, features and "What's new" were updated; the description is the AlternativeTo full description with the hide-columns line. For 0.6.1 on 2026-11-15 the version and "What's new" were updated; the package now shows the reserved name LeanRows CSV Viewer. For 0.7.0 on 2026-11-25 the version, description, features and "What's new" were updated, and "What's new" is given for the Japanese, Simplified Chinese and Traditional Chinese listings too. For 0.8.0 on 2026-12-01 the version and "What's new" were updated.
 
 ## Product
 
 - Product name (reserve this exact name): LeanRows CSV Viewer (reserved 2026-11; the MSIX manifest DisplayName is set to it, and the package identity, executable and window title stay LeanRows)
 - Publisher display name: Lean Apps Studio
 - Short title (50 characters or fewer): LeanRows: large CSV viewer
-- Version in this pack: 0.7.0 (package version 0.7.0.0)
+- Version in this pack: 0.8.0 (package version 0.8.0.0)
 - File types it opens: CSV, TSV, JSON Lines, NDJSON, and log files (.csv, .tsv, .jsonl, .ndjson, .log). Excel workbooks (.xlsx) open from inside the app; the package does not register .xlsx.
 
 ## Short description
@@ -72,21 +72,21 @@ Paste each paragraph into the listing of its language.
 
 English (United States):
 
-The interface is now available in Simplified Chinese and Japanese. LeanRows follows your Windows display language, and Settings has a Language choice: System, English, 简体中文 or 日本語. Menus, the toolbar, find, go to row, sorting, the status bar, messages and the keyboard shortcut list are translated. Your data is shown as before.
+Files separated by semicolons, tabs or pipes now open in columns. LeanRows looks at the start of a .csv file to choose its separator, and More > Separator lets you choose another for the open file. Text files in the Western European encoding code page 1252 now show their accented letters, and More > Encoding lets you choose how the open file is read. Sheets in .xlsx workbooks can now be sorted like CSV files, in text or numeric order; dates and times sort in time order. A byte order mark at the start of a file no longer appears in the first cell. Settings now show which version of LeanRows is running. Your files are never changed.
 
 Japanese (ja-JP):
 
-インターフェースが簡体字中国語と日本語に対応しました。LeanRows は Windows の表示言語に従い、設定の [言語] で [システム]、English、简体中文、日本語 を選べます。メニュー、ツールバー、検索、行へ移動、並べ替え、ステータス バー、メッセージ、キーボード ショートカットの一覧が翻訳されています。データの表示はこれまでどおりです。
+セミコロン、タブ、縦棒で区切られたファイルも列に分けて表示するようになりました。.csv ファイルの先頭を見て区切り文字を選び、[その他] > [区切り文字] で開いているファイルの区切り文字を変更できます。西ヨーロッパ言語の文字コード (コード ページ 1252) のテキスト ファイルで、アクセント付きの文字が正しく表示されるようになり、[その他] > [文字コード] で読み方を選べます。.xlsx ブックのシートも CSV ファイルと同じように、文字列順または数値順に並べ替えられます。日付と時刻は時間の順に並びます。ファイル先頭のバイト オーダー マークが最初のセルに表示されなくなりました。「設定」に、実行中の LeanRows のバージョンが表示されるようになりました。ファイル自体は変更されません。
 
 Chinese (Simplified, zh-Hans):
 
-界面现已提供简体中文和日语版本。LeanRows 默认跟随 Windows 显示语言，也可以在设置的“语言”中选择：跟随系统、English、简体中文或日本語。菜单、工具栏、查找、转到行、排序、状态栏、提示信息以及键盘快捷键列表均已翻译。数据的显示方式保持不变。
+以分号、制表符或竖线分隔的文件现在也会按列显示。LeanRows 会查看 .csv 文件的开头来选择分隔符，也可以在“更多 > 分隔符”中为打开的文件选择其他分隔符。使用西欧编码（代码页 1252）的文本文件现在可以正确显示带重音的字母，可在“更多 > 编码”中选择读取打开的文件时使用的编码。现在可以像 CSV 文件一样对 .xlsx 工作簿中的工作表排序，按文本或按数字均可；日期和时间按时间先后排列。文件开头的字节顺序标记不再出现在第一个单元格中。“设置”中现在会显示正在运行的 LeanRows 版本。文件本身不会被修改。
 
 Chinese (Traditional, zh-Hant):
 
-介面現已提供簡體中文與日文版本。LeanRows 預設跟隨 Windows 顯示語言，也可以在設定的「語言」中選擇：跟隨系統、English、简体中文或日本語。繁體中文的 Windows 會維持英文介面，可在設定中改選简体中文。選單、工具列、尋找、移至列、排序、狀態列、訊息以及鍵盤快速鍵清單均已翻譯。資料的顯示方式維持不變。
+以分號、定位字元或直線分隔的檔案現在也會依欄顯示。LeanRows 會查看 .csv 檔案的開頭來選擇分隔符號。介面為英文，可在 More > Separator 中為開啟的檔案選擇其他分隔符號。使用西歐編碼（字碼頁 1252）的文字檔案現在可以正確顯示帶重音的字母，可在 More > Encoding 中選擇讀取開啟的檔案時使用的編碼。現在可以像 CSV 檔案一樣對 .xlsx 活頁簿中的工作表排序，依文字或依數字均可；日期和時間會依時間先後排列。檔案開頭的位元組順序標記不再出現在第一個儲存格中。「設定」中現在會顯示正在執行的 LeanRows 版本。檔案本身不會被修改。
 
-The three translations come from #59. They were checked by back translation, not by a native speaker.
+The three translations come from #63, #64, #65 and #66, shortened. They were checked by back translation, not by a native speaker.
 
 ## Copyright and trademark info
 

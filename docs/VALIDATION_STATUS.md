@@ -1,10 +1,42 @@
 # Validation status
 
-**Status date:** 2026-11-25<br>
-**Scope:** LeanRows 0.7.0 published release, and the 0.6.1 and 0.6.0 releases before it, Windows x64; tagged-CI,
+**Status date:** 2026-12-01<br>
+**Scope:** LeanRows 0.8.0 published release, and the 0.7.0, 0.6.1 and 0.6.0 releases before it, Windows x64; tagged-CI,
 public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
-**Current public release:** LeanRows 0.7.0
+**Current public release:** LeanRows 0.8.0
+
+## Published v0.8.0 verification
+
+LeanRows 0.8.0 adds the version line and an optional update check (#63), `.csv`
+separators (#64), Windows-1252 text (#65) and sorting of `.xlsx` sheets (#66).
+It is published on
+[GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.8.0).
+
+The release is anchored to commit `99d22609bdbabbb78cb5e4f2b890cdcadbaa5f1d`
+(the merge of #67) and annotated tag `v0.8.0`. Tagged workflow
+[run 46760213769](https://github.com/abooodbah/leanrows/actions/runs/46760213769)
+passed its quality gates and Windows x64 package job, published the release,
+and deployed the product page. The Store package workflow
+([run 46760213710](https://github.com/abooodbah/leanrows/actions/runs/46760213710))
+built the MSIX from the published ZIP.
+
+| Published evidence field | v0.8.0 result |
+| --- | --- |
+| Release | [LeanRows v0.8.0](https://github.com/abooodbah/leanrows/releases/tag/v0.8.0) contains exactly the unsigned Windows x64 ZIP and its checksum sidecar. |
+| Public package | The sidecar records ZIP SHA-256 `5991881CBD91D3CBAD3C9E0479DF7D552AB5B7EDFFD6136DEA2880B846A5EC20`, and the downloaded 632,674-byte ZIP matched it. |
+| Build provenance | `gh attestation verify LeanRows-v0.8.0-windows-x64-unsigned.zip --repo abooodbah/leanrows` passed. The attestation names `refs/tags/v0.8.0`, commit `99d2260` and `.github/workflows/windows.yml`. |
+| Public executable | The extracted `leanrows.exe` is 1,319,424 bytes, reports version `0.8.0.0`, and has SHA-256 `1A05EE84A6EB7762EB01F4EEE0C8D1CD123E8550D2A4250DD00062E2BAA872AB`. |
+| Store package | `LeanRows-v0.8.0-x64.msix`, 755,052 bytes, SHA-256 `c5508c7dd3413a686e3fcb4160c460328634377d1989df3c6924c3baa09242fc`. Its only capability is `runFullTrust`. |
+| Install | The public ZIP's `install.ps1` installed 0.8.0 over 0.7.0 for the current user on the maintainer's laptop; the installed `leanrows.exe` has the public executable's SHA-256 and reports `0.8.0.0`. |
+| Windows checks by hand | On the package of the top of the stack before the merges: separators, Windows-1252 text, and `.xlsx` sorting with restore, cancel, sheet switch, reload and tab close; the sort cache was empty after each. Narrator was not checked by ear. |
+| Measurements | In #66, on `windows-2022` runners with a 250 MB file open: peak working set 16.5 MiB against 16.5 MiB for main before the four changes, ready for input after 92 ms against 92 ms. |
+| Distribution | Scoop moved to 0.8.0, winget pull request microsoft/winget-pkgs#494486 opened, Chocolatey 0.8.0 pushed (in moderation), Store submission 10 in certification. |
+
+Not repeated for 0.8.0: the full local QA receipt, the maintainer-laptop
+measurements and the live installer cycle. This status update is a
+post-release documentation change on `main`; it is not part of the `v0.8.0`
+tag.
 
 ## Published v0.7.0 verification
 

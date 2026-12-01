@@ -116,16 +116,17 @@ measured the same way.
 | 31. Separators (0.8.0) | [#64](https://github.com/abooodbah/leanrows/pull/64) | Semicolon, tab and pipe `.csv` files; More > Separator; the UTF-8 byte order mark. |
 | 32. Windows-1252 (0.8.0) | [#65](https://github.com/abooodbah/leanrows/pull/65) | Detection and More > Encoding. |
 | 33. Sorting `.xlsx` sheets (0.8.0) | [#66](https://github.com/abooodbah/leanrows/pull/66) | Through a temporary file of row text. Checked by hand on Windows. |
-| 34. Version 0.8.0 | this pull request | `docs/releases/v0.8.0.md`. |
+| 34. Version 0.8.0 | [#67](https://github.com/abooodbah/leanrows/pull/67) | Merged as `99d2260`. `docs/releases/v0.8.0.md`. |
+| 35. Tag `v0.8.0` | | Annotated, on `99d2260`. The tag run published the release with a provenance attestation, deployed the site, and built the Store MSIX. |
+| 36. Store listing and publication record (0.8.0) | this pull request | `store/`, `docs/VALIDATION_STATUS.md` and the site's QA paragraph. |
 
 ## In progress
 
-- 35. Tag `v0.8.0` on the merge of the version pull request, which starts the
-  release workflow and the Store package workflow.
+- Nothing.
 
 ## Remaining
 
-For 0.8.0: the post-release update of `store/listing.md`, `store/submission-steps.md` and `docs/VALIDATION_STATUS.md`, and the Scoop, winget, Chocolatey and Partner Center steps.
+For 0.8.0: Store certification, and the moderation of winget pull request microsoft/winget-pkgs#494486 and of Chocolatey 0.8.0. Scoop is done.
 
 ## Known gaps
 
