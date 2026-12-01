@@ -792,3 +792,53 @@ fn the_store_install_and_test_mode() {
     let mut session = Session::new(USER, true, None, &mut store);
     assert_eq!(session.page_shown(START, &mut store), None);
 }
+
+/// `winhttp.dll` is delay-loaded by name. Before the first `WinHTTP` call the
+/// request loads it from System32 and checks that every function it calls
+/// is there, so a copy beside the executable is never loaded and a missing
+/// module or export means no answer instead of an exception on the worker
+/// thread. A source check, since the request runs only on Windows.
+#[test]
+fn the_request_loads_winhttp_from_system32_before_its_first_call() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native/update_check.rs");
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let request = source
+        .find("fn request(")
+        .map_or("", |start| &source[start..]);
+    let guard = request.find("winhttp_loaded()");
+    let first_call = request.find("WinHttpOpen(");
+    assert!(
+        guard.is_some() && first_call.is_some() && guard < first_call,
+        "the request checks winhttp_loaded() before WinHttpOpen"
+    );
+    let loader = source
+        .find("fn winhttp_loaded(")
+        .map_or("", |start| &source[start..]);
+    let loader = &loader[..loader.find("\n}\n").unwrap_or(loader.len())];
+    assert!(
+        loader.contains("LoadLibraryExW(w!(\"winhttp.dll\")")
+            && loader.contains("LOAD_LIBRARY_SEARCH_SYSTEM32")
+            && loader.contains("GetProcAddress("),
+        "winhttp.dll comes from System32 only, and its functions are looked up"
+    );
+    let mut called: Vec<&str> = source
+        .match_indices("WinHttp")
+        .filter_map(|(index, _)| {
+            let rest = &source[index..];
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric())?;
+            rest[end..].starts_with('(').then_some(&rest[..end])
+        })
+        .collect();
+    called.sort_unstable();
+    called.dedup();
+    assert!(
+        called.len() >= 10,
+        "the WinHTTP calls are found: {called:?}"
+    );
+    for name in called {
+        assert!(
+            source.contains(&format!("b\"{name}\\0\"")),
+            "{name} is checked with GetProcAddress before the first call"
+        );
+    }
+}

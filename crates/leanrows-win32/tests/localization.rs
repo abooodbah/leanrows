@@ -576,6 +576,7 @@ const NATIVE_NAMES: &[&str] = &[
     "UpdateDismissed",
     "open",
     "GET",
+    "winhttp.dll",
     "Theme",
     "ZoomPercent",
     "Language",
