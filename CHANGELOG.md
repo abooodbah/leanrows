@@ -17,6 +17,22 @@ All notable changes to LeanRows are recorded in this file. The format follows
   install, the command that updates it. Nothing is downloaded, and nothing
   about you or your files is sent. The Microsoft Store edition has no update
   check. See [docs/update-check.md](docs/update-check.md).
+- `.csv` files separated by semicolons, tabs or pipes open in columns. The
+  separator is chosen from the first 64 KiB of the file: a first line such as
+  `sep=;` decides it, and otherwise the comma stays unless another separator
+  splits the rows clearly more consistently; decimal commas count for the
+  semicolon. When the separator is not the comma, the status bar names it and
+  says whether it was detected, read from the `sep=` line or chosen.
+- More > Separator chooses comma, semicolon, tab or pipe for an open `.csv` or
+  `.tsv` file. The file opens again in the same tab with that separator, and
+  Reload keeps it. The file is not changed.
+
+### Fixed
+
+- A UTF-8 byte order mark at the start of a text file no longer shows at the
+  start of the first cell, and a quote right after it opens the first field
+  again, so a comma or a line break inside that field stays in it. Sorting and
+  Find no longer see the mark either.
 
 ## [0.7.0] - 2026-11-25
 

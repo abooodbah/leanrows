@@ -67,7 +67,13 @@ impl AdaptiveIndex {
     }
 
     fn observe(&mut self, candidate: Checkpoint) -> Result<IndexUpdate, CheckpointIndexError> {
-        if candidate == self.last_observed {
+        // Row 0 is the origin. It starts at byte 0, or at byte 3 after a
+        // UTF-8 byte order mark, and a scan from byte 0 skips the mark again.
+        // A row 0 anywhere else is a scanner fault and is refused below.
+        let after_mark = Checkpoint::new(0, crate::scan::UTF8_BOM_BYTES);
+        if candidate == self.last_observed
+            || (candidate == after_mark && self.last_observed == Checkpoint::new(0, 0))
+        {
             return Ok(IndexUpdate {
                 stored: false,
                 compacted: false,
@@ -235,7 +241,9 @@ impl std::error::Error for CheckpointIndexError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{AdaptiveByteIndex, AdaptiveRowIndex, CheckpointIndexError, CheckpointLookup};
+    use super::{
+        AdaptiveByteIndex, AdaptiveRowIndex, CheckpointIndexError, CheckpointLookup, IndexUpdate,
+    };
     use crate::Checkpoint;
 
     #[test]
@@ -261,6 +269,44 @@ mod tests {
         }
         assert!(rows.nearest_checkpoint(5_000).row() <= 5_000);
         assert!(bytes.nearest_checkpoint(5_000).row() <= 5_000);
+        Ok(())
+    }
+
+    /// Row 0 starts after a byte order mark when there is one. The origin
+    /// stays at byte 0, where a scan skips the mark again.
+    #[test]
+    fn row_zero_may_start_after_a_byte_order_mark() -> Result<(), Box<dyn std::error::Error>> {
+        let mut rows = AdaptiveRowIndex::new(8, 1)?;
+        let mut bytes = AdaptiveByteIndex::new(8, 1)?;
+        for index in [&mut rows.inner, &mut bytes.inner] {
+            let first_row = index.observe(Checkpoint::new(0, 3));
+            assert_eq!(first_row.map(IndexUpdate::stored), Ok(false));
+            index.observe(Checkpoint::new(1, 9))?;
+            assert_eq!(index.nearest(0), Checkpoint::new(0, 0));
+            assert_eq!(index.nearest(1), Checkpoint::new(1, 9));
+            assert_eq!(
+                index.observe(Checkpoint::new(0, 12)),
+                Err(CheckpointIndexError::NonMonotonic)
+            );
+        }
+        Ok(())
+    }
+
+    /// Only a mark is skipped: a row 0 that starts anywhere but byte 0 or
+    /// byte 3 is a scanner fault, and the index refuses it as on `main`.
+    #[test]
+    fn row_zero_elsewhere_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        for offset in [1, 2, 4, 64] {
+            let mut rows = AdaptiveRowIndex::new(8, 1)?;
+            let mut bytes = AdaptiveByteIndex::new(8, 1)?;
+            for index in [&mut rows.inner, &mut bytes.inner] {
+                assert_eq!(
+                    index.observe(Checkpoint::new(0, offset)),
+                    Err(CheckpointIndexError::NonMonotonic),
+                    "row 0 at byte {offset}"
+                );
+            }
+        }
         Ok(())
     }
 

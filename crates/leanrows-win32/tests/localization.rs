@@ -34,6 +34,7 @@ const LATIN_NAMES: &[&str] = &[
     "XLSX",
     ".xlsx",
     "UNC",
+    "sep=",
     "MiB",
     "64-bit",
     "Ctrl",
@@ -305,6 +306,64 @@ fn the_update_check_has_leandocs_wording() {
             );
         }
     }
+}
+
+/// The separator strings in every language: four different names, four
+/// menu items with different access keys that show the separator's
+/// character, and status notes that name the separator and end like the
+/// other pieces of the status bar.
+#[test]
+fn the_separator_strings_name_each_separator_once() {
+    let names = [
+        "separator_comma",
+        "separator_semicolon",
+        "separator_tab",
+        "separator_pipe",
+    ];
+    let items = [
+        ("menu_separator_comma", ","),
+        ("menu_separator_semicolon", ";"),
+        ("menu_separator_tab", ""),
+        ("menu_separator_pipe", "|"),
+    ];
+    let notes = [
+        "status_separator_detected",
+        "status_separator_line",
+        "status_separator_chosen",
+    ];
+    for language in Language::ALL {
+        let table = strings_for(language);
+        let get = |key: &str| table.get(key).unwrap_or_default();
+        let distinct: BTreeSet<&str> = names.iter().map(|key| get(key)).collect();
+        assert_eq!(distinct.len(), names.len(), "{} names", language.tag());
+        assert!(!distinct.contains(""), "{} names", language.tag());
+        let mut keys = BTreeSet::new();
+        for (item, symbol) in items {
+            let text = get(item);
+            assert!(
+                text.contains(symbol) && !text.is_empty(),
+                "{} {item}",
+                language.tag()
+            );
+            let key = text.split('&').nth(1).and_then(|rest| rest.chars().next());
+            keys.insert(key.map(|c| c.to_ascii_uppercase()));
+        }
+        assert_eq!(keys.len(), items.len(), "{} access keys", language.tag());
+        assert!(!keys.contains(&None), "{} access keys", language.tag());
+        assert!(get("menu_separator").contains('&'), "{}", language.tag());
+        for note in notes {
+            let text = get(note);
+            assert!(text.contains("{separator}"), "{} {note}", language.tag());
+            assert!(text.ends_with(" | "), "{} {note}", language.tag());
+        }
+        assert!(get("status_separator_line").contains("sep="));
+    }
+    let english = strings_for(Language::English);
+    assert_eq!(english.get("menu_separator"), Some("Se&parator"));
+    assert_eq!(
+        english.get("status_separator_detected"),
+        Some("Separator: {separator} (detected) | ")
+    );
 }
 
 #[test]

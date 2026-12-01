@@ -1,8 +1,8 @@
 use crate::{
     AdaptiveRowIndex, CancellationGeneration, CancellationToken, Checkpoint, CheckpointIndexError,
-    CsvBoundaryScanner, CsvDiagnostic, DocumentFormat, EmitControl, LineBoundaryScanner,
-    PositionedRead, RecordSpan, ScanError, ScanProgress, ScanStatus, SourceChange,
-    SourceFingerprint,
+    CsvBoundaryScanner, CsvDiagnostic, EmitControl, LineBoundaryScanner, PositionedRead,
+    RecordSpan, ScanError, ScanProgress, ScanStatus, SourceChange, SourceFingerprint,
+    ViewportFormat,
 };
 use core::fmt;
 use std::io;
@@ -142,10 +142,10 @@ enum SessionScanner {
 }
 
 impl SessionScanner {
-    fn new(format: DocumentFormat) -> Self {
-        match format.delimited_dialect() {
-            Some(dialect) => Self::Delimited(CsvBoundaryScanner::new(dialect)),
-            None => Self::Lines(LineBoundaryScanner::new()),
+    const fn new(format: ViewportFormat) -> Self {
+        match format {
+            ViewportFormat::Delimited(dialect) => Self::Delimited(CsvBoundaryScanner::new(dialect)),
+            ViewportFormat::Lines => Self::Lines(LineBoundaryScanner::new()),
         }
     }
 
@@ -196,7 +196,7 @@ impl SessionScanner {
 /// Completed record boundaries become available in [`Self::index`] after
 /// every step; callers do not need to wait for the whole source to finish.
 pub struct ScanSession {
-    format: DocumentFormat,
+    format: ViewportFormat,
     snapshot: SourceFingerprint,
     scanner: Option<SessionScanner>,
     index: AdaptiveRowIndex,
@@ -217,15 +217,18 @@ enum ScanSourceFailure {
 }
 
 impl ScanSession {
-    /// Starts a session without scanning source content.
+    /// Starts a session without scanning source content. `format` is a
+    /// [`DocumentFormat`](crate::DocumentFormat) or the boundary rules of a
+    /// chosen dialect.
     ///
     /// # Errors
     /// Returns [`ScanSessionError`] for I/O or invalid configuration.
     pub fn new<R: PositionedRead + ?Sized>(
         source: &R,
-        format: DocumentFormat,
+        format: impl Into<ViewportFormat>,
         config: ScanSessionConfig,
     ) -> Result<Self, ScanSessionError> {
+        let format = format.into();
         let read_buffer_bytes =
             NonZeroUsize::new(config.read_buffer_bytes).ok_or(ScanSessionError::ZeroReadBuffer)?;
         let cancellation_check_bytes = NonZeroUsize::new(config.cancellation_check_bytes)
@@ -351,9 +354,9 @@ impl ScanSession {
         })
     }
 
-    /// Returns the source format used by this session.
+    /// Returns the boundary rules used by this session.
     #[must_use]
-    pub const fn format(&self) -> DocumentFormat {
+    pub const fn format(&self) -> ViewportFormat {
         self.format
     }
 
@@ -827,6 +830,48 @@ mod tests {
         assert_eq!(viewport.records().len(), 1);
         assert_eq!(viewport.records()[0].row(), 1);
         assert_eq!(viewport.records()[0].bytes(), b"\"multi\nline\",\"x\"\"y\"");
+        Ok(())
+    }
+
+    /// A file that starts with a UTF-8 byte order mark: the index, a
+    /// viewport from it and the record count all leave the mark out, and the
+    /// quoted line break after it stays inside its field.
+    #[test]
+    fn a_byte_order_mark_is_left_out_of_the_index_and_the_first_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = b"\xEF\xBB\xBF\"multi\nline\",x\nsecond,row\n".to_vec();
+        for format in [DocumentFormat::Csv, DocumentFormat::Log] {
+            for quantum in 1..=input.len() {
+                let source = MutableSizeSource::new(input.clone());
+                let session = run_to_completion(&source, format, quantum)?;
+                let expected_rows = if format == DocumentFormat::Csv { 2 } else { 3 };
+                assert_eq!(
+                    session.record_count(),
+                    expected_rows,
+                    "{format:?} by {quantum}"
+                );
+                let token = CancellationToken::new();
+                let budget = ManagedMemoryBudget::new(4_096, 64, 512, 512, 512)?;
+                let limits = EngineLimits::new(64, 4, 128, 512, 7, budget)?;
+                let viewport = read_viewport(
+                    &source,
+                    ViewportFormat::from(format),
+                    session.index(),
+                    0,
+                    limits,
+                    &token,
+                    token.snapshot(),
+                )?;
+                let first = &viewport.records()[0];
+                assert_eq!(first.span().start(), 3, "{format:?} by {quantum}");
+                let expected: &[u8] = if format == DocumentFormat::Csv {
+                    b"\"multi\nline\",x"
+                } else {
+                    b"\"multi"
+                };
+                assert_eq!(first.bytes(), expected, "{format:?} by {quantum}");
+            }
+        }
         Ok(())
     }
 

@@ -13,6 +13,7 @@ mod index;
 mod projection;
 mod query;
 mod scan;
+mod separator;
 mod session;
 mod snapshot;
 mod sort;
@@ -39,6 +40,9 @@ pub use query::{
 pub use scan::{
     CsvBoundaryScanner, CsvDiagnostic, CsvDiagnosticKind, CsvDialect, CsvDialectError, CsvFinish,
     EmitControl, LineBoundaryScanner, LineFinish, ScanError, ScanProgress, ScanStatus,
+};
+pub use separator::{
+    SEPARATOR_SAMPLE_BYTES, Separator, SeparatorEvidence, SeparatorGuess, detect_separator,
 };
 pub use session::{
     ScanSession, ScanSessionConfig, ScanSessionError, ScanSessionProgress, ScanStep, ScanStepStatus,

@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use leanrows_core::{
     BudgetError, CancellationGeneration, CancellationToken, CsvDiagnostic, DocumentFormat,
     EngineLimits, FieldProjectionError, FieldProjectionLimits, FieldUtf8Status, FileSource,
-    ManagedMemoryBudget, PositionedRead, RecordPreview, ScanSession, ScanSessionConfig,
-    ScanSessionError, ScanStepStatus, SourceChange, SourceFingerprint, ViewportError,
-    ViewportFormat, XlsxError, XlsxLimits, XlsxRow, XlsxRowLimits, XlsxScanStatus, XlsxSheetScan,
-    XlsxWorkbook, project_delimited_record, read_viewport,
+    ManagedMemoryBudget, PositionedRead, RecordPreview, SEPARATOR_SAMPLE_BYTES, ScanSession,
+    ScanSessionConfig, ScanSessionError, ScanStepStatus, Separator, SeparatorEvidence,
+    SourceChange, SourceFingerprint, ViewportError, ViewportFormat, XlsxError, XlsxLimits, XlsxRow,
+    XlsxRowLimits, XlsxScanStatus, XlsxSheetScan, XlsxWorkbook, project_delimited_record,
+    read_viewport,
 };
 
 use crate::columns::HiddenColumns;
@@ -276,6 +277,117 @@ pub(crate) struct SheetChoice {
     pub(crate) name: String,
 }
 
+/// What the reader chose for one open of a file. `None` leaves the choice
+/// to the file: the first visible sheet, the detected separator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct OpenChoices {
+    /// A workbook's sheet, by its workbook index.
+    pub(crate) sheet: Option<usize>,
+    /// The separator of a `.csv` or `.tsv` file.
+    pub(crate) separator: Option<Separator>,
+}
+
+/// How an open document's separator was decided.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SeparatorOrigin {
+    /// The extension's: tab for `.tsv`, or comma when nothing in a `.csv`
+    /// sample decided.
+    Extension,
+    /// The sample's records split most consistently with it.
+    Sample,
+    /// The first line of the file is `sep=` and the separator.
+    SepLine,
+    /// The reader chose it in the More menu.
+    Chosen,
+}
+
+/// The separator a delimited document is read with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DocumentSeparator {
+    pub(crate) separator: Separator,
+    pub(crate) origin: SeparatorOrigin,
+    /// The extension's separator: comma for `.csv`, tab for `.tsv`.
+    pub(crate) extension_default: Separator,
+}
+
+impl DocumentSeparator {
+    /// The separator for a text document of `format`: the reader's choice,
+    /// tab for `.tsv`, or what the first bytes of a `.csv` say. Line formats
+    /// have none. `sample` reads the first bytes when they are needed.
+    fn decide(
+        format: DocumentFormat,
+        chosen: Option<Separator>,
+        sample: impl FnOnce() -> Result<(Vec<u8>, bool), DocumentEngineError>,
+    ) -> Result<Option<Self>, DocumentEngineError> {
+        let extension_default = match format {
+            DocumentFormat::Csv => Separator::Comma,
+            DocumentFormat::Tsv => Separator::Tab,
+            DocumentFormat::Jsonl | DocumentFormat::Log => return Ok(None),
+        };
+        let (separator, origin) = match (chosen, format) {
+            (Some(chosen), _) => (chosen, SeparatorOrigin::Chosen),
+            (None, DocumentFormat::Csv) => {
+                let (bytes, whole_file) = sample()?;
+                let guess = leanrows_core::detect_separator(&bytes, whole_file);
+                let origin = match guess.evidence() {
+                    SeparatorEvidence::SepLine => SeparatorOrigin::SepLine,
+                    SeparatorEvidence::Sample => SeparatorOrigin::Sample,
+                    SeparatorEvidence::Default => SeparatorOrigin::Extension,
+                };
+                (guess.separator(), origin)
+            }
+            (None, _) => (extension_default, SeparatorOrigin::Extension),
+        };
+        Ok(Some(Self {
+            separator,
+            origin,
+            extension_default,
+        }))
+    }
+
+    /// The boundary and field rules a text document is read with: this
+    /// separator's dialect, or lines when there is no separator. Display,
+    /// hidden columns, Find and sort all take them from here.
+    const fn rules(separator: Option<Self>) -> ViewportFormat {
+        match separator {
+            Some(separator) => ViewportFormat::Delimited(separator.separator.dialect()),
+            None => ViewportFormat::Lines,
+        }
+    }
+}
+
+/// Reads at most the first `SEPARATOR_SAMPLE_BYTES` of the snapshot, and
+/// whether they are the whole file.
+fn read_sample(source: &FileSource, size: u64) -> Result<(Vec<u8>, bool), DocumentEngineError> {
+    let length = usize::try_from(size)
+        .unwrap_or(usize::MAX)
+        .min(SEPARATOR_SAMPLE_BYTES);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+    bytes.resize(length, 0);
+    let mut filled = 0;
+    while filled < length {
+        let offset = u64::try_from(filled).map_err(|_| DocumentEngineError::ArithmeticOverflow)?;
+        let count = source
+            .read_at(offset, &mut bytes[filled..])
+            .map_err(|source| DocumentEngineError::Io {
+                operation: "read the first bytes of the file",
+                source,
+            })?;
+        if count == 0 || count > length - filled {
+            return Err(DocumentEngineError::Io {
+                operation: "read the first bytes of the file",
+                source: io::Error::from(io::ErrorKind::UnexpectedEof),
+            });
+        }
+        filled += count;
+    }
+    let whole_file = u64::try_from(length).is_ok_and(|length| length == size);
+    Ok((bytes, whole_file))
+}
+
 /// The format-specific part of an open document.
 #[allow(
     clippy::large_enum_variant,
@@ -283,7 +395,10 @@ pub(crate) struct SheetChoice {
 )]
 enum DocumentContent {
     Text {
+        /// The extension's format; the separator decides how it is read.
+        #[cfg(test)]
         format: DocumentFormat,
+        separator: Option<DocumentSeparator>,
         scan: ScanSession,
     },
     Xlsx(Box<XlsxContent>),
@@ -320,17 +435,19 @@ impl DocumentEngine {
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<OpenedDocument, DocumentEngineError> {
-        Self::open_sheet(path, None, token, generation)
+        Self::open_sheet(path, OpenChoices::default(), token, generation)
     }
 
-    /// Opens a document; for a workbook, `sheet` selects a visible worksheet
-    /// by its workbook index, and `None` selects the first visible one.
+    /// Opens a document with the reader's choices. For a workbook,
+    /// `choices.sheet` selects a visible worksheet by its workbook index, and
+    /// `None` selects the first visible one.
     pub(crate) fn open_sheet(
         path: &Path,
-        sheet: Option<usize>,
+        choices: OpenChoices,
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<OpenedDocument, DocumentEngineError> {
+        let sheet = choices.sheet;
         let kind = infer_format(path)?;
         let path = validate_local_regular_path(path)?;
         let file = open_source_file(&path).map_err(|source| DocumentEngineError::Io {
@@ -363,19 +480,32 @@ impl DocumentEngine {
                 source,
             })?;
         let content = match kind {
-            DocumentKind::Text(format) => DocumentContent::Text {
-                format,
-                scan: ScanSession::new(
-                    &source,
+            DocumentKind::Text(format) => {
+                // The separator is decided here, on the document worker,
+                // before the scan starts. Its sample is freed before the scan
+                // session allocates its own read buffer.
+                let separator = DocumentSeparator::decide(format, choices.separator, || {
+                    read_sample(&source, source_snapshot.size())
+                })?;
+                if token.is_cancelled(generation) {
+                    return Err(DocumentEngineError::Cancelled);
+                }
+                DocumentContent::Text {
+                    #[cfg(test)]
                     format,
-                    ScanSessionConfig::new(
-                        INDEX_CAPACITY,
-                        INITIAL_ROW_STRIDE,
-                        READ_BUFFER_BYTES,
-                        CANCELLATION_CHECK_BYTES,
-                    ),
-                )?,
-            },
+                    separator,
+                    scan: ScanSession::new(
+                        &source,
+                        DocumentSeparator::rules(separator),
+                        ScanSessionConfig::new(
+                            INDEX_CAPACITY,
+                            INITIAL_ROW_STRIDE,
+                            READ_BUFFER_BYTES,
+                            CANCELLATION_CHECK_BYTES,
+                        ),
+                    )?,
+                }
+            }
             DocumentKind::Xlsx => {
                 DocumentContent::Xlsx(Box::new(open_xlsx(&source, sheet, token, generation)?))
             }
@@ -412,6 +542,16 @@ impl DocumentEngine {
         match &self.content {
             DocumentContent::Text { format, .. } => DocumentKind::Text(*format),
             DocumentContent::Xlsx(_) => DocumentKind::Xlsx,
+        }
+    }
+
+    /// The separator a `.csv` or `.tsv` document is read with, and how it
+    /// was decided.
+    #[must_use]
+    pub(crate) const fn separator(&self) -> Option<DocumentSeparator> {
+        match &self.content {
+            DocumentContent::Text { separator, .. } => *separator,
+            DocumentContent::Xlsx(_) => None,
         }
     }
 
@@ -544,8 +684,10 @@ impl DocumentEngine {
             return Err(DocumentEngineError::Cancelled);
         }
         self.verify_source(true)?;
-        let (format, scan) = match &self.content {
-            DocumentContent::Text { format, scan } => (*format, scan),
+        let (rules, scan) = match &self.content {
+            DocumentContent::Text {
+                separator, scan, ..
+            } => (DocumentSeparator::rules(*separator), scan),
             DocumentContent::Xlsx(xlsx) => {
                 let snapshot = self.xlsx_snapshot(xlsx, first_row, token, generation)?;
                 self.verify_source(true)?;
@@ -554,7 +696,7 @@ impl DocumentEngine {
         };
         let viewport = match read_viewport(
             &self.source,
-            format.viewport_format(),
+            rules,
             scan.index(),
             first_row,
             self.viewport_limits,
@@ -576,17 +718,13 @@ impl DocumentEngine {
         let mut rows = Vec::new();
         rows.try_reserve_exact(viewport.records().len())
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        let column_kind = if format.delimited_dialect().is_some() {
-            UiColumnKind::Fields
-        } else {
-            UiColumnKind::Preview
-        };
+        let column_kind = column_kind(rules);
         let mut data_columns = usize::from(column_kind == UiColumnKind::Preview);
         for record in viewport.records() {
             if token.is_cancelled(generation) {
                 return Err(DocumentEngineError::Cancelled);
             }
-            let row = build_cached_row(record, format, self.projection_limits, self.hidden)?;
+            let row = build_cached_row(record, rules, self.projection_limits, self.hidden)?;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
         }
@@ -615,8 +753,8 @@ impl DocumentEngine {
     /// returned, and the returned source continues performing strong path and
     /// handle checks for the lifetime of the query.
     pub(crate) fn query_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
-        let format = match &self.content {
-            DocumentContent::Text { format, .. } => *format,
+        let rules = match &self.content {
+            DocumentContent::Text { separator, .. } => DocumentSeparator::rules(*separator),
             DocumentContent::Xlsx(_) => return Err(DocumentEngineError::FindUnavailable),
         };
         self.verify_source(true)?;
@@ -650,7 +788,7 @@ impl DocumentEngine {
         self.verify_source(true)?;
         Ok(DocumentQueryPlan {
             source: query_source,
-            format: format.viewport_format(),
+            format: rules,
         })
     }
 
@@ -708,8 +846,10 @@ impl DocumentEngine {
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<UiRowSnapshot, DocumentEngineError> {
-        let (format, scan) = match &self.content {
-            DocumentContent::Text { format, scan } => (*format, scan),
+        let (rules, scan) = match &self.content {
+            DocumentContent::Text {
+                separator, scan, ..
+            } => (DocumentSeparator::rules(*separator), scan),
             DocumentContent::Xlsx(_) => return Err(DocumentEngineError::SortUnavailable),
         };
         self.verify_source(true)?;
@@ -719,11 +859,7 @@ impl DocumentEngine {
         let mut rows = Vec::new();
         rows.try_reserve_exact(count)
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        let column_kind = if format.delimited_dialect().is_some() {
-            UiColumnKind::Fields
-        } else {
-            UiColumnKind::Preview
-        };
+        let column_kind = column_kind(rules);
         let mut data_columns = usize::from(column_kind == UiColumnKind::Preview);
         for index in 0..count {
             let rank = first_row
@@ -741,7 +877,7 @@ impl DocumentEngine {
                 generation,
             )
             .map_err(map_viewport_error)?;
-            let mut row = build_cached_row(&record, format, self.projection_limits, self.hidden)?;
+            let mut row = build_cached_row(&record, rules, self.projection_limits, self.hidden)?;
             row.display_rank = rank;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
@@ -1392,9 +1528,17 @@ impl PreviewBuilder {
     }
 }
 
+/// Delimited documents show field columns, line documents one preview.
+const fn column_kind(rules: ViewportFormat) -> UiColumnKind {
+    match rules {
+        ViewportFormat::Delimited(_) => UiColumnKind::Fields,
+        ViewportFormat::Lines => UiColumnKind::Preview,
+    }
+}
+
 fn build_cached_row(
     record: &RecordPreview,
-    format: DocumentFormat,
+    rules: ViewportFormat,
     projection_limits: FieldProjectionLimits,
     hidden: HiddenColumns,
 ) -> Result<UiCachedRow, DocumentEngineError> {
@@ -1402,7 +1546,7 @@ fn build_cached_row(
     let mut display_truncated = false;
     let mut escaped_non_utf8 = false;
     let mut cells = Vec::new();
-    if let Some(dialect) = format.delimited_dialect() {
+    if let ViewportFormat::Delimited(dialect) = rules {
         let projection = project_delimited_record(record, dialect, projection_limits)?;
         source_truncated |= projection.are_fields_truncated();
         cells
@@ -1955,12 +2099,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use leanrows_core::{CancellationToken, DocumentFormat};
+    use leanrows_core::{CancellationToken, DocumentFormat, Separator, ViewportFormat};
 
     use super::{
-        DocumentEngine, DocumentEngineError, DocumentKind, DocumentScanStatus,
-        MAX_PREVIEW_UTF16_UNITS, UiColumnKind, UiRowSnapshot, infer_format,
-        validate_local_regular_path, validate_path_syntax,
+        DocumentEngine, DocumentEngineError, DocumentKind, DocumentScanStatus, DocumentSeparator,
+        MAX_PREVIEW_UTF16_UNITS, OpenChoices, SeparatorOrigin, UiColumnKind, UiRowSnapshot,
+        infer_format, validate_local_regular_path, validate_path_syntax,
     };
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -2169,6 +2313,193 @@ mod tests {
         Ok(())
     }
 
+    fn open_with(
+        fixture: &TempFixture,
+        separator: Separator,
+    ) -> Result<(DocumentEngine, UiRowSnapshot), DocumentEngineError> {
+        let token = CancellationToken::new();
+        let choices = OpenChoices {
+            separator: Some(separator),
+            ..OpenChoices::default()
+        };
+        DocumentEngine::open_sheet(fixture.path(), choices, &token, token.snapshot())
+            .map(super::OpenedDocument::into_parts)
+    }
+
+    fn scan_to_end(engine: &mut DocumentEngine) -> Result<u64, DocumentEngineError> {
+        let token = CancellationToken::new();
+        while engine.scan_step(&token, token.snapshot())?.status() != DocumentScanStatus::Complete {
+        }
+        Ok(engine.progress().row_count())
+    }
+
+    fn row_text(
+        snapshot: &UiRowSnapshot,
+        row: u64,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        (1..=usize::from(snapshot.columns().data_columns()))
+            .filter(|subitem| snapshot.cell(row, *subitem).is_some())
+            .map(|subitem| cell_text(snapshot, row, subitem))
+            .collect()
+    }
+
+    const fn csv_separator(separator: Separator, origin: SeparatorOrigin) -> DocumentSeparator {
+        DocumentSeparator {
+            separator,
+            origin,
+            extension_default: Separator::Comma,
+        }
+    }
+
+    /// Display, hidden columns, Find and sort all read a detected semicolon
+    /// file with the one semicolon dialect: decimal commas stay in their
+    /// fields, and a quoted line break after a semicolon stays in its record.
+    #[test]
+    fn a_semicolon_csv_is_read_with_one_semicolon_dialect() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = TempFixture::file(
+            "csv",
+            b"name;price;note\napple;1,50;\"a;b\"\npear;2,25;\"two\nlines\"\n",
+        )?;
+        let (mut engine, first) = open(&fixture)?;
+        assert_eq!(
+            engine.separator(),
+            Some(csv_separator(Separator::Semicolon, SeparatorOrigin::Sample))
+        );
+        assert_eq!(first.columns().kind(), UiColumnKind::Fields);
+        assert_eq!(first.columns().data_columns(), 3);
+        assert_eq!(row_text(&first, 0)?, ["name", "price", "note"]);
+        assert_eq!(row_text(&first, 1)?, ["apple", "1,50", "a;b"]);
+        assert_eq!(row_text(&first, 2)?, ["pear", "2,25", r"two\nlines"]);
+        assert_eq!(scan_to_end(&mut engine)?, 3);
+
+        let semicolon = ViewportFormat::Delimited(Separator::Semicolon.dialect());
+        assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
+        assert_eq!(engine.sort_plan()?.into_parts().1, semicolon);
+
+        let mut hidden = crate::columns::HiddenColumns::NONE;
+        assert!(hidden.hide(2, 3));
+        engine.set_hidden_columns(hidden);
+        let token = CancellationToken::new();
+        let rows = engine.snapshot(0, &token, token.snapshot())?;
+        assert_eq!(row_text(&rows, 1)?, ["apple", "", "a;b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sep_line_decides_the_separator_and_stays_a_row() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = TempFixture::file("csv", b"sep=|\nname|city\nalice|paris,fr\n")?;
+        let (mut engine, first) = open(&fixture)?;
+        assert_eq!(
+            engine.separator(),
+            Some(csv_separator(Separator::Pipe, SeparatorOrigin::SepLine))
+        );
+        assert_eq!(row_text(&first, 0)?, ["sep=", ""]);
+        assert_eq!(row_text(&first, 1)?, ["name", "city"]);
+        assert_eq!(row_text(&first, 2)?, ["alice", "paris,fr"]);
+        assert_eq!(scan_to_end(&mut engine)?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_chosen_separator_replaces_the_detected_one() -> Result<(), Box<dyn std::error::Error>> {
+        let semicolon = TempFixture::file("csv", b"a;b;c\n1;2;3\n")?;
+        let (engine, first) = open_with(&semicolon, Separator::Comma)?;
+        assert_eq!(
+            engine.separator(),
+            Some(csv_separator(Separator::Comma, SeparatorOrigin::Chosen))
+        );
+        assert_eq!(first.columns().data_columns(), 1);
+        assert_eq!(row_text(&first, 0)?, ["a;b;c"]);
+        let (engine, first) = open_with(&semicolon, Separator::Pipe)?;
+        assert_eq!(
+            engine.separator().map(|chosen| chosen.separator),
+            Some(Separator::Pipe)
+        );
+        assert_eq!(row_text(&first, 1)?, ["1;2;3"]);
+
+        // A tab file can be read with another separator too.
+        let tsv = TempFixture::file("tsv", b"a|b\tc\n")?;
+        let (engine, first) = open_with(&tsv, Separator::Pipe)?;
+        assert_eq!(
+            engine.separator(),
+            Some(DocumentSeparator {
+                separator: Separator::Pipe,
+                origin: SeparatorOrigin::Chosen,
+                extension_default: Separator::Tab,
+            })
+        );
+        assert_eq!(row_text(&first, 0)?, ["a", r"b\tc"]);
+
+        // Line formats have no separator, and ignore a choice.
+        let log = TempFixture::file("log", b"a;b\n")?;
+        let (engine, first) = open_with(&log, Separator::Semicolon)?;
+        assert_eq!(engine.separator(), None);
+        assert_eq!(first.columns().kind(), UiColumnKind::Preview);
+        assert_eq!(cell_text(&first, 0, 1)?, "a;b");
+        Ok(())
+    }
+
+    #[test]
+    fn tsv_keeps_tab_and_an_undecided_csv_keeps_comma() -> Result<(), Box<dyn std::error::Error>> {
+        let tsv = TempFixture::file("tsv", b"a;b\tc\n")?;
+        let (engine, _) = open(&tsv)?;
+        assert_eq!(
+            engine.separator(),
+            Some(DocumentSeparator {
+                separator: Separator::Tab,
+                origin: SeparatorOrigin::Extension,
+                extension_default: Separator::Tab,
+            })
+        );
+        let one_column = TempFixture::file("csv", b"name\nalice\n")?;
+        let (engine, _) = open(&one_column)?;
+        assert_eq!(
+            engine.separator(),
+            Some(csv_separator(Separator::Comma, SeparatorOrigin::Extension))
+        );
+        let comma = TempFixture::file("csv", b"a,b\nc,d\n")?;
+        let (engine, _) = open(&comma)?;
+        assert_eq!(
+            engine.separator(),
+            Some(csv_separator(Separator::Comma, SeparatorOrigin::Sample))
+        );
+        Ok(())
+    }
+
+    /// On `main` the mark showed as U+FEFF at the start of the first cell,
+    /// the quote after it did not open, so "a,b" split in two, and the quoted
+    /// line break started a new row.
+    #[test]
+    fn a_byte_order_mark_is_not_shown_and_a_quote_after_it_opens()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempFixture::file(
+            "csv",
+            b"\xEF\xBB\xBF\"a,b\",c\n\"line1\nline2\",x\nlast,row\n",
+        )?;
+        let (mut engine, first) = open(&fixture)?;
+        assert_eq!(first.columns().data_columns(), 2);
+        assert_eq!(row_text(&first, 0)?, ["a,b", "c"]);
+        assert_eq!(row_text(&first, 1)?, [r"line1\nline2", "x"]);
+        assert_eq!(row_text(&first, 2)?, ["last", "row"]);
+        assert_eq!(scan_to_end(&mut engine)?, 3);
+
+        let log = TempFixture::file("log", b"\xEF\xBB\xBFfirst line\nsecond\n")?;
+        let (_, first) = open(&log)?;
+        assert_eq!(cell_text(&first, 0, 1)?, "first line");
+
+        let semicolon = TempFixture::file("csv", b"\xEF\xBB\xBF\"x;y\";z\n1;2\n")?;
+        let (_, first) = open(&semicolon)?;
+        assert_eq!(row_text(&first, 0)?, ["x;y", "z"]);
+
+        let only_mark = TempFixture::file("csv", b"\xEF\xBB\xBF")?;
+        let (mut engine, first) = open(&only_mark)?;
+        assert!(first.is_empty());
+        assert_eq!(scan_to_end(&mut engine)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn invalid_utf8_is_rendered_as_exact_visible_byte_escapes()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2329,7 +2660,11 @@ mod tests {
         sheet: Option<usize>,
     ) -> Result<(DocumentEngine, UiRowSnapshot), DocumentEngineError> {
         let token = CancellationToken::new();
-        DocumentEngine::open_sheet(&xlsx_fixture(name), sheet, &token, token.snapshot())
+        let choices = OpenChoices {
+            sheet,
+            ..OpenChoices::default()
+        };
+        DocumentEngine::open_sheet(&xlsx_fixture(name), choices, &token, token.snapshot())
             .map(super::OpenedDocument::into_parts)
     }
 

@@ -5,7 +5,9 @@ param(
     [ValidateRange(5, 300)][int]$TimeoutSeconds = 30,
     [switch]$ExpectFailure,
     [switch]$DescriptorOnlyIntegrity,
-    [string]$OutputPath
+    [string]$OutputPath,
+    # When given, the first row's data cells, as the grid shows them.
+    [string[]]$ExpectedCells
 )
 
 Set-StrictMode -Version 3.0
@@ -187,6 +189,20 @@ else {
         -not [bool]$json.shell.system_colors) {
         throw 'Document smoke did not satisfy every native shell assertion.'
     }
+    if ($null -ne $ExpectedCells -and $ExpectedCells.Count -gt 0) {
+        $sample = @()
+        if ($null -ne $json.PSObject.Properties['table']) {
+            $sample = @($json.table.sample)
+        }
+        if ($sample.Count -ne $ExpectedCells.Count) {
+            throw "Document smoke showed $($sample.Count) first-row cells, expected $($ExpectedCells.Count)."
+        }
+        for ($index = 0; $index -lt $ExpectedCells.Count; $index++) {
+            if ([string]$sample[$index] -cne $ExpectedCells[$index]) {
+                throw "Document smoke first-row cell $($index + 1) is '$($sample[$index])', expected '$($ExpectedCells[$index])'."
+            }
+        }
+    }
     $schema = [string]$json.schema
     $version = [int]$json.version
     $sourceBytes = [long]$json.source_bytes
@@ -260,6 +276,7 @@ $report = [ordered]@{
     scan_indexed_rows = $scanIndexedRows
     scan_available_rows = $scanAvailableRows
     shell = $shellEvidence
+    expected_cells = $ExpectedCells
     stdout_bytes = $script:Utf8NoBom.GetByteCount($result.stdout)
     stderr_bytes = $script:Utf8NoBom.GetByteCount($result.stderr)
     stdout_sha256 = Get-TextSha256 -Text $result.stdout
