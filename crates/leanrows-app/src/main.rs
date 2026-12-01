@@ -10,9 +10,8 @@ use leanrows_win32::{
 };
 
 const MAX_DOCUMENT_SMOKE_JSON_BYTES: usize = 64 * 1_024;
-const USAGE: &str = "usage: leanrows [--smoke-test | --document-smoke-test | --sort-smoke] \
-     [--update-check-url=URL] [--update-check-now=SECONDS] [--update-check-store=NAME] \
-     [--] [FILE...]";
+const USAGE: &str =
+    "usage: leanrows [--smoke-test | --document-smoke-test | --sort-smoke] [--] [FILE...]";
 
 /// A parsed command line.
 #[derive(Debug, Default, Eq, PartialEq)]
