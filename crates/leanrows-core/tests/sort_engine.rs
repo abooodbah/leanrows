@@ -681,3 +681,15 @@ fn shuffled_short_keys(count: u64) -> (Vec<u8>, Vec<Vec<u8>>) {
     }
     (input, keys)
 }
+
+/// Sort steps return `Result<_, SortError>` for every key byte they read, so
+/// the error type stays two words: a larger one is returned through memory
+/// and slowed the CSV sort (measured on the Windows benchmark runner when an
+/// unboxed `.xlsx` error variant made it 40 bytes).
+#[test]
+fn sort_errors_stay_two_words() {
+    assert_eq!(
+        std::mem::size_of::<leanrows_core::SortError>(),
+        2 * std::mem::size_of::<usize>()
+    );
+}
