@@ -290,6 +290,24 @@ mod tests {
         Ok(())
     }
 
+    /// Only a mark is skipped: a row 0 that starts anywhere but byte 0 or
+    /// byte 3 is a scanner fault, and the index refuses it as on `main`.
+    #[test]
+    fn row_zero_elsewhere_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        for offset in [1, 2, 4, 64] {
+            let mut rows = AdaptiveRowIndex::new(8, 1)?;
+            let mut bytes = AdaptiveByteIndex::new(8, 1)?;
+            for index in [&mut rows.inner, &mut bytes.inner] {
+                assert_eq!(
+                    index.observe(Checkpoint::new(0, offset)),
+                    Err(CheckpointIndexError::NonMonotonic),
+                    "row 0 at byte {offset}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn either_coordinate_regression_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
         let mut rows = AdaptiveRowIndex::new(8, 1)?;
