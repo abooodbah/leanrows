@@ -16,6 +16,7 @@ Producers used for the committed files, all on Linux:
 - XlsxWriter 3.2.9 on Python 3.13.17
 - Python 3.13.17 `zipfile` (hostile files, the phonetic edit and the sort-quotes
   edit only)
+- Python 3.13.18 `zipfile` (the sort-UTF-8 edit only)
 
 LibreOffice and openpyxl store timestamps, so a rerun of `generate.py` writes
 different bytes. The hashes below are for the committed files.
@@ -33,6 +34,7 @@ different bytes. The hashes below are for the committed files.
 | `excel-style-phonetic.xlsx` | `libreoffice-document-smoke.xlsx`, edited by `generate.py` | The first shared string gets a phonetic run (`<rPh>`) and `<phoneticPr>` in the form Excel writes for East Asian text. None of the producers here writes phonetic runs, so this one part is edited by hand. | 5,480 | `777231bc4a677d30cbeedc9ed12d8a9481f5043918735e64d7654e1a2ade9faf` |
 | `xlsxwriter-large.xlsx` | XlsxWriter 3.2.9 | 120,001 rows by 6 columns, 120,010 shared strings, 27.8 MB of sheet XML | 4,202,904 | `889ee37320572ea8d53e8a979f9b9d8d253a4d79e9a0d15808dde3b59b126fc7` |
 | `edited-sort-quotes.xlsx` | `xlsxwriter-inline-strings.xlsx`, edited by `generate.py` | Six inline strings in column A holding double quotes (literal and as `&quot;`), a comma and a line break, so a sort's quoted CSV keys must double the quotes | 5,051 | `80c3efd5e0989c5164e5eb52a1cf14b7e8ad37559616251bba78e9273a394398` |
+| `edited-sort-utf8.xlsx` | `xlsxwriter-inline-strings.xlsx`, edited by `generate.py` | Four inline strings in column A (`é`, `Ä`, `Ω`, `a`) whose order as UTF-8 text differs from the order of their UTF-8 bytes read as Windows-1252, so a sort must read a workbook's keys as UTF-8 | 5,009 | `ae0e56dcf66aac736fc62f2980d3736b106bb40b04174a24242ee780b4d8553e` |
 
 ## Hostile files
 

@@ -472,6 +472,23 @@ fn quotes_commas_and_line_breaks_in_keys_keep_one_record_per_row() {
     assert_eq!(run(), Ok(vec![3, 1, 2, 4, 0, 5]));
 }
 
+#[test]
+fn workbook_keys_sort_as_utf8_whatever_encoding_the_caller_passes() {
+    // Column A of edited-sort-utf8.xlsx: 0 `é` (C3 A9), 1 `Ä` (C3 84),
+    // 2 `Ω` (CE A9), 3 `a`. As UTF-8 text the order is a, Ä, é, Ω; the same
+    // bytes read as Windows-1252 would put é before Ä. The caller asks for
+    // Windows-1252, as a CSV in that encoding would; a workbook's cell text
+    // is UTF-8 whatever the caller passes.
+    let run = || -> Result<Vec<u64>, String> {
+        let book = book("edited-sort-utf8.xlsx")?;
+        let scratch = Scratch::new().map_err(|e| e.to_string())?;
+        let mut settings = config(0, TEXT, UP, 3);
+        settings.encoding = TextEncoding::Windows1252;
+        ranks(&sort(&book, 0, settings, &scratch)?)
+    };
+    assert_eq!(run(), Ok(vec![3, 1, 0, 2]));
+}
+
 /// A workbook whose file times the test can move, as a write to the user's
 /// file moves them.
 struct Touchable {

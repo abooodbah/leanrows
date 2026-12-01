@@ -3,8 +3,9 @@
 Every workbook is written by a real producer: LibreOffice (soffice
 --convert-to), openpyxl or XlsxWriter. The hostile files start from one of
 those workbooks and change it the way an attacker would, with Python's
-zipfile module, and two workbooks are edited the same way to hold text no
-producer here writes (a phonetic run, quotes for the sort). README.md records the producer and version of each file and
+zipfile module, and three workbooks are edited the same way to hold text no
+producer here writes (a phonetic run, and quotes and non-ASCII letters for
+the sort). README.md records the producer and version of each file and
 the SHA-256 of the committed bytes.
 
 LibreOffice and openpyxl store timestamps, so a rerun gives different bytes.
@@ -446,24 +447,13 @@ def excel_style_phonetic():
     )
 
 
-def sort_quotes():
-    """Replace the sheet of the inline-strings workbook with cells whose text
-    holds double quotes, a comma and a line break, written once as a literal
-    quote and once as &quot;. A sort writes its keys as quoted CSV fields,
-    so these check that the quotes are doubled.
-    """
+def inline_strings_column(target_name, texts):
+    """Copy the inline-strings workbook with its sheet replaced by one inline
+    string per row in column A."""
     with zipfile.ZipFile(out("xlsxwriter-inline-strings.xlsx")) as source:
         sheet = source.read("xl/worksheets/sheet1.xml").decode()
     start = sheet.index("<sheetData>")
     end = sheet.index("</sheetData>") + len("</sheetData>")
-    texts = [
-        'say "hi"',
-        "a,b",
-        "line1\nline2",
-        "&quot;quoted&quot;",
-        "plain",
-        'x"',
-    ]
     rows = "".join(
         f'<row r="{number}"><c r="A{number}" t="inlineStr"><is>'
         f'<t xml:space="preserve">{text}</t></is></c></row>'
@@ -471,12 +461,44 @@ def sort_quotes():
     )
     rewrite_zip(
         "xlsxwriter-inline-strings.xlsx",
-        "edited-sort-quotes.xlsx",
+        target_name,
         {
             "xl/worksheets/sheet1.xml": (
                 sheet[:start] + "<sheetData>" + rows + "</sheetData>" + sheet[end:]
             ).encode()
         },
+    )
+
+
+def sort_quotes():
+    """Replace the sheet of the inline-strings workbook with cells whose text
+    holds double quotes, a comma and a line break, written once as a literal
+    quote and once as &quot;. A sort writes its keys as quoted CSV fields,
+    so these check that the quotes are doubled.
+    """
+    inline_strings_column(
+        "edited-sort-quotes.xlsx",
+        [
+            'say "hi"',
+            "a,b",
+            "line1\nline2",
+            "&quot;quoted&quot;",
+            "plain",
+            'x"',
+        ],
+    )
+
+
+def sort_utf8():
+    """Replace the sheet of the inline-strings workbook with four cells whose
+    order as UTF-8 text (a, A with diaeresis, e with acute, Omega) differs from
+    the order of their UTF-8 bytes read as Windows-1252 (there e with acute
+    comes before A with diaeresis), so a workbook's sort keys must be read as
+    UTF-8.
+    """
+    inline_strings_column(
+        "edited-sort-utf8.xlsx",
+        ["é", "Ä", "Ω", "a"],
     )
 
 
@@ -493,6 +515,7 @@ def main():
     stored_crc_mismatch_after_data()
     excel_style_phonetic()
     sort_quotes()
+    sort_utf8()
     for name in sorted(os.listdir(HERE)):
         if name.endswith(".xlsx"):
             digest = hashlib.sha256(open(out(name), "rb").read()).hexdigest()
