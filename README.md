@@ -209,7 +209,7 @@ registry behavior.
 
 ## Supported input
 
-| Format | Extensions | v0.7 behavior |
+| Format | Extensions | Behavior |
 | --- | --- | --- |
 | Comma-, semicolon-, tab- or pipe-separated data | `.csv` | Quote-aware logical records in independently bounded native columns; the separator is detected (below) |
 | Tab-separated data | `.tsv` | Quote-aware logical records in independently bounded native columns |
