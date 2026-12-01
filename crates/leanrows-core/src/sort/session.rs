@@ -319,7 +319,11 @@ impl<R: PositionedRead> SortSession<R> {
             match pending {
                 Pending::Locate(locator) => {
                     if let Some(d) = locator.advance(&self.source, budget)? {
-                        self.pending = Some(Pending::Build(Builder::new(d, self.quote())));
+                        self.pending = Some(Pending::Build(Builder::new(
+                            d,
+                            self.quote(),
+                            self.config.encoding,
+                        )));
                     }
                 }
                 Pending::Build(builder) => {
@@ -397,7 +401,13 @@ impl<R: PositionedRead> SortSession<R> {
                 return Ok(Some(order));
             }
             self.resources.count_key_readers();
-            self.comparison = Some(Comparison::new(a, b, self.config.request, self.quote()));
+            self.comparison = Some(Comparison::new(
+                a,
+                b,
+                self.config.request,
+                self.quote(),
+                self.config.encoding,
+            ));
         }
         let order = self
             .comparison

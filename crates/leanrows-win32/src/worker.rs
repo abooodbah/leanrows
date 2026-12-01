@@ -27,7 +27,7 @@ use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{
     AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome,
 };
-use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder};
+use leanrows_core::{SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding};
 
 const PROGRESS_EVENT_BYTES: u64 = 4 * 1_024 * 1_024;
 const QUERY_READ_BYTES: usize = 64 * 1_024;
@@ -480,6 +480,8 @@ impl Worker {
     }
 
     /// Starts a bounded literal query for the current document snapshot.
+    /// `needle` is the query as UTF-8 text; the worker writes it in the
+    /// document's encoding.
     ///
     /// The returned nonzero serial identifies the query. A stale document
     /// serial is rejected without allocating, cancelling, or touching disk.
@@ -944,6 +946,28 @@ fn start_document_query(
     }
 
     document.query = None;
+    // The query is text; the file is searched as bytes in its own encoding.
+    let encoding = document
+        .engine
+        .encoding()
+        .map_or(TextEncoding::Utf8, |encoding| encoding.encoding);
+    let needle = match std::str::from_utf8(needle).map(|text| encoding.encode(text)) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(character)) => {
+            document.query = Some(failed_query(
+                query_serial,
+                generation,
+                document.engine.progress().source_bytes(),
+                crate::localization::fill(
+                    crate::localization::english().search_not_encodable,
+                    &[("character", &character), ("encoding", &encoding.name())],
+                ),
+            ));
+            return emit_active(runtime, document, current_document_phase(document), None);
+        }
+        Err(_) => needle.to_vec(),
+    };
+    let needle = needle.as_slice();
     let session: Result<QuerySession<DocumentQuerySource>, String> = (|| {
         let plan = document
             .engine
