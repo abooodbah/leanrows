@@ -18,6 +18,9 @@ use leanrows_win32::localization::{
 /// formats and limits it names, and the names printed on keys.
 const LATIN_NAMES: &[&str] = &[
     "LeanRows",
+    "api.github.com",
+    "GitHub",
+    "IP",
     "Windows",
     "UTF-8",
     "ASCII",
@@ -44,6 +47,10 @@ const LATIN_NAMES: &[&str] = &[
     "F3",
     "F5",
 ];
+
+/// Strings that are the product name and a value only, the same in every
+/// language: the version line.
+const SAME_TEXT_KEYS: &[&str] = &["settings_version"];
 
 fn english() -> Vec<(&'static str, &'static str)> {
     strings_for(Language::English).entries()
@@ -167,8 +174,10 @@ fn nothing_is_left_in_english() {
         let left: Vec<String> = english
             .iter()
             .zip(&table)
-            .filter(|((_, source), (_, text))| {
-                !leftover_english(text).is_empty() || (text == source && !source.is_empty())
+            .filter(|((key, source), (_, text))| {
+                !SAME_TEXT_KEYS.contains(key)
+                    && (!leftover_english(text).is_empty()
+                        || (text == source && !source.is_empty()))
             })
             .map(|((key, _), (_, text))| format!("{key}: {text}"))
             .collect();
@@ -185,7 +194,7 @@ fn chinese_is_chinese_and_japanese_is_japanese() {
     let chinese = strings_for(Language::ChineseSimplified).entries();
     let no_han: Vec<&str> = chinese
         .iter()
-        .filter(|(_, text)| !has_han(text))
+        .filter(|(key, text)| !has_han(text) && !SAME_TEXT_KEYS.contains(key))
         .map(|(key, _)| *key)
         .collect();
     assert!(no_han.is_empty(), "Chinese strings without Han: {no_han:?}");
@@ -205,13 +214,97 @@ fn chinese_is_chinese_and_japanese_is_japanese() {
     );
     let not_japanese: Vec<&str> = japanese
         .iter()
-        .filter(|(_, text)| !has_kana(text) && !has_han(text))
+        .filter(|(key, text)| !has_kana(text) && !has_han(text) && !SAME_TEXT_KEYS.contains(key))
         .map(|(key, _)| *key)
         .collect();
     assert!(
         not_japanese.is_empty(),
         "Japanese strings without kana or kanji: {not_japanese:?}"
     );
+}
+
+/// The update check's strings, word for word as `LeanDoc`'s
+/// (`assets/fidelity.js`), with `LeanRows` for `LeanDoc`. The group label is
+/// in capitals in English, as the panel's other group labels are.
+#[test]
+fn the_update_check_has_leandocs_wording() {
+    let wording: [(&str, [&str; 3]); 10] = [
+        ("settings_updates", ["UPDATES", "更新", "更新"]),
+        (
+            "settings_update_check",
+            [
+                "Check for a new version once a day",
+                "每天检查一次是否有新版本",
+                "新しいバージョンを 1 日に 1 回確認する",
+            ],
+        ),
+        (
+            "settings_update_note",
+            [
+                "LeanRows asks GitHub (api.github.com) for the number of its latest release. \
+                 GitHub sees your IP address. Off unless you turn it on.",
+                "LeanRows 会向 GitHub（api.github.com）查询最新发布的版本号。\
+                 GitHub 会看到你的 IP 地址。除非你打开此选项，否则不会检查。",
+                "LeanRows は GitHub（api.github.com）に最新リリースのバージョン番号を問い合わせます。\
+                 GitHub にはあなたの IP アドレスが伝わります。オンにしない限り確認しません。",
+            ],
+        ),
+        (
+            "settings_version",
+            [
+                "LeanRows {version}",
+                "LeanRows {version}",
+                "LeanRows {version}",
+            ],
+        ),
+        (
+            "update_label",
+            ["New version", "新版本", "新しいバージョン"],
+        ),
+        (
+            "update_available",
+            [
+                "Version {version} is available.",
+                "版本 {version} 已发布。",
+                "バージョン {version} が公開されています。",
+            ],
+        ),
+        (
+            "update_open",
+            [
+                "Open the release page",
+                "打开发布页面",
+                "リリース ページを開く",
+            ],
+        ),
+        (
+            "update_command_label",
+            [
+                "To update, run:",
+                "要更新，请运行：",
+                "更新するには、次を実行します:",
+            ],
+        ),
+        (
+            "update_command_note",
+            [
+                "The package manager may not have the new version yet.",
+                "包管理器中可能还没有新版本。",
+                "パッケージ マネージャーにはまだ新しいバージョンがない場合があります。",
+            ],
+        ),
+        ("update_dismiss", ["Dismiss", "关闭", "閉じる"]),
+    ];
+    for (key, texts) in wording {
+        for (language, expected) in Language::ALL.into_iter().zip(texts) {
+            assert_eq!(
+                strings_for(language).get(key),
+                Some(expected),
+                "{} {key}",
+                language.tag()
+            );
+        }
+    }
 }
 
 #[test]
@@ -478,6 +571,11 @@ const NATIVE_NAMES: &[&str] = &[
     "Explorer",
     "LeanRowsScrollBar",
     "Software\\LeanRows",
+    "UpdateCheck",
+    "UpdateCheckLast",
+    "UpdateDismissed",
+    "open",
+    "GET",
     "Theme",
     "ZoomPercent",
     "Language",

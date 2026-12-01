@@ -40,6 +40,10 @@ function Get-Build {
         app = $app
         spike = $spike
         commit = (& git -C $root rev-parse HEAD).Trim()
+        # Builds with the update check take a test store, so no measured
+        # launch reads or writes the reader's own update values.
+        update_hooks = [System.IO.File]::ReadAllText(
+            (Join-Path $root 'crates/leanrows-app/src/main.rs')).Contains('--update-check-store=')
         exe_bytes = (Get-Item -LiteralPath $app).Length
         exe_sha256 = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
     }
@@ -55,6 +59,7 @@ function Measure-Start {
         StartupTimeoutSeconds = 30
     }
     if ($Document) { $arguments.DocumentPath = $Document }
+    if ($Build.update_hooks) { $arguments.UpdateCheckStore = 'benchmark' }
     $report = & $measureIdle @arguments
     if ($report.residual_process_count -ne 0) { throw "$($Build.name) left a process running." }
     [pscustomobject]@{

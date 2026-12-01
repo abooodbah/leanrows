@@ -283,6 +283,46 @@ mod tests {
     }
 
     #[test]
+    fn update_check_hooks_are_test_mode_and_strict() {
+        let parsed = parse(&[
+            "--update-check-url=http://127.0.0.1:8123/latest",
+            "--update-check-now=1764547200",
+            "--update-check-store=run-1",
+            "rows.csv",
+        ])
+        .unwrap_or_default();
+        assert!(parsed.update.test_hook);
+        assert_eq!(
+            parsed.update.endpoint.map(|endpoint| (endpoint.port, endpoint.path)),
+            Some((8123, "/latest".to_owned()))
+        );
+        assert_eq!(parsed.update.now, Some(1_764_547_200));
+        assert_eq!(parsed.update.store.as_deref(), Some("run-1"));
+        assert_eq!(parsed.paths, vec![PathBuf::from("rows.csv")]);
+        let store_only = parse(&["--update-check-store=run-2"]).unwrap_or_default();
+        assert!(store_only.update.test_hook && store_only.update.endpoint.is_none());
+        assert!(!parse(&["rows.csv"]).unwrap_or_default().update.test_hook);
+        // A hook the shell cannot read is refused, on stderr, so a mistyped
+        // hook never reaches the reader's settings or GitHub.
+        for bad in [
+            "--update-check-url=https://api.github.com/x",
+            "--update-check-now=soon",
+            "--update-check-store=../LeanRows",
+            "--update-check-whatever",
+        ] {
+            assert_eq!(parse(&[bad]), Err(UsageError { automation: true }), "{bad}");
+        }
+        assert_eq!(
+            parse(&["--", "--update-check-now=1"]).map(|parsed| parsed.paths),
+            Ok(vec![PathBuf::from("--update-check-now=1")])
+        );
+        assert!(
+            parse(&["--smoke-test", "--update-check-store=run-3"])
+                .is_ok_and(|parsed| parsed.smoke_test && parsed.update.test_hook)
+        );
+    }
+
+    #[test]
     fn smoke_json_text_is_single_line_and_escaped() {
         assert_eq!(
             escape_json("quote=\" slash=\\ line=\n tab=\t control=\u{1F}"),

@@ -7,7 +7,12 @@ param(
     [ValidateRange(10, 5000)][int]$SampleIntervalMilliseconds = 100,
     [ValidateRange(1, 120)][int]$StartupTimeoutSeconds = 10,
     [ValidateRange(1, 120)][int]$ShutdownTimeoutSeconds = 5,
-    [string]$OutputPath
+    [string]$OutputPath,
+    # A test store for the update check's values (docs/update-check.md), so
+    # the launch never reads or writes the reader's own; a build without the
+    # update check refuses the flag, so the benchmark passes it only to builds
+    # that have it.
+    [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$UpdateCheckStore
 )
 
 Set-StrictMode -Version 3.0
@@ -190,9 +195,14 @@ $startInfo.FileName = $executablePath
 $startInfo.WorkingDirectory = [System.IO.Path]::GetDirectoryName($executablePath)
 $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $false
-if ($null -ne $resolvedDocument) {
-    $startInfo.Arguments = ConvertTo-NativeQuotedArgument -Value $resolvedDocument
+$launchArguments = @()
+if ($UpdateCheckStore) {
+    $launchArguments += "--update-check-store=$UpdateCheckStore"
 }
+if ($null -ne $resolvedDocument) {
+    $launchArguments += ConvertTo-NativeQuotedArgument -Value $resolvedDocument
+}
+$startInfo.Arguments = $launchArguments -join ' '
 
 $rootProcess = New-Object System.Diagnostics.Process
 $rootProcess.StartInfo = $startInfo

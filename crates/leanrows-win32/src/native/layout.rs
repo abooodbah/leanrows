@@ -696,6 +696,36 @@ mod tests {
     }
 
     #[test]
+    fn the_update_notice_sits_under_the_chrome_and_moves_the_rows_down() {
+        for dpi in DPIS {
+            for tabs in [false, true] {
+                let width = scale_dip(960, dpi);
+                let height = scale_dip(640, dpi);
+                let plain = UiLayout::calculate(width, height, dpi, tabs);
+                assert_eq!(plain.with_notice(0), plain, "no notice, no change");
+                let strip = scale_dip(44, dpi);
+                let shown = plain.with_notice(strip);
+                let notice = shown.notice.unwrap_or_default();
+                assert_eq!(
+                    notice,
+                    UiRect::new(0, plain.main_content.y, width, strip),
+                    "directly under the chrome, the window's width"
+                );
+                assert_eq!(shown.main_content.y, notice.bottom());
+                assert_eq!(shown.main_content.bottom(), plain.main_content.bottom());
+                assert_eq!(shown.grid, shown.main_content);
+                assert_eq!(shown.status_strip, plain.status_strip);
+                assert_eq!(shown.top_bar, plain.top_bar);
+                let panel = shown.with_settings_panel(true).settings_panel.unwrap_or_default();
+                assert_eq!(panel.y, notice.bottom(), "the settings panel starts below it");
+                assert_eq!(panel.bottom(), shown.main_content.bottom());
+            }
+        }
+        let tiny = UiLayout::calculate(640, 120, 96, false).with_notice(500);
+        assert!(tiny.main_content.height >= 0 && tiny.notice.is_some_and(|n| n.height >= 0));
+    }
+
+    #[test]
     fn zero_dpi_uses_the_win32_baseline() {
         assert_eq!(UiMetrics::for_dpi(0), UiMetrics::for_dpi(96));
     }
