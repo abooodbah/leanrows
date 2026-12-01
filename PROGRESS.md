@@ -1,6 +1,6 @@
 # Progress
 
-Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, and 0.7.0. This file is updated with every merge.
+Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, and 0.8.0. This file is updated with every merge.
 
 ## Goal for 0.5.0
 
@@ -111,15 +111,21 @@ measured the same way.
 | 26. Version 0.7.0 | [#60](https://github.com/abooodbah/leanrows/pull/60) | Merged as `83eb5cf`. `docs/releases/v0.7.0.md`. |
 | 27. Tag `v0.7.0` | | Annotated, on `83eb5cf`. The tag run published the release with a provenance attestation, deployed the site, and built the Store MSIX. |
 | 28. Store listing (0.7.0) | [#61](https://github.com/abooodbah/leanrows/pull/61) | Features, description and What's new in English, Japanese, Simplified and Traditional Chinese. |
-| 29. Publication record (0.7.0) | this pull request | `docs/VALIDATION_STATUS.md` and the site's QA paragraph. |
+| 29. Publication record (0.7.0) | [#62](https://github.com/abooodbah/leanrows/pull/62) | `docs/VALIDATION_STATUS.md` and the site's QA paragraph. |
+| 30. Version line and update check (0.8.0) | [#63](https://github.com/abooodbah/leanrows/pull/63) | Settings show the version. The update check is off by default and absent from the Store edition. |
+| 31. Separators (0.8.0) | [#64](https://github.com/abooodbah/leanrows/pull/64) | Semicolon, tab and pipe `.csv` files; More > Separator; the UTF-8 byte order mark. |
+| 32. Windows-1252 (0.8.0) | [#65](https://github.com/abooodbah/leanrows/pull/65) | Detection and More > Encoding. |
+| 33. Sorting `.xlsx` sheets (0.8.0) | [#66](https://github.com/abooodbah/leanrows/pull/66) | Through a temporary file of row text. Checked by hand on Windows. |
+| 34. Version 0.8.0 | this pull request | `docs/releases/v0.8.0.md`. |
 
 ## In progress
 
-- Nothing.
+- 35. Tag `v0.8.0` on the merge of the version pull request, which starts the
+  release workflow and the Store package workflow.
 
 ## Remaining
 
-For 0.7.0: the Partner Center submission (pending), and the moderation of winget pull request microsoft/winget-pkgs#489309 and of Chocolatey 0.7.0. Scoop is done.
+For 0.8.0: the post-release update of `store/listing.md`, `store/submission-steps.md` and `docs/VALIDATION_STATUS.md`, and the Scoop, winget, Chocolatey and Partner Center steps.
 
 ## Known gaps
 
