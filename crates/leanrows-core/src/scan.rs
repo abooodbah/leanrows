@@ -46,6 +46,15 @@ impl CsvDialect {
         }
     }
 
+    /// A double-quoted dialect with one of the separators detection knows,
+    /// none of which is a quote or a line end.
+    pub(crate) const fn with_delimiter(delimiter: u8) -> Self {
+        Self {
+            delimiter,
+            quote: b'"',
+        }
+    }
+
     /// Returns the field delimiter byte.
     #[must_use]
     pub const fn delimiter(self) -> u8 {
@@ -758,6 +767,121 @@ mod tests {
         for chunk_size in 1..=input.len() {
             assert_eq!(line_spans(input, chunk_size)?, baseline);
         }
+        Ok(())
+    }
+
+    fn records<'a>(input: &'a [u8], spans: &[RecordSpan]) -> Vec<&'a [u8]> {
+        spans
+            .iter()
+            .map(|span| {
+                let start = usize::try_from(span.start()).unwrap_or(usize::MAX);
+                let end = usize::try_from(span.end()).unwrap_or(usize::MAX);
+                input.get(start..end).unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// A UTF-8 byte order mark at byte 0 belongs to no record, however the
+    /// input is split into chunks, so a quote right after it opens a field.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_csv_record() -> Result<(), ScanError> {
+        let input = b"\xEF\xBB\xBF\"a,b\",c\n\"line1\nline2\",x\nlast";
+        for chunk_size in 1..=input.len() {
+            let (spans, diagnostic) = csv_spans(input, chunk_size)?;
+            assert_eq!(diagnostic, None, "chunk size {chunk_size}");
+            assert_eq!(
+                records(input, &spans),
+                vec![&b"\"a,b\",c"[..], &b"\"line1\nline2\",x"[..], &b"last"[..]],
+                "chunk size {chunk_size}"
+            );
+            assert_eq!(spans[0].start(), 3, "chunk size {chunk_size}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() -> Result<(), ScanError> {
+        let input = b"\xEF\xBB\xBFfirst\r\nsecond";
+        for chunk_size in 1..=input.len() {
+            let spans = line_spans(input, chunk_size)?;
+            assert_eq!(
+                records(input, &spans),
+                vec![&b"first"[..], &b"second"[..]],
+                "chunk size {chunk_size}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Only the whole mark at byte 0 is skipped. Part of one, or one later
+    /// in the file, is data like any other byte, so a quote after part of
+    /// one does not open a field.
+    #[test]
+    fn other_byte_order_mark_bytes_stay_data() -> Result<(), ScanError> {
+        let cases: [(&[u8], &[&[u8]]); 6] = [
+            (b"\xEF\xBBx,y\n", &[b"\xEF\xBBx,y"]),
+            (b"\xEF\"q\nr\"\n", &[b"\xEF\"q", b"r\""]),
+            (b"\xEF", &[b"\xEF"]),
+            (b"\xEF\xBB", &[b"\xEF\xBB"]),
+            (b"x\n\xEF\xBB\xBFy\n", &[b"x", b"\xEF\xBB\xBFy"]),
+            (b"\xEF\xBB\xBF\xEF\xBB\xBF\n", &[b"\xEF\xBB\xBF"]),
+        ];
+        for (input, expected) in cases {
+            for chunk_size in 1..=input.len() {
+                let (spans, _) = csv_spans(input, chunk_size)?;
+                assert_eq!(
+                    records(input, &spans),
+                    expected,
+                    "{input:?} by {chunk_size}"
+                );
+                let lines = line_spans(input, chunk_size)?;
+                assert_eq!(lines.len(), expected.len(), "{input:?} by {chunk_size}");
+            }
+        }
+        // A scanner resumed at a checkpoint after byte 0 never skips bytes.
+        let mut resumed = CsvBoundaryScanner::at_offset(CsvDialect::csv(), 10);
+        let mut spans = Vec::new();
+        resumed.feed(b"\xEF\xBB\xBFa\n", |span| {
+            spans.push(span);
+            EmitControl::Continue
+        })?;
+        assert_eq!(spans.len(), 1);
+        assert_eq!((spans[0].start(), spans[0].end()), (10, 14));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_holding_only_a_byte_order_mark_has_no_records() -> Result<(), ScanError> {
+        for chunk_size in 1..=3 {
+            assert_eq!(csv_spans(b"\xEF\xBB\xBF", chunk_size)?.0, Vec::new());
+            assert_eq!(line_spans(b"\xEF\xBB\xBF", chunk_size)?, Vec::new());
+            let (spans, _) = csv_spans(b"\xEF\xBB\xBF\n", chunk_size)?;
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0].start(), 3);
+            assert_eq!(spans[0].len(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stale_generation_consumes_nothing_before_a_byte_order_mark() -> Result<(), ScanError> {
+        let token = crate::CancellationToken::new();
+        let stale = token.snapshot();
+        token.cancel();
+        let check = std::num::NonZeroUsize::MIN;
+        let mut scanner = CsvBoundaryScanner::new(CsvDialect::csv());
+        let progress =
+            scanner.feed_cancellable(b"\xEF\xBB\xBFa\n", &token, stale, check, |_| {
+                EmitControl::Continue
+            })?;
+        assert_eq!(progress.status(), ScanStatus::Cancelled);
+        assert_eq!(progress.consumed(), 0);
+        assert_eq!(scanner.offset(), 0);
+        let mut lines = LineBoundaryScanner::new();
+        let progress = lines.feed_cancellable(b"\xEF\xBB\xBFa\n", &token, stale, check, |_| {
+            EmitControl::Continue
+        })?;
+        assert_eq!(progress.consumed(), 0);
         Ok(())
     }
 }

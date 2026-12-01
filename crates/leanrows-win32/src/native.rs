@@ -13,6 +13,7 @@ mod layout;
 mod process;
 mod progress;
 mod scrollbar;
+mod separator;
 mod settings;
 mod sort_smoke;
 mod sorting;
@@ -2857,12 +2858,20 @@ fn append_menu_keys(
     append_menu_item(menu, command, PCWSTR(encoded.as_ptr()), enabled)
 }
 
+/// Runs a command that one of the shell's submodules handles; returns false
+/// for any other command.
+fn submodule_command(window: HWND, command: u16) -> bool {
+    sorting::command(window, command)
+        || column_view::command(window, command)
+        || separator::command(window, command)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one dispatch table maps every command to its handler"
 )]
 fn handle_command(window: HWND, command: u16) {
-    if sorting::command(window, command) || column_view::command(window, command) {
+    if submodule_command(window, command) {
         return;
     }
     match command {
@@ -6947,7 +6956,11 @@ fn queue_path_sheet(window: HWND, path: PathBuf, sheet: Option<usize>) -> Result
         .worker
         .as_ref()
         .ok_or_else(|| ShellError::new("document worker is unavailable"))?;
-    let serial = worker.submit_path_sheet(path.clone(), sheet);
+    let choices = crate::document_engine::OpenChoices {
+        sheet,
+        ..Default::default()
+    };
+    let serial = worker.submit_path_choices(path.clone(), choices);
     state.sheets = None;
     state.grid_visible = false;
     state.progress_visible = true;
@@ -8294,6 +8307,7 @@ fn event_status(
             ],
         ));
     }
+    status.push_str(&separator::status_prefix(event.separator));
     status.push_str(&fill(
         text.status_rows,
         &[
@@ -8491,6 +8505,7 @@ mod tests {
             display_truncated_rows: 0,
             escaped_non_utf8_rows: 0,
             sheets: None,
+            separator: None,
         }
     }
 
@@ -8943,6 +8958,67 @@ mod tests {
             worker_status(&event, None, HiddenColumns::NONE)
                 .starts_with("Sheet 2 of 2: Tab here | ")
         );
+    }
+
+    /// The status names a separator that is not the extension's, and how
+    /// it was decided; the extension's own separator is not named.
+    #[test]
+    fn the_status_names_a_separator_other_than_the_extensions() {
+        use crate::document_engine::{DocumentSeparator, SeparatorOrigin};
+        use leanrows_core::Separator;
+
+        let status = |separator, origin, extension_default| {
+            let mut event = ready_event();
+            event.separator = Some(DocumentSeparator {
+                separator,
+                origin,
+                extension_default,
+            });
+            worker_status(&event, None, HiddenColumns::NONE)
+        };
+        let plain = worker_status(&ready_event(), None, HiddenColumns::NONE);
+        let (comma, tab) = (Separator::Comma, Separator::Tab);
+        let named = [
+            (
+                Separator::Semicolon,
+                SeparatorOrigin::Sample,
+                comma,
+                "Separator: semicolon (detected) | ",
+            ),
+            (
+                Separator::Pipe,
+                SeparatorOrigin::SepLine,
+                comma,
+                "Separator: pipe (from the sep= line) | ",
+            ),
+            (
+                Separator::Tab,
+                SeparatorOrigin::Chosen,
+                comma,
+                "Separator: tab (chosen) | ",
+            ),
+            (
+                comma,
+                SeparatorOrigin::Chosen,
+                tab,
+                "Separator: comma (chosen) | ",
+            ),
+        ];
+        for (separator, origin, extension_default, prefix) in named {
+            assert_eq!(
+                status(separator, origin, extension_default),
+                [prefix, plain.as_str()].concat()
+            );
+        }
+        for origin in [
+            SeparatorOrigin::Extension,
+            SeparatorOrigin::Sample,
+            SeparatorOrigin::SepLine,
+            SeparatorOrigin::Chosen,
+        ] {
+            assert_eq!(status(comma, origin, comma), plain);
+            assert_eq!(status(tab, origin, tab), plain);
+        }
     }
 
     #[test]

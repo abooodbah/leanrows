@@ -830,6 +830,48 @@ mod tests {
         Ok(())
     }
 
+    /// A file that starts with a UTF-8 byte order mark: the index, a
+    /// viewport from it and the record count all leave the mark out, and the
+    /// quoted line break after it stays inside its field.
+    #[test]
+    fn a_byte_order_mark_is_left_out_of_the_index_and_the_first_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = b"\xEF\xBB\xBF\"multi\nline\",x\nsecond,row\n".to_vec();
+        for format in [DocumentFormat::Csv, DocumentFormat::Log] {
+            for quantum in 1..=input.len() {
+                let source = MutableSizeSource::new(input.clone());
+                let session = run_to_completion(&source, format, quantum)?;
+                let expected_rows = if format == DocumentFormat::Csv { 2 } else { 3 };
+                assert_eq!(
+                    session.record_count(),
+                    expected_rows,
+                    "{format:?} by {quantum}"
+                );
+                let token = CancellationToken::new();
+                let budget = ManagedMemoryBudget::new(4_096, 64, 512, 512, 512)?;
+                let limits = EngineLimits::new(64, 4, 128, 512, 7, budget)?;
+                let viewport = read_viewport(
+                    &source,
+                    ViewportFormat::from(format),
+                    session.index(),
+                    0,
+                    limits,
+                    &token,
+                    token.snapshot(),
+                )?;
+                let first = &viewport.records()[0];
+                assert_eq!(first.span().start(), 3, "{format:?} by {quantum}");
+                let expected: &[u8] = if format == DocumentFormat::Csv {
+                    b"\"multi\nline\",x"
+                } else {
+                    b"\"multi"
+                };
+                assert_eq!(first.bytes(), expected, "{format:?} by {quantum}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn stale_generation_yields_without_consuming_and_a_fresh_one_resumes()
     -> Result<(), Box<dyn std::error::Error>> {

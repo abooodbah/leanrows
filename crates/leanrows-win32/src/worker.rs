@@ -20,7 +20,7 @@ use leanrows_core::{
 use crate::columns::HiddenColumns;
 use crate::document_engine::{
     DocumentEngine, DocumentEngineError, DocumentProgress, DocumentQuerySource, DocumentScanStatus,
-    SheetChoice, UiColumnKind, UiColumnLayout, UiRowSnapshot,
+    DocumentSeparator, OpenChoices, SheetChoice, UiColumnKind, UiColumnLayout, UiRowSnapshot,
 };
 use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{
@@ -46,7 +46,7 @@ static NEXT_QUERY_ACTIVE_MARKER: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug)]
 struct OpenCommand {
     path: PathBuf,
-    sheet: Option<usize>,
+    choices: OpenChoices,
     serial: u64,
     generation: CancellationGeneration,
 }
@@ -209,6 +209,9 @@ pub(crate) struct WorkerEvent {
     pub(crate) escaped_non_utf8_rows: u32,
     pub(crate) query: Option<WorkerQueryState>,
     pub(crate) sheets: Option<Arc<WorkerSheets>>,
+    /// The separator a delimited document is read with, and how it was
+    /// decided.
+    pub(crate) separator: Option<DocumentSeparator>,
     pub(crate) sort: Option<WorkerSortState>,
     pub(crate) reveal_rank: Option<u64>,
     pub(crate) query_rank: Option<u64>,
@@ -371,11 +374,11 @@ impl Worker {
     /// Cancels the current generation and coalesces this path over older opens.
     #[cfg(test)]
     pub(crate) fn submit_path(&self, path: PathBuf) -> u64 {
-        self.submit_path_sheet(path, None)
+        self.submit_path_choices(path, OpenChoices::default())
     }
 
-    /// Like `submit_path`, but for a workbook opens the given sheet.
-    pub(crate) fn submit_path_sheet(&self, path: PathBuf, sheet: Option<usize>) -> u64 {
+    /// Like `submit_path`, with the reader's sheet or separator.
+    pub(crate) fn submit_path_choices(&self, path: PathBuf, choices: OpenChoices) -> u64 {
         // Hidden columns belong to one opened file.
         self.hidden_columns.store(0, Ordering::Release);
         self.sort_cancellation.cancel();
@@ -394,7 +397,7 @@ impl Worker {
             .opens
             .send(OpenCommand {
                 path,
-                sheet,
+                choices,
                 serial,
                 generation,
             })
@@ -747,7 +750,7 @@ fn replace_document(
     *active = None;
     let opened = match DocumentEngine::open_sheet(
         &command.path,
-        command.sheet,
+        command.choices,
         &runtime.cancellation,
         command.generation,
     ) {
@@ -1346,6 +1349,7 @@ fn emit_failed_open(runtime: &WorkerRuntime, path: PathBuf, serial: u64, message
         escaped_non_utf8_rows: 0,
         query: None,
         sheets: None,
+        separator: None,
         sort: None,
         reveal_rank: None,
         query_rank: None,
@@ -1404,6 +1408,7 @@ fn emit_active(
         escaped_non_utf8_rows: document.cache.escaped_non_utf8_rows,
         query: document.query.as_ref().map(|query| query.state.clone()),
         sheets: document.sheets.clone(),
+        separator: document.engine.separator(),
         sort: document.sort_state.clone(),
         reveal_rank: document.reveal_rank,
         query_rank,
@@ -2046,6 +2051,89 @@ mod tests {
         Ok(())
     }
 
+    /// Find, sort and the events of a detected semicolon file use its one
+    /// dialect: the quoted line break after a semicolon stays in record 2,
+    /// so Find reports the last record as row 3 and numeric sort reads the
+    /// second field.
+    #[test]
+    fn find_sort_and_events_follow_the_detected_separator() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = TempFixture::file(
+            "csv",
+            b"name;score;note\n\"b;x\";2;ok\na;10;\"two\nlines\"\nc;1;ok\n",
+        )?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        let serial = worker.submit_path(fixture.path().to_path_buf());
+        let opened = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(
+            opened
+                .separator
+                .map(|separator| (separator.separator, separator.origin)),
+            Some((Separator::Semicolon, SeparatorOrigin::Sample))
+        );
+        assert_eq!(opened.progress.indexed_rows, 4);
+        assert_eq!(cell_text(&opened, 1, 1)?, "b;x");
+        assert_eq!(cell_text(&opened, 2, 3)?, r"two\nlines");
+
+        let query = worker
+            .start_query(serial, b"c;1".to_vec(), true)
+            .ok_or("query was not accepted")?;
+        let found = wait_query(&worker, query, Duration::from_secs(5), |state| {
+            state.phase == WorkerQueryPhase::MatchReady
+        })?;
+        assert_eq!(found.query.and_then(|state| state.active_row), Some(3));
+
+        let request = leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Numeric,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        let sorted = wait_sort_complete(&worker, worker.request_sort(Some(request)))?;
+        let order: Vec<String> = (0..4)
+            .map(|rank| cell_text(&sorted, rank, 0))
+            .collect::<io::Result<_>>()?;
+        assert_eq!(order, ["4", "2", "3", "1"]);
+        Ok(())
+    }
+
+    /// A chosen separator reopens the file with it; the byte order mark of
+    /// the file stays out of the first sort key.
+    #[test]
+    fn a_chosen_separator_reopens_the_file_with_it() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TempFixture::file("csv", b"\xEF\xBB\xBFb;1\nc;2\na;3\n")?;
+        let worker = Worker::start(Arc::new(|| {}))?;
+        worker.submit_path(fixture.path().to_path_buf());
+        let detected = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(cell_text(&detected, 0, 1)?, "b");
+        let request = leanrows_core::SortRequest {
+            column: 0,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        };
+        let sorted = wait_sort_complete(&worker, worker.request_sort(Some(request)))?;
+        let order: Vec<String> = (0..3)
+            .map(|rank| cell_text(&sorted, rank, 0))
+            .collect::<io::Result<_>>()?;
+        assert_eq!(order, ["3", "1", "2"]);
+
+        let choices = OpenChoices {
+            separator: Some(Separator::Comma),
+            ..OpenChoices::default()
+        };
+        let serial = worker.submit_path_choices(fixture.path().to_path_buf(), choices);
+        let chosen = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(chosen.serial, serial);
+        assert_eq!(
+            chosen
+                .separator
+                .map(|separator| (separator.separator, separator.origin)),
+            Some((Separator::Comma, SeparatorOrigin::Chosen))
+        );
+        assert_eq!(chosen.columns.map(UiColumnLayout::data_columns), Some(1));
+        assert_eq!(cell_text(&chosen, 0, 1)?, "b;1");
+        Ok(())
+    }
+
     fn wait_sort_complete(worker: &Worker, serial: u64) -> io::Result<WorkerEvent> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -2176,7 +2264,8 @@ mod tests {
         WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState, WorkerResult, WorkerSheets,
         is_query_active_marker_name, prepare_query_scratch, remove_owned_active_marker,
     };
-    use crate::document_engine::{UiColumnKind, UiColumnLayout};
+    use crate::document_engine::{OpenChoices, SeparatorOrigin, UiColumnKind, UiColumnLayout};
+    use leanrows_core::Separator;
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -2451,7 +2540,11 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx");
         let worker = Worker::start(Arc::new(|| {}))?;
-        let serial = worker.submit_path_sheet(path, Some(2));
+        let choices = OpenChoices {
+            sheet: Some(2),
+            ..OpenChoices::default()
+        };
+        let serial = worker.submit_path_choices(path, choices);
         let complete = wait_complete(&worker, Duration::from_secs(20))?;
         assert_eq!(complete.serial, serial);
         assert_eq!(complete.progress.indexed_rows, 1_048_576);

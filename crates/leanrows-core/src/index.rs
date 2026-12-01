@@ -235,7 +235,9 @@ impl std::error::Error for CheckpointIndexError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{AdaptiveByteIndex, AdaptiveRowIndex, CheckpointIndexError, CheckpointLookup};
+    use super::{
+        AdaptiveByteIndex, AdaptiveRowIndex, CheckpointIndexError, CheckpointLookup, IndexUpdate,
+    };
     use crate::Checkpoint;
 
     #[test]
@@ -261,6 +263,26 @@ mod tests {
         }
         assert!(rows.nearest_checkpoint(5_000).row() <= 5_000);
         assert!(bytes.nearest_checkpoint(5_000).row() <= 5_000);
+        Ok(())
+    }
+
+    /// Row 0 starts after a byte order mark when there is one. The origin
+    /// stays at byte 0, where a scan skips the mark again.
+    #[test]
+    fn row_zero_may_start_after_a_byte_order_mark() -> Result<(), Box<dyn std::error::Error>> {
+        let mut rows = AdaptiveRowIndex::new(8, 1)?;
+        let mut bytes = AdaptiveByteIndex::new(8, 1)?;
+        for index in [&mut rows.inner, &mut bytes.inner] {
+            let first_row = index.observe(Checkpoint::new(0, 3));
+            assert_eq!(first_row.map(IndexUpdate::stored), Ok(false));
+            index.observe(Checkpoint::new(1, 9))?;
+            assert_eq!(index.nearest(0), Checkpoint::new(0, 0));
+            assert_eq!(index.nearest(1), Checkpoint::new(1, 9));
+            assert_eq!(
+                index.observe(Checkpoint::new(0, 12)),
+                Err(CheckpointIndexError::NonMonotonic)
+            );
+        }
         Ok(())
     }
 
