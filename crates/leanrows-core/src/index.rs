@@ -67,10 +67,12 @@ impl AdaptiveIndex {
     }
 
     fn observe(&mut self, candidate: Checkpoint) -> Result<IndexUpdate, CheckpointIndexError> {
-        // Row 0 is the origin. It starts at byte 0, or after a byte order
-        // mark there, and a scan from byte 0 skips the mark again.
+        // Row 0 is the origin. It starts at byte 0, or at byte 3 after a
+        // UTF-8 byte order mark, and a scan from byte 0 skips the mark again.
+        // A row 0 anywhere else is a scanner fault and is refused below.
+        let after_mark = Checkpoint::new(0, crate::scan::UTF8_BOM_BYTES);
         if candidate == self.last_observed
-            || (candidate.row() == 0 && self.last_observed.row() == 0)
+            || (candidate == after_mark && self.last_observed == Checkpoint::new(0, 0))
         {
             return Ok(IndexUpdate {
                 stored: false,

@@ -282,6 +282,10 @@ pub(crate) fn count_fields(
 /// field, sort key or Find match, includes it.
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
+/// Where the first record starts after a byte order mark.
+pub(crate) const UTF8_BOM_BYTES: u64 = 3;
+const _: () = assert!(UTF8_BOM.len() as u64 == UTF8_BOM_BYTES);
+
 /// A scanner's progress through a byte order mark at byte 0.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MarkCheck {
