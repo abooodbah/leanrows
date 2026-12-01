@@ -72,8 +72,8 @@ Format selection is based on the extension:
 
 | Extensions | Scanner | Display interpretation |
 | --- | --- | --- |
-| `.csv` | Comma-delimited CSV state machine | Bounded projected fields |
-| `.tsv` | Tab-delimited CSV state machine | Bounded projected fields |
+| `.csv` | CSV state machine with a detected or chosen separator: comma, semicolon, tab or pipe | Bounded projected fields |
+| `.tsv` | CSV state machine with tab, or a chosen separator | Bounded projected fields |
 | `.jsonl`, `.ndjson` | Physical-line scanner | Inert line preview |
 | `.log`, `.txt` | Physical-line scanner | Inert line preview |
 | `.xlsx` | ZIP entry inflater and XML row reader | Stored cell values under column letters |
@@ -82,6 +82,22 @@ The delimited scanner recognizes a quote only at field start, treats `""` as
 an escaped quote, and permits CR, LF, or CRLF inside a quoted field. Scanner
 state crosses read-block boundaries, so an embedded newline does not become a
 new row merely because it occurs in another block.
+
+For a `.csv` file the worker that opens it reads at most the first 64 KiB and
+chooses the separator before the scan starts ([ADR 0006](adr/0006-csv-separator-detection.md)):
+a first line `sep=` and a separator decides; otherwise each separator splits
+the sample's complete records with the same state machine, and another
+separator replaces the comma only when its field counts are clearly more
+consistent. The More menu's Separator submenu reopens the tab with a chosen
+separator. The result is one `CsvDialect`, which the scan, each viewport,
+the field projection behind cells, hidden columns and copy, Find and the
+sort keys all use. When it is not the extension's separator, the status bar
+names it and says how it was decided.
+
+Both boundary scanners skip a UTF-8 byte order mark at byte 0, before the
+first record, so it reaches no cell, sort key or Find match, and a quote
+after it opens a field. The index keeps its origin at byte 0; a scan from
+there skips the mark again.
 
 An `.xlsx` workbook is read through its ZIP central directory. The shown
 worksheet is decompressed through a fixed 32 KiB window and tokenized as it

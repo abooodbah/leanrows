@@ -211,15 +211,28 @@ registry behavior.
 
 | Format | Extensions | v0.7 behavior |
 | --- | --- | --- |
-| Comma-separated data | `.csv` | Quote-aware logical records in independently bounded native columns |
+| Comma-, semicolon-, tab- or pipe-separated data | `.csv` | Quote-aware logical records in independently bounded native columns; the separator is detected (below) |
 | Tab-separated data | `.tsv` | Quote-aware logical records in independently bounded native columns |
 | JSON Lines | `.jsonl`, `.ndjson` | One physical line per displayed record; no schema or JSON-tree view |
 | Logs and text | `.log`, `.txt` | One physical line per displayed record |
 | Excel workbooks | `.xlsx` | One worksheet at a time, stored values as text; see [XLSX cell text](docs/XLSX.md). Opened from LeanRows or the command line; the installer does not register `.xlsx`. |
 
-Format selection is extension-based in 0.7. Input is treated as bytes and
-decoded for display as UTF-8; invalid bytes are shown as `\xNN`. Long records,
-fields, and display strings use bounded previews and are marked when truncated.
+Format selection is extension-based. For a `.csv` file LeanRows then picks
+the separator from the file's first 64 KiB: a first line such as `sep=;`
+decides it and stays visible as row 1; otherwise the comma stays unless
+semicolons, tabs or pipes split the records clearly more consistently, with
+decimal commas counting for the semicolon. When the separator is not the
+extension's own, the status bar names it, for example `Separator: semicolon
+(detected)`. More > Separator chooses comma, semicolon, tab or pipe for the
+open `.csv` or `.tsv` file: the same file opens again in the same tab, and
+Reload keeps the choice. The file is never changed. The rule is
+[ADR 0006](docs/adr/0006-csv-separator-detection.md).
+
+Input is treated as bytes and decoded for display as UTF-8; invalid bytes are
+shown as `\xNN`. A UTF-8 byte order mark at the start of a text file is
+skipped: it is not shown in the first cell, and a quote right after it opens
+the first field. Long records, fields, and display strings use bounded
+previews and are marked when truncated.
 
 LeanRows 0.7 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
