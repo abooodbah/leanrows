@@ -5435,10 +5435,8 @@ fn start_update_request(state: &WindowState, generation: Option<u32>) {
     }
 }
 
-/// After the first table or screen is painted: a check, when one is due.
+/// After the first table or screen is shown: a check, when one is due.
 fn begin_update_check(window: HWND) {
-    // SAFETY: Paints what is pending, so the check follows the first view.
-    let _ = unsafe { RedrawWindow(Some(window), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN) };
     let pointer = state_pointer_for(window);
     // SAFETY: Posted messages run on the UI thread that owns the state.
     let Some(state) = (unsafe { pointer.as_mut() }) else {
@@ -5448,6 +5446,13 @@ fn begin_update_check(window: HWND) {
     let check = &mut state.update;
     let generation = check.session.page_shown(now, &mut check.store);
     sync_update_check_box(state);
+    if generation.is_some() {
+        // Only when a check starts: what is pending is painted first, so the
+        // request follows the first view. A launch that does not check
+        // paints as before.
+        // SAFETY: Paints this live window's pending update regions.
+        let _ = unsafe { RedrawWindow(Some(window), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN) };
+    }
     start_update_request(state, generation);
 }
 
