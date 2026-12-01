@@ -47,13 +47,28 @@ The 0.7 implementation applies the following controls:
 - content is rendered by native text controls and is never executed as HTML,
   ANSI commands, spreadsheet formulas, scripts, shell input, or URLs; and
 - the application has no telemetry, updater, network retrieval, account, or
-  cloud synchronization path.
+  cloud synchronization path; its only network request is the optional
+  update check described below.
 
 On Windows, the open handle shares deletion so applications that save through
 atomic replacement can continue. LeanRows detects that replacement and
 requires a controlled reload. Applications that append, truncate, or rewrite
 the same file in place may receive a sharing violation until the document is
 closed.
+
+## Network use
+
+The only request LeanRows makes is the update check, and only when the user
+has turned it on in Settings: at most one HTTPS GET a day to `api.github.com`
+for the latest release, made with WinHTTP on its own thread, with a fixed
+User-Agent, no cookie, no redirect followed, no automatic logon with the
+user's credentials, at most 1 MiB read, and no answer used more than 30
+seconds after the request started. `winhttp.dll` is delay-loaded, so a launch
+that does not check never loads it, and the request loads it from System32
+only. The answer is read as data: only a version of three numbers is used, and
+the release page that opens is built from those numbers. Nothing is
+downloaded or installed. The Microsoft Store edition has no update check.
+[docs/update-check.md](docs/update-check.md) gives the details.
 
 ## Hostile-file considerations
 

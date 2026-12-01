@@ -419,6 +419,8 @@ pub(super) struct UiLayout {
     pub(super) commands: CommandLayout,
     /// Present only while the settings panel is open.
     pub(super) settings_panel: Option<UiRect>,
+    /// The update notice, present only while it is shown.
+    pub(super) notice: Option<UiRect>,
 }
 
 impl UiLayout {
@@ -482,7 +484,30 @@ impl UiLayout {
             status_strip,
             commands: CommandLayout::calculate(top_bar, metrics),
             settings_panel: None,
+            notice: None,
         }
+    }
+
+    /// Gives the update notice a strip `height` pixels high under the
+    /// chrome, when it is shown; the rows, the empty state and the settings
+    /// panel move down.
+    #[must_use]
+    pub(super) fn with_notice(mut self, height: i32) -> Self {
+        let content = self.main_content;
+        let height = height.min(content.height).max(0);
+        if height == 0 {
+            return self;
+        }
+        self.notice = Some(UiRect::new(content.x, content.y, content.width, height));
+        self.main_content = UiRect::new(
+            content.x,
+            content.y.saturating_add(height),
+            content.width,
+            content.height.saturating_sub(height),
+        );
+        self.grid = self.main_content;
+        self.empty_state = inset(self.main_content, self.metrics.space_8);
+        self
     }
 
     /// Gives the right edge below the chrome to the settings panel when it is
@@ -693,6 +718,43 @@ mod tests {
             assert_eq!(metrics.minimum_client_width, scale_dip(640, dpi));
             assert_eq!(metrics.minimum_client_height, scale_dip(480, dpi));
         }
+    }
+
+    #[test]
+    fn the_update_notice_sits_under_the_chrome_and_moves_the_rows_down() {
+        for dpi in DPIS {
+            for tabs in [false, true] {
+                let width = scale_dip(960, dpi);
+                let height = scale_dip(640, dpi);
+                let plain = UiLayout::calculate(width, height, dpi, tabs);
+                assert_eq!(plain.with_notice(0), plain, "no notice, no change");
+                let strip = scale_dip(44, dpi);
+                let shown = plain.with_notice(strip);
+                let notice = shown.notice.unwrap_or_default();
+                assert_eq!(
+                    notice,
+                    UiRect::new(0, plain.main_content.y, width, strip),
+                    "directly under the chrome, the window's width"
+                );
+                assert_eq!(shown.main_content.y, notice.bottom());
+                assert_eq!(shown.main_content.bottom(), plain.main_content.bottom());
+                assert_eq!(shown.grid, shown.main_content);
+                assert_eq!(shown.status_strip, plain.status_strip);
+                assert_eq!(shown.top_bar, plain.top_bar);
+                let panel = shown
+                    .with_settings_panel(true)
+                    .settings_panel
+                    .unwrap_or_default();
+                assert_eq!(
+                    panel.y,
+                    notice.bottom(),
+                    "the settings panel starts below it"
+                );
+                assert_eq!(panel.bottom(), shown.main_content.bottom());
+            }
+        }
+        let tiny = UiLayout::calculate(640, 120, 96, false).with_notice(500);
+        assert!(tiny.main_content.height >= 0 && tiny.notice.is_some_and(|n| n.height >= 0));
     }
 
     #[test]

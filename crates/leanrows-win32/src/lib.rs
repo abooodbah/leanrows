@@ -22,6 +22,7 @@ mod scroll;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shortcuts;
 mod sort_coordinator;
+pub mod update;
 mod worker;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod zoom;
@@ -44,6 +45,24 @@ pub struct ShellOptions {
     pub document_smoke_test: bool,
     /// Exercise whole-document sorting through native header actions.
     pub sort_smoke_test: bool,
+    /// The update check's test hooks; all empty in an ordinary launch.
+    pub update_test: UpdateTestOptions,
+}
+
+/// The update check's test hooks (docs/update-check.md). Any of them puts
+/// the launch in test mode: the reader's own update values are neither read
+/// nor written, and a check runs only against a local test server.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UpdateTestOptions {
+    /// Some `--update-check-*` argument was given.
+    pub test_hook: bool,
+    /// `--update-check-url`: ask this address on 127.0.0.1 instead of GitHub.
+    pub endpoint: Option<update::LocalEndpoint>,
+    /// `--update-check-now`: read the clock as this time.
+    pub now: Option<i64>,
+    /// `--update-check-store`: keep the values under
+    /// `HKCU\Software\LeanRows-tests\<name>`.
+    pub store: Option<String>,
 }
 
 /// Worker and grid evidence captured by the document smoke path.

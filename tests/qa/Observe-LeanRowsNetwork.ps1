@@ -355,6 +355,9 @@ function Test-LocalExecutable {
 
 $failures = New-Object 'System.Collections.Generic.List[string]'
 $samples = New-Object 'System.Collections.Generic.List[object]'
+# The update check is off in this launch (an empty test store), so its test
+# address, a listener on 127.0.0.1, must receive nothing (docs/update-check.md).
+$updateListener = $null
 $workflowState = 'preflight'
 $binary = $null
 $binaryHash = $null
@@ -442,7 +445,12 @@ try {
         $startInfo.WorkingDirectory = [System.IO.Path]::GetDirectoryName($binary)
         $startInfo.UseShellExecute = $false
         $startInfo.CreateNoWindow = $true
-        $startInfo.Arguments = ConvertTo-NativeQuotedArgument -Value $fixture.FullName
+        $updateListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $updateListener.Start()
+        $updatePort = ([System.Net.IPEndPoint]$updateListener.LocalEndpoint).Port
+        $startInfo.Arguments = "--update-check-url=http://127.0.0.1:$updatePort/latest " +
+            '--update-check-store=qa-network ' +
+            (ConvertTo-NativeQuotedArgument -Value $fixture.FullName)
 
         $rootProcess = New-Object System.Diagnostics.Process
         $rootProcess.StartInfo = $startInfo
@@ -731,6 +739,13 @@ foreach ($sample in $samples.ToArray()) {
 }
 if ($samples.Count -lt 5) {
     $failures.Add('insufficient_complete_network_samples')
+}
+if ($null -ne $updateListener) {
+    if ($updateListener.Pending()) {
+        $networkObserved = $true
+        $failures.Add('update_check_request_while_off')
+    }
+    $updateListener.Stop()
 }
 $uniqueFailures = @($failures | Select-Object -Unique)
 $verdict = if ($uniqueFailures.Count -eq 0 -and

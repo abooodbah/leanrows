@@ -191,7 +191,9 @@ function Invoke-ForwardingLaunch {
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Executable
     $startInfo.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Executable)
-    $startInfo.Arguments = '"' + $Document + '"'
+    # A test store keeps the reader's own update check values out of the
+    # launch (docs/update-check.md); without a test address it never checks.
+    $startInfo.Arguments = '--update-check-store=qa-shell-smoke "' + $Document + '"'
     $startInfo.UseShellExecute = $false
     $launch = New-Object System.Diagnostics.Process
     $launch.StartInfo = $startInfo
@@ -232,7 +234,7 @@ function Test-SingleWindowForwarding {
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Executable
     $startInfo.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Executable)
-    $startInfo.Arguments = '"' + $first + '"'
+    $startInfo.Arguments = '--update-check-store=qa-shell-smoke "' + $first + '"'
     $startInfo.UseShellExecute = $false
     $primary = New-Object System.Diagnostics.Process
     $primary.StartInfo = $startInfo

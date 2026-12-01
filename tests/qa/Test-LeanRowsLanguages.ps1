@@ -135,6 +135,9 @@ function Get-WindowTexts {
     param([Parameter(Mandatory = $true)][string]$Executable)
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Executable
+    # A test store keeps the reader's own update check values out of the
+    # launch (docs/update-check.md); without a test address it never checks.
+    $startInfo.Arguments = '--update-check-store=qa-languages'
     $startInfo.UseShellExecute = $false
     $process = [System.Diagnostics.Process]::Start($startInfo)
     try {

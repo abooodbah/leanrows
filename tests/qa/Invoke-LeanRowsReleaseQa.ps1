@@ -408,6 +408,7 @@ try {
                     SettleMilliseconds = 750
                     SampleDurationMilliseconds = 1250
                     SampleIntervalMilliseconds = 100
+                    UpdateCheckStore = 'qa-release-idle'
                 }
                 if ($null -ne $memoryCase.Document) {
                     $memoryArguments.DocumentPath = $memoryCase.Document

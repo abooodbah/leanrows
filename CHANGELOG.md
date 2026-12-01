@@ -4,6 +4,20 @@ All notable changes to LeanRows are recorded in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Settings show which version of LeanRows is running.
+- An optional update check, off by default: Settings > Updates > "Check for
+  a new version once a day". When it is on, LeanRows asks GitHub at most once
+  a day, after the first table is shown, for the number of its latest
+  release, and if a newer one exists shows a line under the toolbar with a
+  button that opens its release page, or, for a winget, Scoop or Chocolatey
+  install, the command that updates it. Nothing is downloaded, and nothing
+  about you or your files is sent. The Microsoft Store edition has no update
+  check. See [docs/update-check.md](docs/update-check.md).
+
 ## [0.7.0] - 2026-11-25
 
 The interface is available in Simplified Chinese and Japanese.

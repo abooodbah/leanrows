@@ -18,6 +18,7 @@ mod sort_smoke;
 mod sorting;
 mod tabs;
 mod theme;
+mod update_check;
 
 use std::ffi::{OsString, c_void};
 
@@ -33,16 +34,17 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BS_SOLID, COLOR_WINDOW, CombineRgn, CreateEllipticRgn, CreateRectRgn, CreateRoundRectRgn,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawFocusRect,
-    DrawTextW, Ellipse, ExtCreatePen, FillRect, FillRgn, FrameRgn, GetDC, GetPixel, GetStockObject,
-    GetSysColorBrush, GetTextExtentPoint32W, GetUpdateRect, HBRUSH, HDC, HGDIOBJ, InvalidateRect,
-    LOGBRUSH, LineTo, MoveToEx, NULL_BRUSH, PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_SOLID,
-    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RGN_AND, RedrawWindow, ReleaseDC,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+    DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    DeleteObject, DrawFocusRect, DrawTextW, Ellipse, ExtCreatePen, FillRect, FillRgn, FrameRgn,
+    GetDC, GetPixel, GetStockObject, GetSysColorBrush, GetTextExtentPoint32W, GetUpdateRect,
+    HBRUSH, HDC, HGDIOBJ, InvalidateRect, LOGBRUSH, LineTo, MoveToEx, NULL_BRUSH, PS_ENDCAP_ROUND,
+    PS_GEOMETRIC, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RGN_AND,
+    RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::{FindResourceW, GetModuleHandleW};
 use windows::Win32::System::SystemServices::{
-    MK_CONTROL, SS_CENTER, SS_CENTERIMAGE, SS_OWNERDRAW, SS_TYPEMASK,
+    MK_CONTROL, SS_CENTER, SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_OWNERDRAW, SS_TYPEMASK,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, FNERR_BUFFERTOOSMALL, GetOpenFileNameW, OFN_ALLOWMULTISELECT,
@@ -75,26 +77,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_TYPEMASK,
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyAcceleratorTable, DestroyMenu, DestroyWindow, DialogBoxParamW,
-    DispatchMessageW, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, EndDialog, GCLP_HICON,
-    GCLP_HICONSM, GWL_STYLE, GWLP_USERDATA, GetClassLongPtrW, GetClassNameW, GetClientRect,
-    GetDlgItemTextW, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, HACCEL, HICON, HMENU, HWND_BOTTOM, HWND_TOP, IDC_ARROW,
-    IDCANCEL, IDOK, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, KillTimer, LR_SHARED,
-    LoadAcceleratorsW, LoadCursorW, LoadImageW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
-    MB_OK, MB_TASKMODAL, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO,
-    MSG, MessageBoxW, MoveWindow, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RT_DIALOG, RegisterClassExW, SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetDlgItemTextW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TrackPopupMenuEx, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CREATE,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_DROPFILES, WM_ERASEBKGND, WM_GETFONT, WM_GETMINMAXINFO, WM_INITDIALOG, WM_KEYDOWN,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PRINTCLIENT, WM_SETFONT, WM_SETREDRAW,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP,
+    DispatchMessageW, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, ES_READONLY, EndDialog,
+    GCLP_HICON, GCLP_HICONSM, GWL_STYLE, GWLP_USERDATA, GetClassLongPtrW, GetClassNameW,
+    GetClientRect, GetDlgItemTextW, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HACCEL, HICON, HMENU, HWND_BOTTOM,
+    HWND_TOP, IDC_ARROW, IDCANCEL, IDOK, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible,
+    KillTimer, LR_SHARED, LoadAcceleratorsW, LoadCursorW, LoadImageW, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_TASKMODAL, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MINMAXINFO, MSG, MessageBoxW, MoveWindow, PM_NOREMOVE, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, RT_DIALOG, RegisterClassExW, SIZE_MINIMIZED,
+    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWDEFAULT,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetDlgItemTextW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenuEx, TranslateAcceleratorW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_COPYDATA, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_GETFONT, WM_GETMINMAXINFO,
+    WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PRINTCLIENT,
+    WM_SETFONT, WM_SETREDRAW, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES,
+    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -125,6 +127,10 @@ const WM_APP_WORKER_READY: u32 = WM_APP + 1;
 const WM_APP_PRESENT_SHELL: u32 = WM_APP + 2;
 const WM_APP_OPEN_PENDING: u32 = WM_APP + 3;
 const WM_APP_CLOSE_TAB: u32 = WM_APP + 4;
+/// The first table or screen is shown: the update check may start.
+const WM_APP_UPDATE_CHECK: u32 = WM_APP + 5;
+/// The update check's request has finished; its answer is in the mailbox.
+const WM_APP_UPDATE_FINISHED: u32 = WM_APP + 6;
 const DOCUMENT_SMOKE_TIMER_ID: usize = 1;
 const DOCUMENT_SMOKE_TIMEOUT_MS: u32 = 10_000;
 const ID_FILE_OPEN: u16 = 100;
@@ -149,6 +155,10 @@ const ID_SHEET_NEXT: u16 = 133;
 const ID_SHEET_PREVIOUS: u16 = 134;
 const ID_TAB_SELECT_FIRST: u16 = 141;
 const ID_TAB_SELECT_LAST: u16 = 149;
+/// The notice's buttons; tests/qa/Test-LeanRowsUpdateCheck.ps1 finds them
+/// by these IDs.
+const ID_UPDATE_OPEN: u16 = 171;
+const ID_UPDATE_DISMISS: u16 = 172;
 const ID_HELP_ABOUT: u16 = 200;
 const ID_SEARCH_FIELD: u16 = 300;
 const ID_TAB_STRIP: u16 = 301;
@@ -239,6 +249,19 @@ struct ChromeHandles {
     tooltip: HWND,
 }
 
+/// The update notice under the chrome, created the first time a newer
+/// version is found. Every handle is null until then.
+#[derive(Default)]
+struct NoticeHandles {
+    backdrop: HWND,
+    text: HWND,
+    /// The upgrade command, selectable so it can be copied.
+    command: HWND,
+    note: HWND,
+    open: HWND,
+    dismiss: HWND,
+}
+
 #[allow(
     clippy::struct_excessive_bools,
     reason = "grid, progress, smoke, and closing are independent window states"
@@ -290,6 +313,11 @@ struct WindowState {
     /// The settings panel's controls, and whether it is open.
     settings: settings::SettingsHandles,
     settings_open: bool,
+    /// The optional update check, and the notice it shows.
+    update: update_check::UpdateCheck,
+    notice: NoticeHandles,
+    /// The version the notice shows now, if one does.
+    notice_version: Option<crate::update::Version>,
     /// The language choice saved in the settings panel, and the Windows
     /// display language it resolves against when it is System.
     language: LanguageSetting,
@@ -528,6 +556,9 @@ impl WindowState {
         let item_result =
             self.accessibility
                 .clear_cached_items(self.list, self.rows, self.cache.as_ref());
+        if !self.notice.text.0.is_null() {
+            self.accessibility.clear_announcement(self.notice.text);
+        }
         let shell_result = self.accessibility.clear_shell(
             self.window,
             self.list,
@@ -633,6 +664,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     } else {
         Arc::new(ImmutableRowCache::default())
     };
+    let update = update_check::UpdateCheck::new(shell_smoke, &options.update_test);
     let state = Box::new(WindowState {
         window: HWND::default(),
         list: HWND::default(),
@@ -667,6 +699,9 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         search_frame: None,
         settings: settings::SettingsHandles::default(),
         settings_open: false,
+        update,
+        notice: NoticeHandles::default(),
+        notice_version: None,
         language,
         system_language,
         empty_kind: EmptyKind::Welcome,
@@ -1688,6 +1723,8 @@ fn verify_settings_panel(window: HWND) -> Result<(), ShellError> {
             open.theme.palette.surface.colorref().0,
             "settings panel",
         )?;
+        verify_update_setting(window)?;
+        let open = state("update setting")?;
         let dusk = open.settings.themes[4];
         // SAFETY: BM_CLICK performs the real radio activation.
         unsafe { SendMessageW(dusk, BM_CLICK, None, None) };
@@ -1731,6 +1768,44 @@ fn verify_settings_panel(window: HWND) -> Result<(), ShellError> {
         ));
     }
     verification
+}
+
+/// The version line names the build's version, and the update check's tick
+/// box shows the stored choice and follows clicks. A smoke test keeps the
+/// choice in memory, or in a test store, and never checks.
+fn verify_update_setting(window: HWND) -> Result<(), ShellError> {
+    let pointer = state_pointer_for(window);
+    let state = || {
+        // SAFETY: The state stays attached during the synchronous smoke.
+        unsafe { pointer.as_ref() }
+            .ok_or_else(|| ShellError::new("update setting smoke state missing"))
+    };
+    let panel = &state()?.settings;
+    let version = fill(
+        strings().settings_version,
+        &[("version", &env!("CARGO_PKG_VERSION"))],
+    );
+    if control_text(panel.version) != version {
+        return Err(ShellError::new(format!(
+            "the settings panel names \"{}\", not \"{version}\"",
+            control_text(panel.version)
+        )));
+    }
+    let check = panel.update_check;
+    let stored = state()?.update.session.enabled();
+    if check.0.is_null() || inline_match_case(check) != stored {
+        return Err(ShellError::new(
+            "the update check is missing or does not show the stored choice",
+        ));
+    }
+    for expected in [!stored, stored] {
+        // SAFETY: BM_CLICK performs the real tick box activation.
+        unsafe { SendMessageW(check, BM_CLICK, None, None) };
+        if inline_match_case(check) != expected || state()?.update.session.enabled() != expected {
+            return Err(ShellError::new("the update check did not follow a click"));
+        }
+    }
+    Ok(())
 }
 
 /// The thin bars that stand in for a list's system scroll bars: the strip
@@ -2551,6 +2626,15 @@ fn handle_initial_presentation(window: HWND) -> LRESULT {
     if let Err(error) = show_shell_window(window) {
         show_startup_error(&error.to_string());
         let _ = destroy_shell_window(window);
+    } else {
+        let pointer = state_pointer_for(window);
+        // SAFETY: The state stays attached while the window lives.
+        if let Some(state) = unsafe { pointer.as_mut() }
+            && state.worker.is_none()
+        {
+            // No file is opening, so the screen shown now is the first one.
+            note_first_view(state);
+        }
     }
     LRESULT(0)
 }
@@ -2773,6 +2857,10 @@ fn append_menu_keys(
     append_menu_item(menu, command, PCWSTR(encoded.as_ptr()), enabled)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one dispatch table maps every command to its handler"
+)]
 fn handle_command(window: HWND, command: u16) {
     if sorting::command(window, command) || column_view::command(window, command) {
         return;
@@ -2872,6 +2960,9 @@ fn handle_command(window: HWND, command: u16) {
             let _ = destroy_shell_window(window);
         }
         ID_HELP_ABOUT => show_about(window),
+        settings::ID_SETTINGS_UPDATE_CHECK => choose_update_check(window),
+        ID_UPDATE_OPEN => open_release(window),
+        ID_UPDATE_DISMISS => dismiss_update(window),
         _ => {}
     }
 }
@@ -3675,6 +3766,15 @@ fn apply_native_presentation(state: &WindowState) -> Result<(), ShellError> {
         apply_font(handle, caption);
     }
     apply_font(state.chrome.empty_title, heading);
+    for handle in [
+        state.notice.text,
+        state.notice.command,
+        state.notice.open,
+        state.notice.dismiss,
+    ] {
+        apply_font(handle, body);
+    }
+    apply_font(state.notice.note, caption);
     apply_settings_presentation(state)?;
 
     let palette = state.theme.palette;
@@ -3740,9 +3840,14 @@ fn apply_settings_presentation(state: &WindowState) -> Result<(), ShellError> {
         panel.zoom_label,
         panel.language_label,
         panel.shortcuts_label,
+        panel.updates_label,
     ] {
         apply_font(handle, fonts.legend());
     }
+    apply_font(panel.update_check, fonts.body());
+    apply_font(panel.update_note, fonts.caption());
+    apply_font(panel.version, fonts.caption());
+    sync_update_check_box(state);
     for handle in panel
         .themes
         .into_iter()
@@ -4147,6 +4252,9 @@ fn focus_adjacent_control(state: &WindowState) {
         state.chrome.settings_button,
         state.chrome.more,
         state.chrome.tab_strip,
+        state.notice.command,
+        state.notice.open,
+        state.notice.dismiss,
         state.chrome.empty_open,
         state.list,
     ];
@@ -4190,6 +4298,10 @@ fn message_loop_with_cleanup(window: HWND, accelerators: HACCEL) -> Result<(), S
     loop_result
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one dispatch table maps every window message to its handler"
+)]
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -4265,6 +4377,14 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_APP_PRESENT_SHELL => handle_initial_presentation(window),
+        WM_APP_UPDATE_CHECK => {
+            begin_update_check(window);
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_FINISHED => {
+            finish_update_check(window);
+            LRESULT(0)
+        }
         WM_APP_OPEN_PENDING | WM_APP_CLOSE_TAB => {
             handle_tab_message(window, message, wparam);
             LRESULT(0)
@@ -4500,12 +4620,27 @@ fn control_color(window: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 state.settings.zoom_label,
                 state.settings.language_label,
                 state.settings.shortcuts_label,
+                state.settings.updates_label,
+                state.settings.update_note,
+                state.settings.version,
             ]
             .contains(&child);
             (
                 state.theme.brushes.surface(),
                 state.theme.palette.surface,
                 if secondary {
+                    state.theme.palette.text_secondary
+                } else {
+                    state.theme.palette.text_primary
+                },
+            )
+        } else if !child.0.is_null()
+            && [state.notice.text, state.notice.command, state.notice.note].contains(&child)
+        {
+            (
+                state.theme.brushes.surface_muted(),
+                state.theme.palette.surface_muted,
+                if child == state.notice.note {
                     state.theme.palette.text_secondary
                 } else {
                     state.theme.palette.text_primary
@@ -4571,7 +4706,9 @@ fn draw_shell_button(window: HWND, lparam: LPARAM) -> bool {
         state.chrome.more,
     ]
     .contains(&item.hwndItem)
-        || state.settings.buttons().contains(&item.hwndItem);
+        || state.settings.buttons().contains(&item.hwndItem)
+        || (!item.hwndItem.0.is_null()
+            && [state.notice.open, state.notice.dismiss].contains(&item.hwndItem));
     if !is_primary && !is_command {
         return false;
     }
@@ -4598,7 +4735,10 @@ fn draw_shell_surface(window: HWND, lparam: LPARAM) -> bool {
     }
     let brush = if item.hwndItem == state.chrome.topbar {
         state.theme.brushes.surface()
-    } else if item.hwndItem == state.chrome.status_backdrop || item.hwndItem == state.status {
+    } else if item.hwndItem == state.chrome.status_backdrop
+        || item.hwndItem == state.status
+        || item.hwndItem == state.notice.backdrop
+    {
         state.theme.brushes.surface_muted()
     } else {
         return false;
@@ -4612,6 +4752,20 @@ fn draw_shell_surface(window: HWND, lparam: LPARAM) -> bool {
     }
     if item.hwndItem == state.chrome.topbar {
         paint_top_bar_details(state, item);
+    }
+    if item.hwndItem == state.notice.backdrop {
+        // A 1 px rule under the notice, as under the top bar.
+        let rule = RECT {
+            top: item
+                .rcItem
+                .bottom
+                .saturating_sub(state.theme.metrics.border_width.max(1)),
+            ..item.rcItem
+        };
+        // SAFETY: The control-provided HDC and the theme's brush are live.
+        unsafe {
+            let _ = FillRect(item.hDC, &raw const rule, state.theme.brushes.border());
+        }
     }
     true
 }
@@ -4775,6 +4929,8 @@ const fn button_fill(kind: ButtonKind, hovered: bool, pressed: bool, expanded: b
 fn paint_shell_button(state: &WindowState, item: &DRAWITEMSTRUCT, is_primary: bool) -> bool {
     let background = if item.hwndItem == state.chrome.empty_open {
         state.theme.brushes.canvas()
+    } else if [state.notice.open, state.notice.dismiss].contains(&item.hwndItem) {
+        state.theme.brushes.surface_muted()
     } else {
         state.theme.brushes.surface()
     };
@@ -5182,7 +5338,8 @@ fn open_settings(window: HWND) {
         let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
             return;
         };
-        let Ok(handles) = settings::create(HINSTANCE(module.0), window) else {
+        let updates = state.update.session.available();
+        let Ok(handles) = settings::create(HINSTANCE(module.0), window, updates) else {
             set_status(window, strings().status_settings_failed);
             return;
         };
@@ -5252,6 +5409,390 @@ fn close_settings(window: HWND) {
     }
 }
 
+/// The first table or screen is shown. The update check may start once
+/// the window has painted it, so it is asked from a posted message.
+fn note_first_view(state: &mut WindowState) {
+    if !state.update.first_view {
+        state.update.first_view = true;
+        // SAFETY: A pointer-free private message to this live window.
+        let _ = unsafe {
+            PostMessageW(
+                Some(state.window),
+                WM_APP_UPDATE_CHECK,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
+/// Starts the request for `generation` when the session asked for one.
+fn start_update_request(state: &WindowState, generation: Option<u32>) {
+    if let Some(generation) = generation {
+        state
+            .update
+            .start(state.window, WM_APP_UPDATE_FINISHED, generation);
+    }
+}
+
+/// After the first table or screen is shown: a check, when one is due.
+fn begin_update_check(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Posted messages run on the UI thread that owns the state.
+    let Some(state) = (unsafe { pointer.as_mut() }) else {
+        return;
+    };
+    let now = state.update.now();
+    let check = &mut state.update;
+    let generation = check.session.page_shown(now, &mut check.store);
+    sync_update_check_box(state);
+    if generation.is_some() {
+        // Only when a check starts: what is pending is painted first, so the
+        // request follows the first view. A launch that does not check
+        // paints as before.
+        // SAFETY: Paints this live window's pending update regions.
+        let _ = unsafe { RedrawWindow(Some(window), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN) };
+    }
+    start_update_request(state, generation);
+}
+
+/// The request's answer: a newer release shows the notice. Offline, rate
+/// limited, a bad answer, or a check turned off meanwhile shows nothing.
+fn finish_update_check(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Posted messages run on the UI thread that owns the state.
+    let Some(state) = (unsafe { pointer.as_mut() }) else {
+        return;
+    };
+    // The message only says the mailbox may be full; it carries nothing.
+    if let Some((generation, body)) = state.update.take_answer() {
+        state.update.session.finished(body.as_deref(), generation);
+        show_update_notice(state);
+    }
+}
+
+/// The tick box shows the choice that holds: when the reader's choice could
+/// not be saved, the stored one, which the next launch will use.
+fn sync_update_check_box(state: &WindowState) {
+    let check = state.settings.update_check;
+    if !check.0.is_null() {
+        let value = if state.update.session.enabled() {
+            BST_CHECKED.0
+        } else {
+            0
+        };
+        // SAFETY: BM_SETCHECK carries only the documented small state value.
+        unsafe {
+            SendMessageW(
+                check,
+                BM_SETCHECK,
+                Some(WPARAM(usize::try_from(value).unwrap_or_default())),
+                None,
+            );
+        }
+    }
+}
+
+/// "Check for a new version once a day" was ticked or unticked.
+fn choose_update_check(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Commands run on the UI thread that owns the state.
+    let Some(state) = (unsafe { pointer.as_mut() }) else {
+        return;
+    };
+    let enabled = inline_match_case(state.settings.update_check);
+    let now = state.update.now();
+    let check = &mut state.update;
+    let generation = check.session.set_enabled(enabled, now, &mut check.store);
+    sync_update_check_box(state);
+    show_update_notice(state);
+    start_update_request(state, generation);
+}
+
+/// Opens the release page of the version the notice shows, built from its
+/// numbers; nothing from the answer is opened.
+fn open_release(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Commands run on the UI thread that owns the state.
+    let Some(state) = (unsafe { pointer.as_ref() }) else {
+        return;
+    };
+    let Some(url) = state
+        .notice_version
+        .and_then(|version| state.update.session.release_page(version))
+    else {
+        return;
+    };
+    let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: The address is NUL-terminated and outlives the call.
+    let _ = unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            Some(window),
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+}
+
+/// Hides the version the notice shows for good; a later one shows again.
+fn dismiss_update(window: HWND) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Commands run on the UI thread that owns the state.
+    let Some(state) = (unsafe { pointer.as_mut() }) else {
+        return;
+    };
+    // SAFETY: GetFocus reads this thread's focus window.
+    let focus = unsafe { GetFocus() };
+    let had_focus = focus == state.notice.dismiss || focus == state.notice.open;
+    let check = &mut state.update;
+    check.session.dismiss(&mut check.store);
+    show_update_notice(state);
+    if had_focus {
+        // SAFETY: The settings button is a live child of this window.
+        let _ = unsafe { SetFocus(Some(state.chrome.settings_button)) };
+    }
+}
+
+/// Shows, rewrites or hides the notice to match what the session found.
+fn show_update_notice(state: &mut WindowState) {
+    let version = state.update.session.notice();
+    if version == state.notice_version {
+        return;
+    }
+    state.notice_version = version;
+    if version.is_some() {
+        if state.notice.backdrop.0.is_null() && create_notice(state).is_err() {
+            state.notice_version = None;
+            return;
+        }
+        let _ = relabel_notice(state);
+        let font = state.theme.fonts.body();
+        for handle in [
+            state.notice.text,
+            state.notice.command,
+            state.notice.open,
+            state.notice.dismiss,
+        ] {
+            apply_font(handle, font);
+        }
+        apply_font(state.notice.note, state.theme.fonts.caption());
+    }
+    layout_children(state.window);
+    if version.is_some() {
+        // Announced once, politely; the notice takes no focus.
+        state.accessibility.announce(state.notice.text);
+    }
+}
+
+/// The notice's controls, children of the main window like the toolbar's.
+fn create_notice(state: &mut WindowState) -> Result<(), ()> {
+    // SAFETY: The module belongs to this process.
+    let module = unsafe { GetModuleHandleW(None) }.map_err(|_| ())?;
+    let instance = HINSTANCE(module.0);
+    let window = state.window;
+    let label = |style: WINDOW_STYLE| {
+        create_child(
+            instance,
+            window,
+            w!("STATIC"),
+            w!(""),
+            WS_CHILD | style,
+            None,
+        )
+    };
+    let backdrop = label(WS_CLIPSIBLINGS | static_style(SS_OWNERDRAW.0))?;
+    let notice = NoticeHandles {
+        backdrop,
+        text: label(static_style(SS_CENTERIMAGE.0 | SS_ENDELLIPSIS.0))?,
+        command: create_child(
+            instance,
+            window,
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_TABSTOP | control_style(ES_AUTOHSCROLL | ES_READONLY),
+            None,
+        )?,
+        note: label(static_style(SS_ENDELLIPSIS.0))?,
+        open: create_button(instance, window, w!(""), ID_UPDATE_OPEN)?,
+        dismiss: create_button(instance, window, w!(""), ID_UPDATE_DISMISS)?,
+    };
+    for button in [notice.open, notice.dismiss] {
+        if !hover::install(button, window) {
+            return Err(());
+        }
+    }
+    // The backdrop goes under the controls it holds.
+    // SAFETY: The backdrop is a live child created on this UI thread.
+    let _ = unsafe {
+        SetWindowPos(
+            backdrop,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+    state.notice = notice;
+    Ok(())
+}
+
+/// The notice's words in the language shown now: the version, and either
+/// the release page button or, for a package manager install, its upgrade
+/// command and a note that the package manager may lag behind.
+fn relabel_notice(state: &mut WindowState) -> Result<(), ShellError> {
+    let Some(version) = state.notice_version else {
+        return Ok(());
+    };
+    let text = strings();
+    let available = fill(text.update_available, &[("version", &version)]);
+    let command = state.update.upgrade_command();
+    let notice = &state.notice;
+    match command {
+        Some(command) => {
+            let words = [available.as_str(), text.update_command_label].join(" ");
+            set_control_text(notice.text, &words)?;
+            set_control_text(notice.command, command)?;
+            set_control_text(notice.note, text.update_command_note)?;
+        }
+        None => set_control_text(notice.text, &available)?,
+    }
+    set_control_text(notice.open, text.update_open)?;
+    set_control_text(notice.dismiss, text.update_dismiss)?;
+    set_control_text(notice.backdrop, text.update_label)
+}
+
+/// The notice's height: one row, and a second for the note under a
+/// package manager's command.
+fn notice_height(state: &WindowState) -> i32 {
+    if state.notice_version.is_none() {
+        return 0;
+    }
+    let m = state.theme.metrics;
+    let row = m
+        .space_6
+        .saturating_add(m.space_4)
+        .saturating_add(m.space_2);
+    if control_text(state.notice.command).is_empty() {
+        row
+    } else {
+        row.saturating_add(text_line_height(state))
+            .saturating_add(m.space_2)
+    }
+}
+
+/// Places the notice's controls in `rect`: the words, then the command or
+/// the button, and the dismiss button at the right edge.
+fn place_notice(state: &WindowState, rect: Option<UiRect>) {
+    let notice = &state.notice;
+    let handles = [
+        notice.backdrop,
+        notice.text,
+        notice.command,
+        notice.note,
+        notice.open,
+        notice.dismiss,
+    ];
+    let Some(rect) = rect else {
+        for handle in handles {
+            set_control_visible(handle, false);
+        }
+        return;
+    };
+    let m = state.theme.metrics;
+    let has_command = !control_text(notice.command).is_empty();
+    let side = m.space_4.saturating_add(m.space_1);
+    let row = UiRect {
+        x: rect.x.saturating_add(side),
+        y: rect.y.saturating_add(m.space_1),
+        width: rect.width.saturating_sub(side.saturating_mul(2)),
+        height: m.space_6.saturating_add(m.space_4),
+    };
+    let button_width = |handle: HWND| {
+        measure_text(state, handle)
+            .saturating_add(m.space_3.saturating_mul(2))
+            .min(row.width / 3)
+    };
+    let dismiss_width = button_width(notice.dismiss);
+    let dismiss = UiRect {
+        x: row.right().saturating_sub(dismiss_width),
+        width: dismiss_width,
+        ..row
+    };
+    let words_width = measure_text(state, notice.text)
+        .saturating_add(m.space_2)
+        .min(dismiss.x.saturating_sub(row.x).saturating_sub(m.space_2));
+    let words = UiRect {
+        width: words_width,
+        ..row
+    };
+    let after_words = UiRect {
+        x: words.right(),
+        width: dismiss
+            .x
+            .saturating_sub(words.right())
+            .saturating_sub(m.space_2),
+        ..row
+    };
+    move_and_show(notice.backdrop, rect);
+    move_and_show(notice.text, words);
+    move_and_show(notice.dismiss, dismiss);
+    if has_command {
+        let line = text_line_height(state);
+        move_and_show(
+            notice.command,
+            UiRect {
+                y: row.y.saturating_add((row.height - line) / 2),
+                height: line,
+                width: (measure_text(state, notice.command) + m.space_4).min(after_words.width),
+                ..after_words
+            },
+        );
+        move_and_show(
+            notice.note,
+            UiRect {
+                y: row.bottom(),
+                height: line,
+                ..row
+            },
+        );
+        set_control_visible(notice.open, false);
+    } else {
+        move_and_show(
+            notice.open,
+            UiRect {
+                width: button_width(notice.open).min(after_words.width),
+                ..after_words
+            },
+        );
+        set_control_visible(notice.command, false);
+        set_control_visible(notice.note, false);
+    }
+}
+
+/// The width of `handle`'s text in the body font, in pixels.
+fn measure_text(state: &WindowState, handle: HWND) -> i32 {
+    let text: Vec<u16> = control_text(handle).encode_utf16().collect();
+    // SAFETY: The window is live; the DC is released below.
+    let device = unsafe { GetDC(Some(state.window)) };
+    if device.0.is_null() {
+        return 0;
+    }
+    let mut size = SIZE::default();
+    // SAFETY: The font outlives the DC; the text is local.
+    unsafe {
+        let previous = SelectObject(device, HGDIOBJ(state.theme.fonts.body().0));
+        let _ = GetTextExtentPoint32W(device, &text, &raw mut size);
+        SelectObject(device, previous);
+        ReleaseDC(Some(state.window), device);
+    }
+    size.cx
+}
+
 fn handle_custom_draw(window: HWND, lparam: LPARAM) -> Option<LRESULT> {
     if lparam.0 == 0 {
         return None;
@@ -5280,8 +5821,10 @@ fn handle_custom_draw(window: HWND, lparam: LPARAM) -> Option<LRESULT> {
     } else if let Some(setting) = state.settings.language_for(header.hwndFrom) {
         let name = setting.label_in(crate::localization::current());
         draw_theme_choice(state, custom, None, &name)
-    } else if header.hwndFrom == state.chrome.match_case {
-        draw_match_case(state, custom)
+    } else if header.hwndFrom == state.chrome.match_case
+        || (!header.hwndFrom.0.is_null() && header.hwndFrom == state.settings.update_check)
+    {
+        draw_check_box(state, custom, header.hwndFrom)
     } else {
         false
     };
@@ -5293,7 +5836,13 @@ fn handle_custom_draw(window: HWND, lparam: LPARAM) -> Option<LRESULT> {
     ))
 }
 
-fn draw_match_case(state: &WindowState, custom: &NMCUSTOMDRAW) -> bool {
+/// A tick box in the theme's colours: Match case, and the update check in
+/// the settings panel, whose words may take two lines.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one custom-draw stage paints the box, the tick, the words and the focus"
+)]
+fn draw_check_box(state: &WindowState, custom: &NMCUSTOMDRAW, button: HWND) -> bool {
     let bounds = custom.rc;
     let height = bounds.bottom.saturating_sub(bounds.top);
     if height <= 0 || bounds.right <= bounds.left {
@@ -5353,7 +5902,7 @@ fn draw_match_case(state: &WindowState, custom: &NMCUSTOMDRAW) -> bool {
         let _ = DeleteObject(HGDIOBJ(region.0));
         let previous_font = SelectObject(custom.hdc, HGDIOBJ(state.theme.fonts.body().0));
         let _ = SetBkMode(custom.hdc, TRANSPARENT);
-        if inline_match_case(state.chrome.match_case) {
+        if inline_match_case(button) {
             let _ = SetTextColor(custom.hdc, state.theme.palette.accent.colorref());
             let mut check = [0x2713_u16];
             let mut check_text_bounds = check_bounds;
@@ -5365,8 +5914,8 @@ fn draw_match_case(state: &WindowState, custom: &NMCUSTOMDRAW) -> bool {
             );
         }
         let _ = SetTextColor(custom.hdc, foreground.colorref());
-        let mut label = [0_u16; 64];
-        let length = GetWindowTextW(state.chrome.match_case, &mut label);
+        let mut label = [0_u16; 128];
+        let length = GetWindowTextW(button, &mut label);
         let length = usize::try_from(length).unwrap_or_default().min(label.len());
         let mut label_bounds = RECT {
             left: check_bounds
@@ -5376,11 +5925,25 @@ fn draw_match_case(state: &WindowState, custom: &NMCUSTOMDRAW) -> bool {
             right: bounds.right,
             bottom: bounds.bottom,
         };
+        // Centred, on as many lines as the words need.
+        let mut measured = label_bounds;
+        let _ = DrawTextW(
+            custom.hdc,
+            &mut label[..length],
+            &raw mut measured,
+            DT_LEFT | DT_WORDBREAK | DT_CALCRECT,
+        );
+        label_bounds.top = bounds.top.saturating_add(
+            height
+                .saturating_sub(measured.bottom.saturating_sub(measured.top))
+                .max(0)
+                / 2,
+        );
         let _ = DrawTextW(
             custom.hdc,
             &mut label[..length],
             &raw mut label_bounds,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_WORDBREAK,
         );
         if !previous_font.is_invalid() {
             let _ = SelectObject(custom.hdc, previous_font);
@@ -5964,7 +6527,9 @@ fn layout_children(window: HWND) {
         dpi,
         state.tab_order.len() > 1,
     )
+    .with_notice(notice_height(state))
     .with_settings_panel(state.settings_open);
+    place_notice(state, layout.notice);
     if let Some(panel) = layout.settings_panel {
         move_control(state.settings.panel, panel);
         settings::layout(&state.settings, panel, &state.theme);
@@ -7068,6 +7633,7 @@ fn apply_language(state: &mut WindowState) -> Result<(), ShellError> {
     if state.current_path.is_none() {
         set_control_text(state.chrome.file_meta, text.idle_file_meta)?;
     }
+    relabel_notice(state)?;
     if !state.settings.panel.0.is_null() {
         settings::relabel(&state.settings)
             .map_err(|()| ShellError::new(strings().status_settings_failed))?;
@@ -7199,6 +7765,15 @@ fn apply_worker_event(window: HWND, tab_id: usize) {
 
 fn update_document_chrome(state: &mut WindowState, event: &WorkerEvent) {
     let chrome = event_chrome(event);
+    // Rows, an empty file or a failure: the first table or screen is shown.
+    if chrome.grid_visible
+        || matches!(
+            chrome.empty_state,
+            Some(EmptyKind::Failed(_) | EmptyKind::Empty)
+        )
+    {
+        note_first_view(state);
+    }
     let _ = set_file_identity(state, &event.path, chrome.source_bytes);
     state.progress_visible = chrome.progress_visible;
     progress::update_position(state.chrome.progress, chrome.progress_percent);

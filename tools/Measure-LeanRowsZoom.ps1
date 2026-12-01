@@ -122,7 +122,9 @@ if ($savedZoom) { $savedZoom = $savedZoom.ZoomPercent }
 New-Item -Path $regPath -Force | Out-Null
 Set-ItemProperty -Path $regPath -Name ZoomPercent -Value 100 -Type DWord
 
-$process = Start-Process -FilePath $BinaryPath -ArgumentList @('--', $DocumentPath) -PassThru
+# A test store keeps the reader's own update check values out of the launch
+# (docs/update-check.md); without a test address it never checks.
+$process = Start-Process -FilePath $BinaryPath -ArgumentList @('--update-check-store=zoom-measure', '--', $DocumentPath) -PassThru
 try {
     $null = $process.WaitForInputIdle(30000)
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

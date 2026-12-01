@@ -79,6 +79,18 @@ jobs:
           ./tests/qa/Test-LeanRowsLanguages.ps1 `
             -BinaryPath ./target/release/leanrows.exe
 
+      - name: Check the optional update check against a local server
+        shell: pwsh
+        run: |
+          ./tests/qa/Test-LeanRowsUpdateCheck.ps1 `
+            -BinaryPath ./target/release/leanrows.exe
+
+      - name: Report the release executable's size
+        shell: pwsh
+        run: |
+          $exe = Get-Item ./target/release/leanrows.exe
+          "leanrows.exe: $($exe.Length) bytes"
+
       - name: Run reduced fail-closed CI QA
         shell: pwsh
         run: |
