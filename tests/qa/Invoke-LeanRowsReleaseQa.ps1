@@ -253,6 +253,15 @@ try {
             $script:Utf8NoBom
         )
 
+        # Semicolons, a UTF-8 byte order mark, and a quoted first field that
+        # holds a comma and a line break: the first row must be three cells.
+        [System.IO.File]::WriteAllText(
+            (Join-Path $smallFixtureDirectory 'small-semicolon.csv'),
+            [string]::Concat('"a,b";c;"line1', $lineFeed, 'line2"', $lineFeed, '1;2,5;3', $lineFeed),
+            (New-Object System.Text.UTF8Encoding($true))
+        )
+        $expectedCells = @{ 'small-semicolon.csv' = @('a,b', 'c', 'line1\nline2') }
+
         # A workbook written by LibreOffice from the CSV smoke fixture.
         [System.IO.File]::Copy(
             (Join-Path $repositoryRoot 'tests/fixtures/xlsx/libreoffice-document-smoke.xlsx'),
@@ -267,6 +276,7 @@ try {
             'malformed.csv',
             'giant-record.csv',
             'small.tsv',
+            'small-semicolon.csv',
             'small.ndjson',
             'small.txt',
             'small.xlsx'
@@ -274,7 +284,8 @@ try {
             $id = 'DOC-' + $name.ToUpperInvariant().Replace('.', '-')
             try {
                 $outputFile = Join-Path $evidenceRoot ($id.ToLowerInvariant() + '.json')
-                $details = & (Join-Path $PSScriptRoot 'Invoke-LeanRowsDocumentSmoke.ps1') -BinaryPath $binary -FixturePath (Join-Path $smallFixtureDirectory $name) -TimeoutSeconds $DocumentSmokeTimeoutSeconds -OutputPath $outputFile
+                $cells = if ($expectedCells.ContainsKey($name)) { $expectedCells[$name] } else { @() }
+                $details = & (Join-Path $PSScriptRoot 'Invoke-LeanRowsDocumentSmoke.ps1') -BinaryPath $binary -FixturePath (Join-Path $smallFixtureDirectory $name) -TimeoutSeconds $DocumentSmokeTimeoutSeconds -OutputPath $outputFile -ExpectedCells $cells
                 Add-Check -Id $id -Status 'pass' -Summary "Real document smoke passed for $name." -Details $details
             }
             catch {
