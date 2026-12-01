@@ -23,8 +23,9 @@ pub const ACCEPT: &str = "application/vnd.github+json";
 pub const INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 /// A larger answer is not read.
 pub const MAXIMUM_RESPONSE_BYTES: usize = 1024 * 1024;
-/// A request that has not finished this long after it started is given up:
-/// a total deadline, not an idle time-out.
+/// No answer that comes this long after the request started is used. The
+/// request's thread may run longer while `WinHTTP` resolves, connects and
+/// sends (docs/update-check.md).
 pub const TIMEOUT_SECONDS: u32 = 30;
 
 /// A release version: three whole numbers. The derived order compares them

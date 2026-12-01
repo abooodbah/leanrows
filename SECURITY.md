@@ -62,9 +62,10 @@ The only request LeanRows makes is the update check, and only when the user
 has turned it on in Settings: at most one HTTPS GET a day to `api.github.com`
 for the latest release, made with WinHTTP on its own thread, with a fixed
 User-Agent, no cookie, no redirect followed, no automatic logon with the
-user's credentials, at most 1 MiB read, and a total deadline of 30 seconds.
-`winhttp.dll` is delay-loaded, so a launch that does not check never loads
-it. The answer is read as data: only a version of three numbers is used, and
+user's credentials, at most 1 MiB read, and no answer used more than 30
+seconds after the request started. `winhttp.dll` is delay-loaded, so a launch
+that does not check never loads it, and the request loads it from System32
+only. The answer is read as data: only a version of three numbers is used, and
 the release page that opens is built from those numbers. Nothing is
 downloaded or installed. The Microsoft Store edition has no update check.
 [docs/update-check.md](docs/update-check.md) gives the details.

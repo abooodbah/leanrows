@@ -20,7 +20,8 @@ only when the reader has turned the check on in Settings.
   thread of its own, with WinHTTP from the `windows` crate. `winhttp.dll` is
   delay-loaded. No HTTP, TLS or async crate is added.
 - A fixed User-Agent, no cookie, no redirect followed, no automatic logon, at
-  most 1 MiB read, and a total deadline of 30 seconds.
+  most 1 MiB read, and no answer used more than 30 seconds after the request
+  started.
 - The time is saved before the request; no request when it cannot be saved.
 - Only a version of three numbers is read from the answer; the release page
   is built from those numbers. Nothing is downloaded or installed.

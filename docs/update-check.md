@@ -128,8 +128,16 @@ in use, Windows may fetch the proxy script for that request.
   never loads it, which `tests/qa/Test-LeanRowsUpdateCheck.ps1` checks in
   the executable's import tables and in the running process. No HTTP, TLS or
   async crate was added.
-- A total deadline of 30 seconds from the start (`update::TIMEOUT_SECONDS`):
-  before each blocking step, WinHTTP's time-outs shrink to what is left.
+- Before its first WinHTTP call the request loads `winhttp.dll` from System32
+  (`LOAD_LIBRARY_SEARCH_SYSTEM32`) and looks up every function it calls, so a
+  copy beside the executable is never loaded, and a missing module or
+  function means no answer rather than an exception on the request's thread.
+- No answer that comes more than 30 seconds after the request started is used
+  (`update::TIMEOUT_SECONDS`): WinHTTP's time-outs are set to what is left of
+  the 30 seconds before each blocking step. Inside `WinHttpSendRequest`,
+  resolving, connecting and sending each get the time left at that point, so
+  the request's thread can run past 30 seconds, but no answer is read or used
+  after the deadline.
 - Only a 200 answer is read, and reading stops once it passes 1 MiB
   (`update::MAXIMUM_RESPONSE_BYTES`); the answer is then dropped.
 - The answer passes from the request's thread to the window through a
@@ -237,8 +245,8 @@ need a Windows machine; CI covers the rules for them but not a real install.
   welcome screen, not a rendered page.
 - WinHTTP is delay-loaded through a linker argument in the app's build
   script rather than a project setting.
-- The total deadline shrinks WinHTTP's time-outs before each step rather
-  than using `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT`.
+- The 30-second deadline shrinks WinHTTP's time-outs before each step
+  rather than using `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT`.
 - A test hook LeanRows cannot read is a usage error, as any unknown option
   already is, instead of being ignored: the launch stops before any window.
 - Scoop is told by its `install.json`, because the LeanRows release ZIP
