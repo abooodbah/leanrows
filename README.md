@@ -446,14 +446,9 @@ This program will not transfer any information to other networked systems
 unless specifically requested by the user or the person installing or operating
 it.
 
-In practice LeanRows makes no network connection unless you turn on the update
-check in Settings, which is off by default. When it is on, LeanRows sends one
-request a day at most to GitHub (`api.github.com`) for the number of its latest
-release. The request carries a fixed User-Agent and no cookie, identifier, or
-file data; GitHub receives it, and with it your IP address, under GitHub's own
-privacy terms. The Microsoft Store edition has no update check. LeanRows has no
-telemetry, account system, or network retrieval path, and it refuses remote and
-UNC file paths.
+In practice LeanRows makes no network connections at all, except the update
+check if you turn it on in Settings. It has no telemetry, account system, or
+network retrieval path, and it refuses remote and UNC file paths.
 
 ## Uninstallation
 
