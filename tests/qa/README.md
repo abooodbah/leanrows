@@ -50,7 +50,7 @@ evidence, but it does not replace the full local sparse-scale receipt.
 
 | Script | Bounded evidence |
 | --- | --- |
-| Invoke-LeanRowsDocumentSmoke.ps1 | Opens a real file through the native worker, validates the documented JSON contract, attests a rendered owner-data row, checks source integrity, and requires no residual process. With `-ExpectedCells` it also checks the first row's cells; the release QA uses that for a semicolon file with a byte order mark. |
+| Invoke-LeanRowsDocumentSmoke.ps1 | Opens a real file through the native worker, validates the documented JSON contract, attests a rendered owner-data row, checks source integrity, and requires no residual process. With `-ExpectedCells` it also checks the first row's cells; the release QA uses that for a semicolon file with a byte order mark and for a Windows-1252 file. |
 | Measure-LeanRowsIdle.ps1 | Samples the complete discovered process tree at cold or document-open idle. Missing observations remain explicit with null peaks and can never become a zero-memory result. |
 | New-LeanRowsSparseFixtures.ps1 | Creates sentinel-marked, structurally verified sparse logical-size fixtures with deterministic prefix/tail descriptors. |
 | Observe-LeanRowsNetwork.ps1 | Launches the GUI directly with `UseShellExecute=false` and `CreateNoWindow=true`, polls local TCP/UDP endpoint tables for the complete discovered process tree, exercises open/view, a native list-view seek, reload, clean close, source integrity, and residual-process checks, and persists only counts/protocol/state. |
