@@ -882,3 +882,25 @@ fn every_key_is_used_by_the_interface() {
         .collect();
     assert!(unused.is_empty(), "keys no code uses: {unused:?}");
 }
+
+/// `.xlsx` sheets can be sorted, so no language may say that they cannot:
+/// the refusal and its key are gone, and a string that says so again fails
+/// here.
+#[test]
+fn no_language_says_workbooks_cannot_be_sorted() {
+    for language in Language::ALL {
+        let entries = strings_for(language).entries();
+        assert!(
+            entries.iter().all(|(key, _)| *key != "error_sort_xlsx"),
+            "{}",
+            language.tag()
+        );
+    }
+    assert!(!MESSAGE_KEYS.contains(&"error_sort_xlsx"));
+    for (key, text) in strings_for(Language::English).entries() {
+        assert!(
+            !(text.contains(".xlsx") && text.to_lowercase().contains("sort")),
+            "{key}: {text}"
+        );
+    }
+}
