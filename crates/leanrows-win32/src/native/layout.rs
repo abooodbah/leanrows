@@ -419,6 +419,8 @@ pub(super) struct UiLayout {
     pub(super) commands: CommandLayout,
     /// Present only while the settings panel is open.
     pub(super) settings_panel: Option<UiRect>,
+    /// The update notice, present only while it is shown.
+    pub(super) notice: Option<UiRect>,
 }
 
 impl UiLayout {
@@ -482,7 +484,30 @@ impl UiLayout {
             status_strip,
             commands: CommandLayout::calculate(top_bar, metrics),
             settings_panel: None,
+            notice: None,
         }
+    }
+
+    /// Gives the update notice a strip `height` pixels high under the
+    /// chrome, when it is shown; the rows, the empty state and the settings
+    /// panel move down.
+    #[must_use]
+    pub(super) fn with_notice(mut self, height: i32) -> Self {
+        let content = self.main_content;
+        let height = height.min(content.height).max(0);
+        if height == 0 {
+            return self;
+        }
+        self.notice = Some(UiRect::new(content.x, content.y, content.width, height));
+        self.main_content = UiRect::new(
+            content.x,
+            content.y.saturating_add(height),
+            content.width,
+            content.height.saturating_sub(height),
+        );
+        self.grid = self.main_content;
+        self.empty_state = inset(self.main_content, self.metrics.space_8);
+        self
     }
 
     /// Gives the right edge below the chrome to the settings panel when it is
@@ -716,8 +741,15 @@ mod tests {
                 assert_eq!(shown.grid, shown.main_content);
                 assert_eq!(shown.status_strip, plain.status_strip);
                 assert_eq!(shown.top_bar, plain.top_bar);
-                let panel = shown.with_settings_panel(true).settings_panel.unwrap_or_default();
-                assert_eq!(panel.y, notice.bottom(), "the settings panel starts below it");
+                let panel = shown
+                    .with_settings_panel(true)
+                    .settings_panel
+                    .unwrap_or_default();
+                assert_eq!(
+                    panel.y,
+                    notice.bottom(),
+                    "the settings panel starts below it"
+                );
                 assert_eq!(panel.bottom(), shown.main_content.bottom());
             }
         }

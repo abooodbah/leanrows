@@ -1,5 +1,5 @@
-//! The settings panel: theme, zoom, language and every keyboard shortcut,
-//! as in `LeanMark`.
+//! The settings panel: theme, zoom, language, the update check, every
+//! keyboard shortcut, and the version, as in `LeanMark`.
 //!
 //! The panel is a child window on the right edge below the chrome. Its
 //! controls are ordinary buttons, radio buttons, labels and a read-only list,
@@ -23,10 +23,11 @@ use windows::Win32::UI::Controls::{
     LVS_NOCOLUMNHEADER, LVS_REPORT, LVS_SINGLESEL, LVSIL_SMALL, NMLVCUSTOMDRAW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_AUTORADIOBUTTON, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, GetClientRect, GetParent,
-    IDC_ARROW, LoadCursorW, RegisterClassExW, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_NOTIFY, WM_PAINT,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
+    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW,
+    GetClientRect, GetParent, IDC_ARROW, LoadCursorW, RegisterClassExW, SendMessageW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_NOTIFY, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP,
+    WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -45,6 +46,8 @@ pub(super) const ID_SETTINGS_THEME_LAST: u16 = 165;
 /// The four language choices, in `LanguageSetting::ALL` order.
 pub(super) const ID_SETTINGS_LANGUAGE_FIRST: u16 = 166;
 pub(super) const ID_SETTINGS_LANGUAGE_LAST: u16 = 169;
+/// "Check for a new version once a day".
+pub(super) const ID_SETTINGS_UPDATE_CHECK: u16 = 170;
 /// Item data marking a group heading in the shortcut list.
 const HEADING: isize = 1;
 
@@ -65,11 +68,17 @@ pub(super) struct SettingsHandles {
     pub(super) languages: [HWND; 4],
     pub(super) shortcuts_label: HWND,
     pub(super) shortcuts: HWND,
+    /// The update check's group; null in a Store install, which has none.
+    pub(super) updates_label: HWND,
+    pub(super) update_check: HWND,
+    pub(super) update_note: HWND,
+    /// "`LeanRows` X.Y.Z", in every install.
+    pub(super) version: HWND,
 }
 
 impl SettingsHandles {
     /// The panel's static labels, painted on the panel's surface.
-    pub(super) fn labels(&self) -> [HWND; 6] {
+    pub(super) fn labels(&self) -> [HWND; 9] {
         [
             self.title,
             self.theme_label,
@@ -77,6 +86,9 @@ impl SettingsHandles {
             self.zoom_value,
             self.language_label,
             self.shortcuts_label,
+            self.updates_label,
+            self.update_note,
+            self.version,
         ]
     }
 
@@ -118,7 +130,7 @@ impl SettingsHandles {
     }
 
     /// The controls Tab moves through while the panel is open, in order.
-    pub(super) fn focus_order(&self, chosen: ThemeMode, language: LanguageSetting) -> [HWND; 7] {
+    pub(super) fn focus_order(&self, chosen: ThemeMode, language: LanguageSetting) -> [HWND; 8] {
         [
             self.close,
             self.theme_choice(chosen),
@@ -126,6 +138,7 @@ impl SettingsHandles {
             self.zoom_in,
             self.zoom_reset,
             self.language_choice(language),
+            self.update_check,
             self.shortcuts,
         ]
     }
@@ -148,8 +161,17 @@ pub(super) fn register_class(instance: HINSTANCE) -> Result<(), ShellError> {
     Ok(())
 }
 
-/// Creates the hidden panel and its controls under `window`.
-pub(super) fn create(instance: HINSTANCE, window: HWND) -> Result<SettingsHandles, ()> {
+/// Creates the hidden panel and its controls under `window`. `updates` is
+/// false in a Store install, which has no update check and so no group.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one construction pass creates every control in reading order"
+)]
+pub(super) fn create(
+    instance: HINSTANCE,
+    window: HWND,
+    updates: bool,
+) -> Result<SettingsHandles, ()> {
     let panel = child(
         instance,
         window,
@@ -210,6 +232,26 @@ pub(super) fn create(instance: HINSTANCE, window: HWND) -> Result<SettingsHandle
             | WINDOW_STYLE(LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL),
         None,
     )?;
+    let (updates_label, update_check, update_note) = if updates {
+        (
+            label(w!(""))?,
+            child(
+                instance,
+                panel,
+                w!("BUTTON"),
+                w!(""),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | WINDOW_STYLE(u32::try_from(BS_AUTOCHECKBOX).unwrap_or_default()),
+                Some(ID_SETTINGS_UPDATE_CHECK),
+            )?,
+            label(w!(""))?,
+        )
+    } else {
+        (HWND::default(), HWND::default(), HWND::default())
+    };
+    let version = label(w!(""))?;
     let handles = SettingsHandles {
         panel,
         title,
@@ -225,6 +267,10 @@ pub(super) fn create(instance: HINSTANCE, window: HWND) -> Result<SettingsHandle
         languages,
         shortcuts_label,
         shortcuts,
+        updates_label,
+        update_check,
+        update_note,
+        version,
     };
     insert_columns(shortcuts)?;
     relabel(&handles)?;
@@ -261,6 +307,19 @@ pub(super) fn relabel(handles: &SettingsHandles) -> Result<(), ()> {
     }
     set(handles.shortcuts_label, text.settings_shortcuts)?;
     set(handles.shortcuts, text.settings_shortcut_list)?;
+    if !handles.update_check.0.is_null() {
+        set(handles.updates_label, text.settings_updates)?;
+        set(handles.update_check, text.settings_update_check)?;
+        set(handles.update_note, text.settings_update_note)?;
+    }
+    // The build's version, from the workspace's Cargo.toml.
+    set(
+        handles.version,
+        &crate::localization::fill(
+            text.settings_version,
+            &[("version", &env!("CARGO_PKG_VERSION"))],
+        ),
+    )?;
     fill_shortcuts(handles.shortcuts)
 }
 
@@ -524,9 +583,40 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
     }
     y = y.saturating_add(choice_height.saturating_mul(2));
     y = y.saturating_add(m.space_4.saturating_add(m.space_1));
+    if !handles.update_check.0.is_null() {
+        place(handles.updates_label, left, y, width, label_height);
+        y = y.saturating_add(label_height).saturating_add(m.space_2);
+        // The tick box's words may take two lines in a narrow panel.
+        let check_height = text_height(
+            handles.update_check,
+            theme.fonts.body(),
+            width.saturating_sub(m.space_6),
+            choice_height,
+        )
+        .saturating_add(m.space_2)
+        .max(choice_height);
+        place(handles.update_check, left, y, width, check_height);
+        y = y.saturating_add(check_height).saturating_add(m.space_1);
+        let note_height = text_height(
+            handles.update_note,
+            theme.fonts.caption(),
+            width,
+            label_height,
+        );
+        place(handles.update_note, left, y, width, note_height);
+        y = y
+            .saturating_add(note_height)
+            .saturating_add(m.space_4.saturating_add(m.space_1));
+    }
     place(handles.shortcuts_label, left, y, width, label_height);
     y = y.saturating_add(label_height).saturating_add(m.space_1);
-    let list_height = bounds.height.saturating_sub(y).saturating_sub(m.space_6);
+    // The version line sits at the foot of the panel.
+    let version_top = bounds
+        .height
+        .saturating_sub(m.space_4)
+        .saturating_sub(label_height);
+    place(handles.version, left, version_top, width, label_height);
+    let list_height = version_top.saturating_sub(y).saturating_sub(m.space_2);
     place(handles.shortcuts, left, y, width, list_height);
     let row_width = shortcut_row_width(width, m.dpi);
     for (column, column_width) in [(0, row_width), (1, 0)] {
@@ -790,6 +880,35 @@ pub(super) fn fit_rows(list: HWND, theme: &ThemeResources) {
     if row_height(list) != height {
         apply_row_height(list, height);
     }
+}
+
+/// The height `control`'s text takes wrapped at `width` pixels in `font`.
+fn text_height(
+    control: HWND,
+    font: windows::Win32::Graphics::Gdi::HFONT,
+    width: i32,
+    fallback: i32,
+) -> i32 {
+    let mut text = [0_u16; 512];
+    // SAFETY: The control is live and the buffer writable.
+    let length =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(control, &mut text) };
+    let length = usize::try_from(length).unwrap_or_default().min(text.len());
+    // SAFETY: The control is live; the DC is released below.
+    let device = unsafe { windows::Win32::Graphics::Gdi::GetDC(Some(control)) };
+    if device.0.is_null() {
+        return fallback;
+    }
+    // SAFETY: The font outlives the DC; the buffer is local.
+    let height = unsafe {
+        SelectObject(device, HGDIOBJ(font.0));
+        action_height(device, &mut text[..length], width)
+    };
+    // SAFETY: Releases the DC taken above.
+    unsafe {
+        windows::Win32::Graphics::Gdi::ReleaseDC(Some(control), device);
+    }
+    height
 }
 
 /// The height of the list's rows now.

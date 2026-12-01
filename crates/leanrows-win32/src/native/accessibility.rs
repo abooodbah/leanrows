@@ -132,6 +132,51 @@ impl AccessibilityBridge {
         self.set_self_name(control, PCWSTR(text.as_ptr()))
     }
 
+    /// Makes `control` a polite live region and announces its text once, as
+    /// a web page's `aria-live="polite"` region is.
+    pub(super) fn announce(&self, control: HWND) {
+        use windows::Win32::UI::Accessibility::{LiveSetting_Property_GUID, NotifyWinEvent};
+        use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_LIVEREGIONCHANGED;
+        // SAFETY: The control is live; 1 is the Polite live setting, and the
+        // annotation service copies the VARIANT.
+        unsafe {
+            let polite = VARIANT::from(1_i32);
+            if self
+                .services
+                .SetHwndProp(
+                    control,
+                    object_identifier(OBJID_CLIENT.0),
+                    CHILDID_SELF,
+                    LiveSetting_Property_GUID,
+                    &polite,
+                )
+                .is_ok()
+            {
+                NotifyWinEvent(
+                    EVENT_OBJECT_LIVEREGIONCHANGED,
+                    control,
+                    OBJID_CLIENT.0,
+                    i32::try_from(CHILDID_SELF).unwrap_or_default(),
+                );
+            }
+        }
+    }
+
+    /// Clears what `announce` set, before the control goes away.
+    pub(super) fn clear_announcement(&self, control: HWND) {
+        use windows::Win32::UI::Accessibility::LiveSetting_Property_GUID;
+        // SAFETY: The identity matches `announce`; the property slice is
+        // immutable for this synchronous call.
+        let _ = unsafe {
+            self.services.ClearHwndProps(
+                control,
+                object_identifier(OBJID_CLIENT.0),
+                CHILDID_SELF,
+                &[LiveSetting_Property_GUID],
+            )
+        };
+    }
+
     /// Annotates the intersection of immutable cached and currently realized rows.
     pub(super) fn annotate_cached_items(
         &self,

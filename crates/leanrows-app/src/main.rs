@@ -5,13 +5,14 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use leanrows_win32::{
-    DocumentSmokeColumnKind, DocumentSmokePhase, ShellOptions, ShellOutcome, run_shell,
-    show_startup_error,
+    DocumentSmokeColumnKind, DocumentSmokePhase, ShellOptions, ShellOutcome, UpdateTestOptions,
+    run_shell, show_startup_error, update,
 };
 
 const MAX_DOCUMENT_SMOKE_JSON_BYTES: usize = 64 * 1_024;
-const USAGE: &str =
-    "usage: leanrows [--smoke-test | --document-smoke-test | --sort-smoke] [--] [FILE...]";
+const USAGE: &str = "usage: leanrows [--smoke-test | --document-smoke-test | --sort-smoke] \
+     [--update-check-url=URL] [--update-check-now=SECONDS] [--update-check-store=NAME] \
+     [--] [FILE...]";
 
 /// A parsed command line.
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -20,6 +21,7 @@ struct Arguments {
     smoke_test: bool,
     document_smoke_test: bool,
     sort_smoke_test: bool,
+    update: UpdateTestOptions,
 }
 
 /// A usage error. `automation` is true when an automation flag was present,
@@ -39,6 +41,7 @@ fn main() {
         smoke_test,
         document_smoke_test,
         sort_smoke_test,
+        update,
     } = arguments;
     let automation = smoke_test || document_smoke_test || sort_smoke_test;
 
@@ -47,6 +50,7 @@ fn main() {
         smoke_test,
         document_smoke_test,
         sort_smoke_test,
+        update_test: update,
     }) {
         Ok(outcome) => {
             if sort_smoke_test {
@@ -122,11 +126,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
     let automation = arguments
         .iter()
         .take_while(|argument| *argument != "--")
-        .any(|argument| {
-            argument == "--smoke-test"
-                || argument == "--document-smoke-test"
-                || argument == "--sort-smoke"
-        });
+        .any(|argument| argument.to_str().is_some_and(update::is_test_hook_argument));
     let usage = UsageError { automation };
     let mut parsed = Arguments::default();
     let mut options_ended = false;
@@ -141,6 +141,23 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
             parsed.document_smoke_test = true;
         } else if argument == "--sort-smoke" {
             parsed.sort_smoke_test = true;
+        } else if let Some(hook) = argument
+            .to_str()
+            .filter(|text| text.starts_with("--update-check-"))
+        {
+            // The update check's test hooks; one the shell cannot read is
+            // refused rather than ignored.
+            let options = &mut parsed.update;
+            options.test_hook = true;
+            if let Some(endpoint) = update::parse_test_url_flag(hook) {
+                options.endpoint = Some(endpoint);
+            } else if let Some(now) = update::parse_test_now_flag(hook) {
+                options.now = Some(now);
+            } else if let Some(store) = update::parse_test_store_flag(hook) {
+                options.store = Some(store);
+            } else {
+                return Err(usage);
+            }
         } else if argument.to_str().is_some_and(|text| text.starts_with("--")) {
             return Err(usage);
         } else {
@@ -293,7 +310,10 @@ mod tests {
         .unwrap_or_default();
         assert!(parsed.update.test_hook);
         assert_eq!(
-            parsed.update.endpoint.map(|endpoint| (endpoint.port, endpoint.path)),
+            parsed
+                .update
+                .endpoint
+                .map(|endpoint| (endpoint.port, endpoint.path)),
             Some((8123, "/latest".to_owned()))
         );
         assert_eq!(parsed.update.now, Some(1_764_547_200));

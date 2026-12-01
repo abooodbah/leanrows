@@ -12,6 +12,13 @@ pub fn run() -> Result<(), String> {
     #[cfg(all(target_os = "windows", target_env = "msvc"))]
     compile_windows_resources()?;
 
+    // The optional update check's HTTP library (docs/update-check.md) is
+    // delay-loaded: Windows loads winhttp.dll only when a check runs.
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        println!("cargo:rustc-link-arg-bin=leanrows=/DELAYLOAD:winhttp.dll");
+        println!("cargo:rustc-link-arg-bin=leanrows=delayimp.lib");
+    }
+
     Ok(())
 }
 
