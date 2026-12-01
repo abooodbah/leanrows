@@ -67,8 +67,9 @@ pub enum SortError {
     InvalidScratch,
     InvalidConfig,
     Scan(crate::ScanError),
-    /// The worksheet being sorted could not be read.
-    Xlsx(crate::XlsxError),
+    /// The worksheet being sorted could not be read. Boxed, so the error
+    /// type, which sort steps return for every key byte, stays two words.
+    Xlsx(Box<crate::XlsxError>),
 }
 impl fmt::Display for SortError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

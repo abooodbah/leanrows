@@ -113,7 +113,7 @@ impl XlsxSortSession {
         let snapshot = SourceFingerprint::capture(source)?;
         let memory = resources.reserve(READER_BYTES, true)?;
         let reader = XlsxRowReader::new(source, workbook, sheet, XlsxRowLimits::standard())
-            .map_err(SortError::Xlsx)?;
+            .map_err(|error| SortError::Xlsx(Box::new(error)))?;
         resources.retry_cleanup();
         let owner = Owner::create(directory, &resources)?;
         let keys = DiskFile::create(&owner, &resources, "sheet-keys.csv")?;
@@ -183,7 +183,7 @@ impl XlsxSortSession {
                 ) {
                     Ok(true) => {}
                     Ok(false) => return Ok(reading.progress()),
-                    Err(SortError::Xlsx(XlsxError::Cancelled)) => {
+                    Err(SortError::Xlsx(error)) if matches!(*error, XlsxError::Cancelled) => {
                         self.stage = Stage::Cancelled;
                         return Ok(Self::cancelled());
                     }
@@ -306,7 +306,7 @@ impl Reading {
             let Some(row) = self
                 .reader
                 .next_row(source, workbook, token, generation)
-                .map_err(SortError::Xlsx)?
+                .map_err(|error| SortError::Xlsx(Box::new(error)))?
             else {
                 return Ok(true);
             };
