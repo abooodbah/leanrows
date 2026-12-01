@@ -831,16 +831,6 @@ impl DocumentEngine {
         }
     }
 
-    /// Clones the retained read-only handle for a column sort of a text
-    /// document, as `query_plan` does for Find. A workbook is sorted from
-    /// `xlsx_sort_parts` instead.
-    pub(crate) fn sort_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
-        if matches!(self.content, DocumentContent::Xlsx(_)) {
-            return Err(DocumentEngineError::SortUnavailable);
-        }
-        self.query_plan()
-    }
-
     /// Clones the retained read-only handle for a literal-query session.
     ///
     /// The clone is proven against the current document snapshot before it is
@@ -2132,7 +2122,6 @@ pub(crate) enum DocumentEngineError {
     Projection(FieldProjectionError),
     Xlsx(XlsxError),
     FindUnavailable,
-    SortUnavailable,
 }
 
 impl From<BudgetError> for DocumentEngineError {
@@ -2214,9 +2203,6 @@ impl fmt::Display for DocumentEngineError {
             Self::Xlsx(error) => write!(formatter, "workbook: {error}"),
             Self::FindUnavailable => {
                 formatter.write_str(crate::localization::english().error_find_xlsx)
-            }
-            Self::SortUnavailable => {
-                formatter.write_str(crate::localization::english().error_sort_xlsx)
             }
         }
     }
@@ -2535,7 +2521,7 @@ mod tests {
 
         let semicolon = ViewportFormat::Delimited(Separator::Semicolon.dialect());
         assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
-        assert_eq!(engine.sort_plan()?.into_parts().1, semicolon);
+        assert_eq!(engine.query_plan()?.into_parts().1, semicolon);
 
         let mut hidden = crate::columns::HiddenColumns::NONE;
         assert!(hidden.hide(2, 3));

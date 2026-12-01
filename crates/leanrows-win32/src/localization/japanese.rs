@@ -248,7 +248,6 @@ pub(super) const TABLE: Strings = Strings {
     error_untrusted: "開いているドキュメントのスナップショットは信頼できなくなりました。続けるには再読み込みしてください",
     error_cancelled: "ドキュメントの操作はキャンセルされました",
     error_find_xlsx: ".xlsx ブックではまだ検索を使用できません",
-    error_sort_xlsx: ".xlsx ブックではまだ並べ替えを使用できません",
     accessible_row: "行 {row}",
     accessible_column: "; 列 {number}: ",
     accessible_preview: "; プレビュー: ",

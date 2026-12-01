@@ -260,7 +260,9 @@ fn start_session(
         .map(SortWork::Xlsx)
         .map_err(|e| e.to_string());
     }
-    let (source, format) = engine.sort_plan().map_err(|e| e.to_string())?.into_parts();
+    // A text document: the sort reads it through a cloned handle, as Find
+    // does. Workbooks never get here; they took the branch above.
+    let (source, format) = engine.query_plan().map_err(|e| e.to_string())?.into_parts();
     SortSession::new(
         source,
         settings(

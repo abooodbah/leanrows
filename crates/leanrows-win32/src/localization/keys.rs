@@ -245,7 +245,6 @@ interface_strings! {
     error_untrusted,
     error_cancelled,
     error_find_xlsx,
-    error_sort_xlsx,
     accessible_row,
     accessible_column,
     accessible_preview,
