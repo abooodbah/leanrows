@@ -119,6 +119,7 @@ measured the same way.
 | 34. Version 0.8.0 | [#67](https://github.com/abooodbah/leanrows/pull/67) | Merged as `99d2260`. `docs/releases/v0.8.0.md`. |
 | 35. Tag `v0.8.0` | | Annotated, on `99d2260`. The tag run published the release with a provenance attestation, deployed the site, and built the Store MSIX. |
 | 36. Store listing and publication record (0.8.0) | this pull request | `store/`, `docs/VALIDATION_STATUS.md` and the site's QA paragraph. |
+| 37. Linux and macOS CI for portable crates | [#69](https://github.com/abooodbah/leanrows/pull/69) | `.github/workflows/portable.yml` on `ubuntu-24.04` and `macos-15`: 298 passed, 2 ignored, release build, non-Windows stub smoke check, strict Clippy clean. |
 
 ## In progress
 

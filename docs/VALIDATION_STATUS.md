@@ -38,6 +38,29 @@ measurements and the live installer cycle. This status update is a
 post-release documentation change on `main`; it is not part of the `v0.8.0`
 tag.
 
+## Linux and macOS (portable crates)
+
+`.github/workflows/portable.yml` builds and tests the portable crates on
+`ubuntu-24.04` and `macos-15` and checks that `leanrows --document-smoke-test`
+exits non-zero with the `leanrows-win32` stub message on stderr. LeanRows
+itself still runs only on Windows.
+
+From CI [run 46787427406](https://github.com/abooodbah/leanrows/actions/runs/46787427406)
+(commit `4f8805f`, identical counts on `ubuntu-24.04` and `macos-15`):
+
+| Crate | `ubuntu-24.04` | `macos-15` | Notes |
+| --- | --- | --- | --- |
+| `leanrows-app` | 6 passed | 6 passed | Unit tests in `src/main.rs` |
+| `leanrows-core` | 151 passed | 151 passed | 46 lib, 6 `adversarial_engine`, 6 `adversarial_scanning`, 9 `encoding_detection`, 16 `query_engine`, 13 `separator_detection`, 19 `sort_engine`, 24 `xlsx_fixtures`, 12 `xlsx_sort` |
+| `leanrows-spike` | 7 passed | 7 passed | 7 lib, 0 bin |
+| `leanrows-win32` | 134 passed, 2 ignored | 134 passed, 2 ignored | 102 lib, 16 `localization`, 16 `update_check`; Windows-only `native` and recovery/snapshot tests do not compile off Windows |
+| Workspace total | 298 passed, 2 ignored | 298 passed, 2 ignored | Strict Clippy (`-D warnings`) passes on both systems; `cargo fmt --check` passes on `ubuntu-24.04` |
+
+Ignored tests on both systems (2 total, also ignored on Windows by default):
+
+- `worker::tests::sort_benchmark_from_environment`: requires `LEANROWS_SORT_BENCHMARK_FILE` and `--ignored`.
+- `worker::tests::xlsx_sorted_page_benchmark_from_environment`: requires `LEANROWS_XLSX_PAGE_BENCHMARK_FILE` and `--ignored`.
+
 ## Published v0.7.0 verification
 
 LeanRows 0.7.0 adds a Simplified Chinese and Japanese interface (#59). It is

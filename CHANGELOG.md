@@ -4,6 +4,12 @@ All notable changes to LeanRows are recorded in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- CI now builds and tests the portable crates on Linux and macOS; LeanRows itself still runs only on Windows.
+
 ## [0.8.0] - 2026-12-01
 
 LeanRows opens files with other separators and Windows-1252 text, sorts Excel
