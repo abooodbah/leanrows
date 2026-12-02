@@ -1,9 +1,6 @@
 name: Linux GTK 4 memory analysis
 
 on:
-  push:
-    branches:
-      - port-spike-memory
   workflow_dispatch:
 
 permissions:

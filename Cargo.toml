@@ -3,6 +3,7 @@ members = [
     "crates/leanrows-app",
     "crates/leanrows-core",
     "crates/leanrows-core-probe",
+    "crates/leanrows-linux-bootstrap",
     "crates/leanrows-port-spike",
     "crates/leanrows-spike",
     "crates/leanrows-win32",

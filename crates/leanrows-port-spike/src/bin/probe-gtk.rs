@@ -1,5 +1,6 @@
 //! Instrumented GTK 4 memory analysis probe covering baselines (b)-(d), `/proc/self/smaps`,
-//! `malloc_trim(0)`, `malloc_info(0, ...)`, and GTK settings knobs.
+//! `malloc_trim(0)`, `malloc_info(0, ...)`, GTK settings knobs, vertical/horizontal scrolling,
+//! and `leanrows-linux-bootstrap` software-renderer detection.
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
@@ -30,6 +31,9 @@ mod linux {
     use leanrows_core_probe::smaps::{
         RollupMemory, breakdown_to_json, json_escape, read_smaps_breakdown, read_smaps_rollup,
     };
+    use leanrows_linux_bootstrap::{
+        RendererDecision, RendererPolicy, configure_pre_gtk_env, trim_heap,
+    };
     use leanrows_port_spike::CsvDocument;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,7 +56,27 @@ mod linux {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum StartupEnvMode {
         Inherited,
-        InAppCairoNoGl,
+        BootstrapAuto,
+        BootstrapCairoNoGl,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ScrollAction {
+        None,
+        VerticalLast,
+        HorizontalCol(usize),
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum DiagnosticsMode {
+        FirstPaintOnly,
+        TrimAfterFirstPaint,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ExitPolicy {
+        KeepOpen,
+        ExitAfterMeasurement,
     }
 
     struct ProbeArgs {
@@ -60,14 +84,15 @@ mod linux {
         path: Option<PathBuf>,
         columns: usize,
         timeout_secs: u64,
-        exit_after_first_rows: bool,
+        exit_policy: ExitPolicy,
         dump_smaps: Option<PathBuf>,
-        trim_after_first_paint: bool,
+        diagnostics_mode: DiagnosticsMode,
         malloc_info: Option<PathBuf>,
         icon_theme: Option<String>,
         gtk_theme: Option<String>,
         disable_animations: bool,
         startup_mode: StartupEnvMode,
+        scroll_action: ScrollAction,
     }
 
     mod imp_row {
@@ -164,41 +189,42 @@ mod linux {
         }
     }
 
+    #[derive(Clone, Copy, Debug, Default)]
+    struct HorizontalAdjStats {
+        value: f64,
+        upper: f64,
+        page_size: f64,
+    }
+
     struct MeasurementState {
         started: Instant,
         baseline: BaselineKind,
         doc: Option<Rc<CsvDocument>>,
         empty_columns: usize,
         timeout_secs: u64,
-        exit_after_first_rows: bool,
+        exit_policy: ExitPolicy,
         dump_smaps: Option<PathBuf>,
-        trim_after_first_paint: bool,
+        diagnostics_mode: DiagnosticsMode,
         malloc_info: Option<PathBuf>,
+        scroll_action: ScrollAction,
+        bootstrap_decision: Option<RendererDecision>,
         saw_bound_row: Cell<bool>,
         bound_calls: Cell<u64>,
+        max_bound_row: Cell<u32>,
         recorded: Cell<bool>,
         first_rows_ms: Cell<f64>,
         first_mem: Cell<RollupMemory>,
         post_trim_mem: Cell<Option<RollupMemory>>,
-        trim_result: Cell<Option<i32>>,
+        scroll_requested: Cell<bool>,
+        saw_last_row_bind: Cell<bool>,
+        scroll_done: Cell<bool>,
+        scroll_started: Cell<Option<Instant>>,
+        pre_scroll_h_val: Cell<f64>,
+        scroll_ms: Cell<Option<f64>>,
+        post_scroll_mem: Cell<Option<RollupMemory>>,
+        h_adj_stats: Cell<Option<HorizontalAdjStats>>,
         exit_code: Cell<u8>,
         renderer_name: RefCell<String>,
-    }
-
-    #[allow(unsafe_code)]
-    fn apply_in_app_cairo_nogl() {
-        // SAFETY: Invoked at process startup before spawning worker threads or calling GTK init.
-        unsafe {
-            std::env::set_var("GSK_RENDERER", "cairo");
-            std::env::set_var("GDK_DEBUG", "gl-disable,vulkan-disable");
-        }
-    }
-
-    #[allow(unsafe_code)]
-    fn call_malloc_trim() -> i32 {
-        // SAFETY: `malloc_trim(0)` is safe to invoke on glibc to return freed top/chunk
-        // heap pages back to the kernel.
-        unsafe { libc::malloc_trim(0) }
     }
 
     #[allow(unsafe_code)]
@@ -232,14 +258,15 @@ mod linux {
             path: None,
             columns: 0,
             timeout_secs: 20,
-            exit_after_first_rows: false,
+            exit_policy: ExitPolicy::KeepOpen,
             dump_smaps: None,
-            trim_after_first_paint: false,
+            diagnostics_mode: DiagnosticsMode::FirstPaintOnly,
             malloc_info: None,
             icon_theme: None,
             gtk_theme: None,
             disable_animations: false,
             startup_mode: StartupEnvMode::Inherited,
+            scroll_action: ScrollAction::None,
         };
 
         while let Some(arg) = iter.next() {
@@ -260,13 +287,23 @@ mod linux {
         parsed: &mut ProbeArgs,
     ) -> Result<(), String> {
         if arg == "--exit-after-first-rows" {
-            parsed.exit_after_first_rows = true;
+            parsed.exit_policy = ExitPolicy::ExitAfterMeasurement;
         } else if arg == "--trim-after-first-paint" {
-            parsed.trim_after_first_paint = true;
+            parsed.diagnostics_mode = DiagnosticsMode::TrimAfterFirstPaint;
         } else if arg == "--disable-animations" {
             parsed.disable_animations = true;
-        } else if arg == "--in-app-cairo-nogl" {
-            parsed.startup_mode = StartupEnvMode::InAppCairoNoGl;
+        } else if arg == "--in-app-cairo-nogl" || arg == "--bootstrap-cairo-nogl" {
+            parsed.startup_mode = StartupEnvMode::BootstrapCairoNoGl;
+        } else if arg == "--bootstrap-auto" {
+            parsed.startup_mode = StartupEnvMode::BootstrapAuto;
+        } else if arg == "--scroll-to-last" {
+            parsed.scroll_action = ScrollAction::VerticalLast;
+        } else if arg == "--scroll-to-col" {
+            let val = next_str(iter, "--scroll-to-col")?;
+            let col = val
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --scroll-to-col value: {val}"))?;
+            parsed.scroll_action = ScrollAction::HorizontalCol(col);
         } else if arg == "--baseline" {
             let val = next_str(iter, "--baseline")?;
             parsed.baseline = match val.as_str() {
@@ -333,9 +370,15 @@ mod linux {
             }
         };
 
-        if args.startup_mode == StartupEnvMode::InAppCairoNoGl {
-            apply_in_app_cairo_nogl();
-        }
+        let bootstrap_decision = match args.startup_mode {
+            StartupEnvMode::Inherited => None,
+            StartupEnvMode::BootstrapAuto => {
+                Some(configure_pre_gtk_env(RendererPolicy::AutoSoftwareFallback))
+            }
+            StartupEnvMode::BootstrapCairoNoGl => {
+                Some(configure_pre_gtk_env(RendererPolicy::ForceCairoNoGl))
+            }
+        };
 
         let doc = if args.baseline == BaselineKind::Spike {
             let Some(path) = &args.path else {
@@ -359,17 +402,27 @@ mod linux {
             doc,
             empty_columns: args.columns,
             timeout_secs: args.timeout_secs,
-            exit_after_first_rows: args.exit_after_first_rows,
+            exit_policy: args.exit_policy,
             dump_smaps: args.dump_smaps,
-            trim_after_first_paint: args.trim_after_first_paint,
+            diagnostics_mode: args.diagnostics_mode,
             malloc_info: args.malloc_info,
+            scroll_action: args.scroll_action,
+            bootstrap_decision,
             saw_bound_row: Cell::new(false),
             bound_calls: Cell::new(0),
+            max_bound_row: Cell::new(0),
             recorded: Cell::new(false),
             first_rows_ms: Cell::new(0.0),
             first_mem: Cell::new(RollupMemory::default()),
             post_trim_mem: Cell::new(None),
-            trim_result: Cell::new(None),
+            scroll_requested: Cell::new(false),
+            saw_last_row_bind: Cell::new(false),
+            scroll_done: Cell::new(false),
+            scroll_started: Cell::new(None),
+            pre_scroll_h_val: Cell::new(0.0),
+            scroll_ms: Cell::new(None),
+            post_scroll_mem: Cell::new(None),
+            h_adj_stats: Cell::new(None),
             exit_code: Cell::new(0),
             renderer_name: RefCell::new(String::from("unknown")),
         });
@@ -425,6 +478,7 @@ mod linux {
         column_view: &gtk4::ColumnView,
         doc: &Rc<CsvDocument>,
         state: &Rc<MeasurementState>,
+        last_row_index: u32,
     ) {
         for col_idx in 0..doc.total_columns() {
             let title = if col_idx == 0 {
@@ -455,13 +509,21 @@ mod linux {
                 let Some(row_obj) = list_item.item().and_downcast::<CsvRowObject>() else {
                     return;
                 };
-                let text = doc_bind.cell_text(u64::from(row_obj.row_index()), col_idx);
+                let row_idx = row_obj.row_index();
+                let text = doc_bind.cell_text(u64::from(row_idx), col_idx);
                 label.set_text(&text);
 
                 state_bind.saw_bound_row.set(true);
                 state_bind
                     .bound_calls
                     .set(state_bind.bound_calls.get().saturating_add(1));
+                if row_idx > state_bind.max_bound_row.get() {
+                    state_bind.max_bound_row.set(row_idx);
+                }
+                if state_bind.scroll_requested.get() && row_idx >= last_row_index.saturating_sub(50)
+                {
+                    state_bind.saw_last_row_bind.set(true);
+                }
             });
 
             let column = gtk4::ColumnViewColumn::new(Some(&title), Some(factory));
@@ -489,8 +551,8 @@ mod linux {
             .default_width(1000)
             .default_height(700);
 
-        let window = match state.baseline {
-            BaselineKind::EmptyWindow => window_builder.build(),
+        let (window, column_view_opt, scrolled_opt) = match state.baseline {
+            BaselineKind::EmptyWindow => (window_builder.build(), None, None),
             BaselineKind::EmptyColumnView => {
                 let column_view = gtk4::ColumnView::new(None::<gtk4::NoSelection>);
                 append_empty_columns(&column_view, state.empty_columns);
@@ -499,7 +561,11 @@ mod linux {
                     .hexpand(true)
                     .vexpand(true)
                     .build();
-                window_builder.child(&scrolled).build()
+                (
+                    window_builder.child(&scrolled).build(),
+                    Some(column_view),
+                    Some(scrolled),
+                )
             }
             BaselineKind::Spike => {
                 let Some(doc) = state.doc.as_ref() else {
@@ -508,21 +574,34 @@ mod linux {
                     return;
                 };
                 let row_count_u32 = u32::try_from(doc.row_count()).unwrap_or(u32::MAX);
+                let last_row_index = row_count_u32.saturating_sub(1);
                 let model = VirtualCsvModel::new(row_count_u32);
                 let selection = gtk4::NoSelection::new(Some(model));
                 let column_view = gtk4::ColumnView::new(Some(selection));
-                append_csv_columns(&column_view, doc, state);
+                append_csv_columns(&column_view, doc, state, last_row_index);
                 let scrolled = gtk4::ScrolledWindow::builder()
                     .child(&column_view)
                     .hexpand(true)
                     .vexpand(true)
                     .build();
-                window_builder.child(&scrolled).build()
+                (
+                    window_builder.child(&scrolled).build(),
+                    Some(column_view),
+                    Some(scrolled),
+                )
             }
         };
 
-        hook_frame_clock(&window, app, state);
-        if state.exit_after_first_rows {
+        hook_frame_clock(
+            &window,
+            app,
+            state,
+            column_view_opt.as_ref(),
+            scrolled_opt.as_ref(),
+        );
+        if state.exit_policy == ExitPolicy::ExitAfterMeasurement
+            || state.scroll_action != ScrollAction::None
+        {
             schedule_timeout(app, state);
         }
         window.present();
@@ -532,10 +611,14 @@ mod linux {
         window: &gtk4::ApplicationWindow,
         app: &gtk4::Application,
         state: &Rc<MeasurementState>,
+        column_view: Option<&gtk4::ColumnView>,
+        scrolled: Option<&gtk4::ScrolledWindow>,
     ) {
         let state_map = Rc::clone(state);
         let app_map = app.clone();
         let window_map = window.clone();
+        let cv_map = column_view.cloned();
+        let sw_map = scrolled.cloned();
 
         window.connect_map(move |win| {
             if let Some(renderer) = window_map.renderer() {
@@ -552,8 +635,15 @@ mod linux {
             };
             let state_paint = Rc::clone(&state_map);
             let app_paint = app_map.clone();
+            let cv_paint = cv_map.clone();
+            let sw_paint = sw_map.clone();
             clock.connect_after_paint(move |_| {
-                on_after_paint(&state_paint, &app_paint);
+                on_after_paint(
+                    &state_paint,
+                    &app_paint,
+                    cv_paint.as_ref(),
+                    sw_paint.as_ref(),
+                );
             });
         });
     }
@@ -563,25 +653,164 @@ mod linux {
         let app_timeout = app.clone();
         let secs = state.timeout_secs;
         glib::timeout_add_local_once(Duration::from_secs(secs), move || {
-            if !state_timeout.recorded.get() {
-                eprintln!("probe-gtk timed out after {secs}s waiting for first paint");
+            let waiting_scroll = state_timeout.scroll_action != ScrollAction::None
+                && !state_timeout.scroll_done.get();
+            if !state_timeout.recorded.get() || waiting_scroll {
+                eprintln!(
+                    "probe-gtk timed out after {secs}s (recorded={}, scroll_requested={}, scroll_done={}, saw_last_bind={}, max_bound_row={})",
+                    state_timeout.recorded.get(),
+                    state_timeout.scroll_requested.get(),
+                    state_timeout.scroll_done.get(),
+                    state_timeout.saw_last_row_bind.get(),
+                    state_timeout.max_bound_row.get(),
+                );
                 state_timeout.exit_code.set(1);
                 app_timeout.quit();
             }
         });
     }
 
-    fn on_after_paint(state: &Rc<MeasurementState>, app: &gtk4::Application) {
-        if state.recorded.get() {
-            return;
-        }
-        let needs_row_bind = state.doc.as_ref().is_some_and(|d| d.row_count() > 0);
-        if needs_row_bind && !state.saw_bound_row.get() {
-            return;
+    fn on_after_paint(
+        state: &Rc<MeasurementState>,
+        app: &gtk4::Application,
+        column_view: Option<&gtk4::ColumnView>,
+        scrolled: Option<&gtk4::ScrolledWindow>,
+    ) {
+        if !state.recorded.get() {
+            let needs_row_bind = state.doc.as_ref().is_some_and(|d| d.row_count() > 0);
+            if needs_row_bind && !state.saw_bound_row.get() {
+                return;
+            }
+
+            let first_ms = state.started.elapsed().as_secs_f64() * 1_000.0;
+            let mem = match read_smaps_rollup() {
+                Ok(mem) => mem,
+                Err(error) => {
+                    eprintln!("{error}");
+                    state.exit_code.set(1);
+                    app.quit();
+                    return;
+                }
+            };
+            state.recorded.set(true);
+            state.first_rows_ms.set(first_ms);
+            state.first_mem.set(mem);
+
+            if let Err(error) = capture_diagnostics(state, mem) {
+                eprintln!("{error}");
+                state.exit_code.set(1);
+                app.quit();
+                return;
+            }
+
+            match state.scroll_action {
+                ScrollAction::None => {
+                    if state.exit_policy == ExitPolicy::ExitAfterMeasurement {
+                        print_summary(state);
+                        app.quit();
+                    }
+                    return;
+                }
+                ScrollAction::VerticalLast | ScrollAction::HorizontalCol(_) => {
+                    schedule_scroll(state, app, column_view, scrolled);
+                    return;
+                }
+            }
         }
 
-        let first_ms = state.started.elapsed().as_secs_f64() * 1_000.0;
-        let mem = match read_smaps_rollup() {
+        if state.scroll_action != ScrollAction::None
+            && state.scroll_requested.get()
+            && !state.scroll_done.get()
+        {
+            finalize_scroll_after_paint(state, app, scrolled);
+        }
+    }
+
+    fn schedule_scroll(
+        state: &Rc<MeasurementState>,
+        app: &gtk4::Application,
+        column_view: Option<&gtk4::ColumnView>,
+        scrolled: Option<&gtk4::ScrolledWindow>,
+    ) {
+        let Some(cv) = column_view.cloned() else {
+            eprintln!("scroll requested without ColumnView");
+            state.exit_code.set(1);
+            app.quit();
+            return;
+        };
+        let sw_opt = scrolled.cloned();
+        let row_count = state.doc.as_ref().map_or(0, |d| d.row_count());
+        let last_row_index = u32::try_from(row_count.saturating_sub(1)).unwrap_or(u32::MAX);
+        let st = Rc::clone(state);
+
+        glib::idle_add_local_once(move || {
+            if let Some(sw) = &sw_opt {
+                st.pre_scroll_h_val.set(sw.hadjustment().value());
+            }
+            st.scroll_requested.set(true);
+            st.scroll_started.set(Some(Instant::now()));
+
+            match st.scroll_action {
+                ScrollAction::None => {}
+                ScrollAction::VerticalLast => {
+                    if row_count == 0 {
+                        st.saw_last_row_bind.set(true);
+                    } else {
+                        cv.scroll_to(last_row_index, None, gtk4::ListScrollFlags::NONE, None);
+                    }
+                }
+                ScrollAction::HorizontalCol(target_col) => {
+                    if let Ok(col_idx) = u32::try_from(target_col)
+                        && let Some(col_obj) = cv
+                            .columns()
+                            .item(col_idx)
+                            .and_downcast::<gtk4::ColumnViewColumn>()
+                        && row_count > 0
+                    {
+                        cv.scroll_to(0, Some(&col_obj), gtk4::ListScrollFlags::NONE, None);
+                    }
+                    if let Some(sw) = &sw_opt {
+                        sw.queue_draw();
+                    }
+                }
+            }
+        });
+    }
+
+    fn finalize_scroll_after_paint(
+        state: &Rc<MeasurementState>,
+        app: &gtk4::Application,
+        scrolled: Option<&gtk4::ScrolledWindow>,
+    ) {
+        let row_count = state.doc.as_ref().map_or(0, |d| d.row_count());
+        match state.scroll_action {
+            ScrollAction::None => return,
+            ScrollAction::VerticalLast => {
+                if row_count > 0 && !state.saw_last_row_bind.get() {
+                    return;
+                }
+            }
+            ScrollAction::HorizontalCol(target_col) => {
+                if let Some(sw) = scrolled {
+                    let hadj = sw.hadjustment();
+                    let can_scroll_h = hadj.upper() > hadj.page_size() && target_col > 0;
+                    if can_scroll_h && hadj.value() <= state.pre_scroll_h_val.get() {
+                        return;
+                    }
+                    state.h_adj_stats.set(Some(HorizontalAdjStats {
+                        value: hadj.value(),
+                        upper: hadj.upper(),
+                        page_size: hadj.page_size(),
+                    }));
+                }
+            }
+        }
+
+        let scroll_ms = state
+            .scroll_started
+            .get()
+            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0);
+        let post_mem = match read_smaps_rollup() {
             Ok(mem) => mem,
             Err(error) => {
                 eprintln!("{error}");
@@ -590,21 +819,33 @@ mod linux {
                 return;
             }
         };
-        state.recorded.set(true);
-        state.first_rows_ms.set(first_ms);
-        state.first_mem.set(mem);
-
-        if let Err(error) = capture_diagnostics(state, mem) {
-            eprintln!("{error}");
-            state.exit_code.set(1);
-            app.quit();
-            return;
+        if let Some(dump_path) = &state.dump_smaps {
+            let after_scroll_path = append_suffix(dump_path, ".after_scroll.json");
+            match read_smaps_breakdown("probe-gtk")
+                .map(|breakdown| breakdown_to_json(post_mem, &breakdown))
+            {
+                Ok(json) => {
+                    if let Err(error) = std::fs::write(&after_scroll_path, json) {
+                        eprintln!("failed to write post-scroll smaps json: {error}");
+                        state.exit_code.set(1);
+                        app.quit();
+                        return;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    state.exit_code.set(1);
+                    app.quit();
+                    return;
+                }
+            }
         }
 
-        if state.exit_after_first_rows {
-            print_summary(state);
-            app.quit();
-        }
+        state.scroll_ms.set(Some(scroll_ms));
+        state.post_scroll_mem.set(Some(post_mem));
+        state.scroll_done.set(true);
+        print_summary(state);
+        app.quit();
     }
 
     fn capture_diagnostics(state: &MeasurementState, pre_mem: RollupMemory) -> Result<(), String> {
@@ -618,9 +859,8 @@ mod linux {
             write_malloc_info(malloc_path)?;
         }
 
-        if state.trim_after_first_paint {
-            let trimmed = call_malloc_trim();
-            state.trim_result.set(Some(trimmed));
+        if state.diagnostics_mode == DiagnosticsMode::TrimAfterFirstPaint {
+            trim_heap();
             let after_mem = read_smaps_rollup()?;
             state.post_trim_mem.set(Some(after_mem));
 
@@ -647,15 +887,20 @@ mod linux {
 
     fn print_summary(state: &MeasurementState) {
         let gsk_env = std::env::var("GSK_RENDERER").unwrap_or_else(|_| String::from("default"));
+        let gdk_debug_env = std::env::var("GDK_DEBUG").unwrap_or_else(|_| String::from("unset"));
         let gsk_actual = state.renderer_name.borrow();
         let mem = state.first_mem.get();
         let (row_count, cols, scan_ms) = match &state.doc {
             Some(doc) => (doc.row_count(), doc.total_columns(), doc.scan_ms()),
             None => (0, state.empty_columns, 0.0),
         };
-        let post_trim_json = match (state.trim_result.get(), state.post_trim_mem.get()) {
-            (Some(rc), Some(after)) => format!(
-                ",\"malloc_trim_rc\":{rc},\"post_trim_pss_bytes\":{},\"post_trim_rss_bytes\":{},\"post_trim_private_clean_bytes\":{},\"post_trim_private_dirty_bytes\":{},\"post_trim_shared_bytes\":{},\"post_trim_uss_bytes\":{}",
+        let (bootstrap_mode, bootstrap_signal) = match state.bootstrap_decision {
+            Some(d) => (d.mode.as_str(), d.signal.as_str()),
+            None => ("inherited", "none"),
+        };
+        let post_trim_json = match state.post_trim_mem.get() {
+            Some(after) => format!(
+                ",\"post_trim_pss_bytes\":{},\"post_trim_rss_bytes\":{},\"post_trim_private_clean_bytes\":{},\"post_trim_private_dirty_bytes\":{},\"post_trim_shared_bytes\":{},\"post_trim_uss_bytes\":{}",
                 after.pss_bytes,
                 after.rss_bytes,
                 after.private_clean_bytes,
@@ -663,13 +908,37 @@ mod linux {
                 after.shared_bytes(),
                 after.uss_bytes(),
             ),
+            None => String::new(),
+        };
+        let post_scroll_json = match (state.scroll_ms.get(), state.post_scroll_mem.get()) {
+            (Some(ms), Some(smem)) => {
+                let hadj_json = state.h_adj_stats.get().map_or_else(String::new, |stats| {
+                    format!(
+                        ",\"h_adj_value\":{:.2},\"h_adj_upper\":{:.2},\"h_adj_page_size\":{:.2}",
+                        stats.value, stats.upper, stats.page_size
+                    )
+                });
+                format!(
+                    ",\"scroll_ms\":{ms:.3},\"post_scroll_pss_bytes\":{},\"post_scroll_rss_bytes\":{},\"post_scroll_uss_bytes\":{},\"post_scroll_private_clean_bytes\":{},\"post_scroll_private_dirty_bytes\":{},\"post_scroll_shared_bytes\":{},\"scroll_max_bound_row\":{}{hadj_json}",
+                    smem.pss_bytes,
+                    smem.rss_bytes,
+                    smem.uss_bytes(),
+                    smem.private_clean_bytes,
+                    smem.private_dirty_bytes,
+                    smem.shared_bytes(),
+                    state.max_bound_row.get(),
+                )
+            }
             _ => String::new(),
         };
         println!(
-            "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"renderer_actual\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}}}",
+            "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"gdk_debug_env\":\"{}\",\"renderer_actual\":\"{}\",\"bootstrap_mode\":\"{}\",\"bootstrap_signal\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}{}}}",
             state.baseline.as_str(),
             json_escape(&gsk_env),
+            json_escape(&gdk_debug_env),
             json_escape(&gsk_actual),
+            bootstrap_mode,
+            bootstrap_signal,
             row_count,
             cols,
             scan_ms,
@@ -683,6 +952,7 @@ mod linux {
             mem.anonymous_bytes,
             state.bound_calls.get(),
             post_trim_json,
+            post_scroll_json,
         );
         let _ = std::io::stdout().flush();
     }

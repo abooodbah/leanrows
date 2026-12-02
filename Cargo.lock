@@ -439,12 +439,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "leanrows-linux-bootstrap"
+version = "0.8.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "leanrows-port-spike"
 version = "0.8.0"
 dependencies = [
  "gtk4",
  "leanrows-core",
  "leanrows-core-probe",
+ "leanrows-linux-bootstrap",
  "libc",
  "mach2",
  "objc2",

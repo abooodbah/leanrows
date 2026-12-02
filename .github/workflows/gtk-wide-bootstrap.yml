@@ -1,0 +1,385 @@
+name: Linux GTK 4 64-col scaling and pre-GTK bootstrap
+
+on:
+  push:
+    branches:
+      - port-spike-memory
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gtk-wide-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gtk-wide-bootstrap:
+    name: Linux GTK 4 64-col scaling and bootstrap (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, Xvfb, and heaptrack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev xvfb dbus-x11 time heaptrack binutils
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+          cargo +1.97.1 --version
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Verify formatting, workspace tests, strict Clippy, and unsafe lint contracts
+        run: |
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 test --workspace --all-targets --locked
+          cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
+          grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-core/src/lib.rs
+          grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-app/src/main.rs
+          grep -Fq 'unsafe_code = "forbid"' Cargo.toml
+          grep -Fq '#![deny(unsafe_code)]' crates/leanrows-linux-bootstrap/src/lib.rs
+
+      - name: Build release and debuginfo binaries
+        run: |
+          cargo +1.97.1 build --release --locked -p leanrows-port-spike --bin probe-gtk
+          RUSTFLAGS="-C debuginfo=2" cargo +1.97.1 build --release --locked \
+            --target-dir "$RUNNER_TEMP/prof-target" \
+            -p leanrows-port-spike --bin probe-gtk
+          mkdir -p "$RUNNER_TEMP/out/smaps" "$RUNNER_TEMP/out/profiles"
+          {
+            echo "=== /dev/dri ==="
+            ls -la /dev/dri 2>&1 || true
+            echo "=== ldd probe-gtk ==="
+            ldd ./target/release/probe-gtk
+            df -h "$RUNNER_TEMP"
+          } | tee "$RUNNER_TEMP/out/env.txt"
+
+      - name: Generate 10M x 3 baseline and synthetic wide CSV fixtures
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/gen_fixtures.py"
+          import hashlib, os, sys
+
+          rt = os.environ["RUNNER_TEMP"]
+
+          # 1. Exact 10M x 3 fixture matching spike sha256
+          csv10m = os.path.join(rt, "shuffled-10000000.csv")
+          h = hashlib.sha256()
+          n10 = 10_000_000
+          with open(csv10m, "wb", buffering=1 << 20) as out:
+              rows = []
+              for row in range(n10):
+                  rows.append(b"%09d,row-%09d\r\n" % ((row * 97 + 13) % n10, row))
+                  if len(rows) == 100_000:
+                      chunk = b"".join(rows)
+                      out.write(chunk)
+                      h.update(chunk)
+                      rows = []
+              if rows:
+                  chunk = b"".join(rows)
+                  out.write(chunk)
+                  h.update(chunk)
+          sha = h.hexdigest()
+          assert sha == "168e3fc81f46574614aa8b69f32b5a2717e6c002bb33c622cbebce2f4c5c484e", sha
+          print(f"{csv10m}: rows={n10} sha256={sha}")
+
+          # 2. Wide CSVs with data_cols in {2, 15, 31, 63} -> displayed columns = 1 + data_cols = {3, 16, 32, 64}
+          def write_wide(row_count, data_cols, out_path):
+              with open(out_path, "wb", buffering=1 << 20) as out:
+                  buf = []
+                  for r in range(row_count):
+                      row_prefix = f"r{r}_c".encode("ascii")
+                      fields = [row_prefix + str(c).encode("ascii") for c in range(data_cols)]
+                      buf.append(b",".join(fields) + b"\r\n")
+                      if len(buf) == 20_000:
+                          out.write(b"".join(buf))
+                          buf = []
+                  if buf:
+                      out.write(b"".join(buf))
+              sz = os.path.getsize(out_path)
+              print(f"{out_path}: rows={row_count} data_cols={data_cols} total_cols={data_cols + 1} bytes={sz}")
+
+          for dcols in (2, 15, 31, 63):
+              write_wide(100_000, dcols, os.path.join(rt, f"wide_100k_{dcols + 1}cols.csv"))
+          write_wide(1_000_000, 63, os.path.join(rt, "wide_1m_64cols.csv"))
+          PY
+          python3 "$RUNNER_TEMP/gen_fixtures.py"
+
+      - name: Run Part A 64-col scaling/scroll and Part B bootstrap verification
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/run_wide_and_bootstrap.py"
+          import glob, json, os, re, statistics, subprocess, sys
+
+          rt = os.environ["RUNNER_TEMP"]
+          out_dir = os.path.join(rt, "out")
+          smaps_dir = os.path.join(out_dir, "smaps")
+          prof_dir = os.path.join(out_dir, "profiles")
+          rel_probe = "./target/release/probe-gtk"
+          prof_probe = os.path.join(rt, "prof-target/release/probe-gtk")
+          csv10m = os.path.join(rt, "shuffled-10000000.csv")
+
+          def run_measured(cmd, env_extra=None, strip_gtk_env=False, timeout=90):
+              env = os.environ.copy()
+              if strip_gtk_env:
+                  for k in ("GSK_RENDERER", "GDK_DEBUG", "GTK_A11Y", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER"):
+                      env.pop(k, None)
+              if env_extra:
+                  for k, v in env_extra.items():
+                      if v is None:
+                          env.pop(k, None)
+                      else:
+                          env[k] = v
+              tpath = os.path.join(rt, "time_tmp.txt")
+              if os.path.exists(tpath):
+                  os.remove(tpath)
+              full_cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "dbus-run-session", "--",
+                  "/usr/bin/time", "-v", "-o", tpath,
+                  *cmd,
+              ]
+              p = subprocess.run(full_cmd, env=env, capture_output=True, text=True, timeout=timeout)
+              if p.returncode != 0:
+                  return {"error": f"rc={p.returncode}", "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+              lines = [ln for ln in p.stdout.splitlines() if ln.strip().startswith("{")]
+              if not lines:
+                  return {"error": "missing_json", "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+              data = json.loads(lines[-1])
+              if os.path.exists(tpath):
+                  with open(tpath, "r", encoding="utf-8", errors="replace") as tf:
+                      m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", tf.read())
+                      data["time_peak_rss_bytes"] = int(m.group(1)) * 1024 if m else None
+              return data
+
+          def fmt_mib(vals):
+              if not vals:
+                  return "n/a"
+              m = statistics.median(vals) / 1048576.0
+              return f"{m:.2f} ({min(vals)/1048576.0:.2f}..{max(vals)/1048576.0:.2f})"
+
+          def fmt_ms(vals):
+              if not vals:
+                  return "n/a"
+              return f"{statistics.median(vals):.2f} ({min(vals):.2f}..{max(vals):.2f})"
+
+          def fmt_int(vals):
+              if not vals:
+                  return "n/a"
+              return f"{int(statistics.median(vals))} ({min(vals)}..{max(vals)})"
+
+          groups = []
+          had_error = False
+
+          def record(category, label, runs, smaps_file=None):
+              global had_error
+              ok = [r for r in runs if "error" not in r]
+              if len(ok) != len(runs):
+                  had_error = True
+              groups.append({"category": category, "label": label, "runs": runs, "smaps_file": smaps_file})
+              if not ok:
+                  print(f"ERROR [{category}] {label}: {runs[0]}")
+                  return
+              pss = fmt_mib([r["pss_bytes"] for r in ok])
+              rss = fmt_mib([r["rss_bytes"] for r in ok])
+              uss = fmt_mib([r["uss_bytes"] for r in ok])
+              pd = fmt_mib([r["private_dirty_bytes"] for r in ok])
+              peak = fmt_mib([r["time_peak_rss_bytes"] for r in ok if r.get("time_peak_rss_bytes") is not None])
+              post = [r["post_trim_pss_bytes"] for r in ok if r.get("post_trim_pss_bytes") is not None]
+              post_s = fmt_mib(post) if post else "-"
+              scan_s = fmt_ms([r["scan_ms"] for r in ok])
+              first_s = fmt_ms([r["first_rows_ms"] for r in ok])
+              binds = fmt_int([r["bound_calls"] for r in ok])
+              actual = ok[0]["renderer_actual"]
+              boot = f"{ok[0]['bootstrap_mode']}/{ok[0]['bootstrap_signal']}"
+              print(f"[{category}] {label} | ren={actual} boot={boot} | cols={ok[0]['columns']} | PSS={pss} | PostTrim={post_s} | RSS={rss} | USS={uss} | PD={pd} | Peak={peak} | binds={binds} | scan={scan_s} | first={first_s}")
+
+          print("=== PART B: CI BOOTSTRAP VERIFICATION (10M x 3) ===")
+          # 1. AutoSoftwareFallback with NO external GSK_RENDERER or GDK_DEBUG set
+          auto_runs = [
+              run_measured(
+                  [rel_probe, "--baseline", "spike", csv10m, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows"],
+                  strip_gtk_env=True,
+              )
+              for _ in range(5)
+          ]
+          auto_smap = os.path.join(smaps_dir, "part_b_bootstrap_auto_10m.json")
+          run_measured(
+              [rel_probe, "--baseline", "spike", csv10m, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows", "--dump-smaps", auto_smap],
+              strip_gtk_env=True,
+          )
+          record("part-b", "10M x 3 --bootstrap-auto (no external env)", auto_runs, "part_b_bootstrap_auto_10m.json")
+
+          # Assert Part B CI requirements
+          med_auto_pss = statistics.median([r["pss_bytes"] for r in auto_runs])
+          with open(auto_smap, "r", encoding="utf-8") as sf:
+              smap_data = json.load(sf)
+          llvm_bytes = sum(g["rss_bytes"] for g in smap_data.get("groups", []) if g.get("group") == "libLLVM")
+          print(f"PART B ASSERT: bootstrap_mode={auto_runs[0]['bootstrap_mode']} signal={auto_runs[0]['bootstrap_signal']} renderer={auto_runs[0]['renderer_actual']} med_pss={med_auto_pss/1048576.0:.2f} MiB libLLVM_rss={llvm_bytes} B")
+          assert auto_runs[0]["bootstrap_mode"] == "CairoNoGl", auto_runs[0]
+          assert auto_runs[0]["renderer_actual"] == "GskCairoRenderer", auto_runs[0]
+          assert llvm_bytes == 0, f"Expected libLLVM=0 B, got {llvm_bytes}"
+          assert med_auto_pss <= 27 * 1048576, f"Expected 10M x 3 PSS <= 27 MiB, got {med_auto_pss / 1048576.0:.2f}"
+
+          # 2. User override preserved check (GSK_RENDERER=ngl must stay ngl even with --bootstrap-auto)
+          override_run = [
+              run_measured(
+                  [rel_probe, "--baseline", "spike", csv10m, "--bootstrap-auto", "--exit-after-first-rows"],
+                  env_extra={"GSK_RENDERER": "ngl"},
+                  strip_gtk_env=True,
+              )
+          ]
+          record("part-b", "10M x 3 --bootstrap-auto + user GSK_RENDERER=ngl", override_run)
+          assert override_run[0]["bootstrap_mode"] == "UserOverridePreserved", override_run[0]
+          assert override_run[0]["renderer_actual"] == "GskNglRenderer", override_run[0]
+
+          print("\n=== PART A: EMPTY 64-COL COLUMNVIEW & COLUMN SWEEP (cairo + gl-disable,vulkan-disable) ===")
+          cairo_nogl_env = {"GSK_RENDERER": "cairo", "GDK_DEBUG": "gl-disable,vulkan-disable"}
+          empty64 = [
+              run_measured(
+                  [rel_probe, "--baseline", "empty-column-view", "--columns", "64", "--trim-after-first-paint", "--exit-after-first-rows"],
+                  env_extra=cairo_nogl_env,
+              )
+              for _ in range(5)
+          ]
+          run_measured(
+              [rel_probe, "--baseline", "empty-column-view", "--columns", "64", "--trim-after-first-paint", "--exit-after-first-rows",
+               "--dump-smaps", os.path.join(smaps_dir, "empty_colview_c64_cairo_nogl.json")],
+              env_extra=cairo_nogl_env,
+          )
+          record("part-a-empty", "empty-column-view cols=64 (cairo+nogl)", empty64, "empty_colview_c64_cairo_nogl.json")
+
+          for total_cols in (3, 16, 32, 64):
+              fpath = os.path.join(rt, f"wide_100k_{total_cols}cols.csv")
+              runs = [
+                  run_measured(
+                      [rel_probe, "--baseline", "spike", fpath, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "60"],
+                      env_extra=cairo_nogl_env,
+                  )
+                  for _ in range(5)
+              ]
+              sname = f"wide_100k_{total_cols}cols_cairo_nogl.json"
+              run_measured(
+                  [rel_probe, "--baseline", "spike", fpath, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "60",
+                   "--dump-smaps", os.path.join(smaps_dir, sname)],
+                  env_extra=cairo_nogl_env,
+              )
+              record("part-a-100k", f"100k x {total_cols} cols (cairo+nogl)", runs, sname)
+
+          # Scale confirmation at 1M x 64
+          csv1m64 = os.path.join(rt, "wide_1m_64cols.csv")
+          runs_1m64 = [
+              run_measured(
+                  [rel_probe, "--baseline", "spike", csv1m64, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "90"],
+                  env_extra=cairo_nogl_env,
+                  timeout=120,
+              )
+              for _ in range(5)
+          ]
+          run_measured(
+              [rel_probe, "--baseline", "spike", csv1m64, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "90",
+               "--dump-smaps", os.path.join(smaps_dir, "wide_1m_64cols_cairo_nogl.json")],
+              env_extra=cairo_nogl_env,
+              timeout=120,
+          )
+          record("part-a-1m", "1M x 64 cols (cairo+nogl)", runs_1m64, "wide_1m_64cols_cairo_nogl.json")
+
+          # Check GTK_A11Y=none on 100k x 64 to isolate AT-SPI/test object weight at 64 cols
+          csv100k64 = os.path.join(rt, "wide_100k_64cols.csv")
+          noa11y_env = {**cairo_nogl_env, "GTK_A11Y": "none"}
+          runs_noa11y = [
+              run_measured(
+                  [rel_probe, "--baseline", "spike", csv100k64, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "60"],
+                  env_extra=noa11y_env,
+              )
+              for _ in range(5)
+          ]
+          run_measured(
+              [rel_probe, "--baseline", "spike", csv100k64, "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "60",
+               "--dump-smaps", os.path.join(smaps_dir, "wide_100k_64cols_noa11y.json")],
+              env_extra=noa11y_env,
+          )
+          record("part-a-a11y", "100k x 64 cols (cairo+nogl, GTK_A11Y=none)", runs_noa11y, "wide_100k_64cols_noa11y.json")
+
+          print("\n=== PART A SCROLL CHECKS (single run at 64 cols, cairo+nogl, a11y enabled) ===")
+          scroll_results = []
+          for tag, fpath in [("100k_x_64", csv100k64), ("1m_x_64", csv1m64)]:
+              sv = run_measured(
+                  [rel_probe, "--baseline", "spike", fpath, "--scroll-to-last", "--timeout-secs", "90",
+                   "--dump-smaps", os.path.join(smaps_dir, f"scroll_v_{tag}.json")],
+                  env_extra=cairo_nogl_env,
+                  timeout=120,
+              )
+              sh = run_measured(
+                  [rel_probe, "--baseline", "spike", fpath, "--scroll-to-col", "63", "--timeout-secs", "90",
+                   "--dump-smaps", os.path.join(smaps_dir, f"scroll_h_{tag}.json")],
+                  env_extra=cairo_nogl_env,
+                  timeout=120,
+              )
+              scroll_results.append({"fixture": tag, "vertical": sv, "horizontal": sh})
+              print(f"SCROLL-V {tag}: ok={'error' not in sv} pre_pss={sv.get('pss_bytes',0)/1048576.0:.2f} post_pss={sv.get('post_scroll_pss_bytes',0)/1048576.0:.2f} post_rss={sv.get('post_scroll_rss_bytes',0)/1048576.0:.2f} scroll_ms={sv.get('scroll_ms')} max_row={sv.get('scroll_max_bound_row')} binds={sv.get('bound_calls')}")
+              print(f"SCROLL-H {tag}: ok={'error' not in sh} pre_pss={sh.get('pss_bytes',0)/1048576.0:.2f} post_pss={sh.get('post_scroll_pss_bytes',0)/1048576.0:.2f} post_rss={sh.get('post_scroll_rss_bytes',0)/1048576.0:.2f} scroll_ms={sh.get('scroll_ms')} binds={sh.get('bound_calls')} h_val={sh.get('h_adj_value')} h_upper={sh.get('h_adj_upper')} h_page={sh.get('h_adj_page_size')}")
+              if "error" in sv or "error" in sh:
+                  had_error = True
+              elif sh.get("h_adj_value", 0.0) <= 0.0:
+                  print(f"WARNING: horizontal scroll value <= 0 on {tag}: {sh}")
+                  had_error = True
+
+          print("\n=== HEAPTRACK ON 100k x 64 (default a11y & GTK_A11Y=none) ===")
+          for hname, henv in [("100k_64cols", cairo_nogl_env), ("100k_64cols_noa11y", noa11y_env)]:
+              hbase = os.path.join(prof_dir, f"heaptrack_{hname}")
+              env = os.environ.copy()
+              env.update(henv)
+              p = subprocess.run(
+                  ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "dbus-run-session", "--",
+                   "heaptrack", "-o", hbase, prof_probe, "--baseline", "spike", csv100k64,
+                   "--exit-after-first-rows", "--timeout-secs", "120"],
+                  env=env, capture_output=True, text=True, timeout=180,
+              )
+              print(f"HEAPTRACK {hname}: rc={p.returncode}")
+              if p.returncode != 0:
+                  had_error = True
+                  print(p.stdout, p.stderr[:500])
+              for cand in sorted(glob.glob(hbase + ".*")):
+                  if cand.endswith(".txt"):
+                      continue
+                  hp = subprocess.run(["heaptrack_print", "-T", "-p", "-a", "-l", "-n", "40", cand],
+                                      capture_output=True, text=True, timeout=60)
+                  with open(os.path.join(prof_dir, f"heaptrack_{hname}.txt"), "w", encoding="utf-8") as hf:
+                      hf.write(hp.stdout + "\nSTDERR:\n" + hp.stderr)
+
+          with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8") as rf:
+              json.dump({"groups": groups, "scroll": scroll_results}, rf, indent=2)
+
+          sys.exit(1 if had_error else 0)
+          PY
+          python3 "$RUNNER_TEMP/run_wide_and_bootstrap.py" | tee "$RUNNER_TEMP/out/suite-summary.txt"
+
+      - name: Summarize smaps and heaptrack outputs
+        if: always()
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/out/smaps_summary.txt"
+          import glob, json, os
+          sdir = os.path.join(os.environ["RUNNER_TEMP"], "out/smaps")
+          for p in sorted(glob.glob(os.path.join(sdir, "*.json"))):
+              d = json.load(open(p, "r", encoding="utf-8"))
+              m = d["rollup"]
+              print(f"\n=== {os.path.basename(p)} | RSS={m['rss_bytes']/1048576:.2f} PSS={m['pss_bytes']/1048576:.2f} USS={m['uss_bytes']/1048576:.2f} (PC={m['private_clean_bytes']/1048576:.2f} PD={m['private_dirty_bytes']/1048576:.2f}) Shrd={m['shared_bytes']/1048576:.2f} ===")
+              for g in d["groups"]:
+                  print(f"  {g['group']:<42} | RSS={g['rss_bytes']/1048576:6.2f} PSS={g['pss_bytes']/1048576:6.2f} USS={g['uss_bytes']/1048576:6.2f} PC={g['private_clean_bytes']/1048576:5.2f} PD={g['private_dirty_bytes']/1048576:5.2f} Sh={g['shared_bytes']/1048576:5.2f}")
+          PY
+
+      - name: Upload 64-col scaling and bootstrap artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gtk-wide-bootstrap-results
+          path: ${{ runner.temp }}/out
+          retention-days: 7
