@@ -36,9 +36,9 @@ mod macos {
 
     #[derive(Clone, Copy, Debug, Default)]
     struct MachMemory {
-        phys_footprint_bytes: u64,
-        resident_size_bytes: u64,
-        ledger_phys_footprint_peak_bytes: i64,
+        phys_footprint: u64,
+        resident_size: u64,
+        ledger_phys_footprint_peak: i64,
     }
 
     #[allow(unsafe_code)]
@@ -61,13 +61,10 @@ mod macos {
         if kern != 0 {
             return Err(format!("task_info(TASK_VM_INFO) failed with code {kern}"));
         }
-        let phys_footprint_bytes = info.phys_footprint;
-        let resident_size_bytes = info.resident_size;
-        let ledger_phys_footprint_peak_bytes = info.ledger_phys_footprint_peak;
         Ok(MachMemory {
-            phys_footprint_bytes,
-            resident_size_bytes,
-            ledger_phys_footprint_peak_bytes,
+            phys_footprint: info.phys_footprint,
+            resident_size: info.resident_size,
+            ledger_phys_footprint_peak: info.ledger_phys_footprint_peak,
         })
     }
 
@@ -239,9 +236,9 @@ mod macos {
                     state.doc.total_columns(),
                     state.doc.scan_ms(),
                     first_rows_ms,
-                    mem.phys_footprint_bytes,
-                    mem.resident_size_bytes,
-                    mem.ledger_phys_footprint_peak_bytes,
+                    mem.phys_footprint,
+                    mem.resident_size,
+                    mem.ledger_phys_footprint_peak,
                 );
                 let _ = std::io::stdout().flush();
             }

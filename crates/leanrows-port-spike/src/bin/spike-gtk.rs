@@ -305,7 +305,10 @@ mod linux {
 
         column_view.connect_map(move |view| {
             if let Some(renderer) = window_map.renderer() {
-                *state_map.renderer_name.borrow_mut() = renderer.type_().name().to_owned();
+                renderer
+                    .type_()
+                    .name()
+                    .clone_into(&mut state_map.renderer_name.borrow_mut());
             }
             let Some(clock) = view.frame_clock() else {
                 eprintln!("frame clock unavailable after map");
