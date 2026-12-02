@@ -4041,6 +4041,16 @@ mod tests {
         use std::io::{BufRead as _, BufReader, Read as _};
         use std::process::{Child, Command, Stdio};
 
+        struct ChildGuard(Option<Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
         if let Some(child_scratch) = std::env::var_os("LEANROWS_UNIX_QUERY_CHILD_SCRATCH") {
             let child_path = PathBuf::from(child_scratch);
             let _worker =
@@ -4051,16 +4061,6 @@ mod tests {
             let mut sink = Vec::new();
             let _ = io::stdin().read_to_end(&mut sink);
             return Ok(());
-        }
-
-        struct ChildGuard(Option<Child>);
-        impl Drop for ChildGuard {
-            fn drop(&mut self) {
-                if let Some(mut child) = self.0.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
         }
 
         let scratch = TempDirectory::new()?;
@@ -4113,6 +4113,75 @@ mod tests {
         assert_eq!(active_marker_paths(scratch.path())?.len(), 1);
         drop(recovery);
         assert!(active_marker_paths(scratch.path())?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_same_process_open_file_descriptions_contend_on_startup_and_active_locks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let first_startup = super::acquire_query_startup_lock(scratch.path())?;
+        let startup_path = scratch.path().join(super::QUERY_RECOVERY_LOCK);
+        let second_startup = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&startup_path)?;
+        assert!(matches!(
+            second_startup.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(first_startup);
+        second_startup.try_lock()?;
+        drop(second_startup);
+
+        let marker = super::QueryActiveMarker::create(scratch.path())?;
+        assert!(matches!(
+            super::open_active_marker_if_idle(&marker.path)?,
+            super::ActiveMarkerState::Live
+        ));
+        assert!(super::retire_stale_active_markers(scratch.path())?);
+        let marker_path = marker.path.clone();
+        drop(marker);
+        assert!(!marker_path.exists());
+        assert!(!super::retire_stale_active_markers(scratch.path())?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_symlink_active_marker_is_preserved_and_blocks_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let outside = TempFixture::file("outside", b"keep")?;
+        let stale = create_valid_stale_query_file(scratch.path())?;
+        let symlink_marker = scratch.path().join(super::fresh_query_active_marker_name());
+        std::os::unix::fs::symlink(outside.path(), &symlink_marker)?;
+
+        let worker = query_worker(&scratch, 64 * 1_024 * 1_024)?;
+        assert!(stale.exists());
+        assert_eq!(fs::read(outside.path())?, b"keep");
+        assert!(
+            fs::symlink_metadata(&symlink_marker)?
+                .file_type()
+                .is_symlink()
+        );
+        drop(worker);
+        fs::remove_file(&symlink_marker)?;
+        Ok(())
+    }
+
+    #[test]
+    fn remove_owned_active_marker_refuses_non_marker_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let unrelated = scratch.path().join("unrelated.bin");
+        fs::write(&unrelated, b"keep")?;
+        let error = super::remove_owned_active_marker(scratch.path(), &unrelated)
+            .err()
+            .ok_or("expected non-marker active-marker cleanup refusal")?;
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(unrelated.exists());
         Ok(())
     }
 }
