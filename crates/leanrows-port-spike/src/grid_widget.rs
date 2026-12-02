@@ -82,7 +82,18 @@ impl Default for GridState {
 }
 
 mod imp {
-    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    use gtk4::glib;
+    use gtk4::graphene;
+    use gtk4::pango;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+
+    use super::{
+        BG_COLOR, GridGeometry, GridState, PaintCtx, i32_to_nonneg_f32, paint_body_cells,
+        paint_header_band,
+    };
 
     pub struct GridView {
         pub(super) hadjustment: RefCell<Option<gtk4::Adjustment>>,
@@ -210,7 +221,6 @@ mod imp {
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             match orientation {
                 gtk4::Orientation::Horizontal => (64, 600, -1, -1),
-                gtk4::Orientation::Vertical => (64, 400, -1, -1),
                 _ => (64, 400, -1, -1),
             }
         }
@@ -345,10 +355,10 @@ mod imp {
                 layout.set_ellipsize(pango::EllipsizeMode::End);
                 state.pango_layout = Some(layout);
             }
-            let Some(pango_layout) = state.pango_layout.as_ref().cloned() else {
+            let Some(pango_layout) = state.pango_layout.clone() else {
                 return;
             };
-            let Some(doc) = state.doc.as_ref().cloned() else {
+            let Some(doc) = state.doc.clone() else {
                 return;
             };
 
@@ -667,6 +677,7 @@ impl GridView {
     }
 
     /// Processes a navigation key press, updating selection, scrolling, and accessibility state.
+    #[must_use]
     pub fn handle_key_action(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let nav = match key {
@@ -744,9 +755,9 @@ impl GridView {
 
     fn update_accessible_for_cell(&self, row: u64, col: usize) {
         let label = {
-            let doc_opt = self.imp().state.borrow().doc.as_ref().cloned();
+            let doc_opt = self.imp().state.borrow().doc.clone();
             match doc_opt {
-                Some(doc) if col == 0 => {
+                Some(_doc) if col == 0 => {
                     let text = row.saturating_add(1).to_string();
                     format_accessible_cell_label(row, col, &text)
                 }
