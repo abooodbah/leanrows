@@ -61,6 +61,7 @@ mod linux {
         icon_theme: Option<String>,
         gtk_theme: Option<String>,
         disable_animations: bool,
+        in_app_cairo_nogl: bool,
     }
 
     mod imp_row {
@@ -179,6 +180,15 @@ mod linux {
     }
 
     #[allow(unsafe_code)]
+    fn apply_in_app_cairo_nogl() {
+        // SAFETY: Invoked at process startup before spawning worker threads or calling GTK init.
+        unsafe {
+            std::env::set_var("GSK_RENDERER", "cairo");
+            std::env::set_var("GDK_DEBUG", "gl-disable,vulkan-disable");
+        }
+    }
+
+    #[allow(unsafe_code)]
     fn call_malloc_trim() -> i32 {
         // SAFETY: `malloc_trim(0)` is safe to invoke on glibc to return freed top/chunk
         // heap pages back to the kernel.
@@ -223,6 +233,7 @@ mod linux {
             icon_theme: None,
             gtk_theme: None,
             disable_animations: false,
+            in_app_cairo_nogl: false,
         };
 
         while let Some(arg) = iter.next() {
@@ -248,6 +259,8 @@ mod linux {
             parsed.trim_after_first_paint = true;
         } else if arg == "--disable-animations" {
             parsed.disable_animations = true;
+        } else if arg == "--in-app-cairo-nogl" {
+            parsed.in_app_cairo_nogl = true;
         } else if arg == "--baseline" {
             let val = next_str(iter, "--baseline")?;
             parsed.baseline = match val.as_str() {
@@ -313,6 +326,10 @@ mod linux {
                 return ExitCode::from(2);
             }
         };
+
+        if args.in_app_cairo_nogl {
+            apply_in_app_cairo_nogl();
+        }
 
         let doc = if args.baseline == BaselineKind::Spike {
             let Some(path) = &args.path else {
