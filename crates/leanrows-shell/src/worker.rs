@@ -38,6 +38,7 @@ const QUERY_PAGE_HITS: usize = 256;
 const QUERY_SCRATCH_QUOTA_BYTES: u64 = 64 * 1_024 * 1_024;
 const MAX_QUERY_MESSAGE_BYTES: usize = 256;
 const QUERY_CACHE_DIRECTORY: &str = "query-cache";
+const SORT_CACHE_DIRECTORY: &str = "sort-cache";
 const QUERY_RECOVERY_LOCK: &str = ".recovery.lock";
 const QUERY_ACTIVE_MARKER_PREFIX: &str = ".active-v1-";
 const QUERY_ACTIVE_MARKER_SUFFIX: &str = ".lock";
@@ -1629,19 +1630,106 @@ impl Drop for QueryActiveMarker {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_application_scratch_dir(
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    let base = local_app_data
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "LOCALAPPDATA is required for the LeanRows cache",
+            )
+        })?;
+    Ok(PathBuf::from(base).join("LeanRows"))
+}
+
+#[cfg(any(windows, test))]
+fn windows_query_scratch_dir(local_app_data: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    windows_application_scratch_dir(local_app_data).map(|dir| dir.join(QUERY_CACHE_DIRECTORY))
+}
+
+#[cfg(any(windows, test))]
+fn windows_sort_scratch_dir(local_app_data: Option<&std::ffi::OsStr>) -> PathBuf {
+    windows_application_scratch_dir(local_app_data)
+        .unwrap_or_else(|_| std::env::temp_dir().join("LeanRows"))
+        .join(SORT_CACHE_DIRECTORY)
+}
+
+#[cfg(any(not(windows), test))]
+fn unix_application_scratch_dir(
+    xdg_cache_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    if let Some(xdg) = xdg_cache_home.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(xdg).join("leanrows"));
+    }
+    if let Some(home) = home.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(home).join(".cache").join("leanrows"));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "XDG_CACHE_HOME or HOME is required for the LeanRows cache",
+    ))
+}
+
+#[cfg(any(not(windows), test))]
+fn unix_query_scratch_dir(
+    xdg_cache_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    unix_application_scratch_dir(xdg_cache_home, home).map(|dir| dir.join(QUERY_CACHE_DIRECTORY))
+}
+
+#[cfg(any(not(windows), test))]
+fn unix_sort_scratch_dir(
+    xdg_cache_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    unix_application_scratch_dir(xdg_cache_home, home).map(|dir| dir.join(SORT_CACHE_DIRECTORY))
+}
+
+#[cfg(any(not(windows), test))]
+fn ensure_unix_application_scratch(application: &Path) -> io::Result<()> {
+    if let Some(cache_root) = application.parent() {
+        fs::create_dir_all(cache_root)?;
+    }
+    ensure_plain_directory(application)
+}
+
+#[cfg(any(not(windows), test))]
+fn prepare_unix_query_scratch_from(
+    xdg_cache_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> io::Result<QueryScratchSetup> {
+    let directory = unix_query_scratch_dir(xdg_cache_home, home)?;
+    if let Some(application) = directory.parent() {
+        ensure_unix_application_scratch(application)?;
+    }
+    prepare_query_scratch(directory)
+}
+
 fn prepare_default_query_scratch() -> io::Result<QueryScratchSetup> {
     #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "LOCALAPPDATA is required for the LeanRows query cache",
-        )
-    })?;
+    {
+        let directory = windows_query_scratch_dir(std::env::var_os("LOCALAPPDATA").as_deref())?;
+        let application = directory.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "LeanRows query-cache parent is missing",
+            )
+        })?;
+        ensure_plain_directory(application)?;
+        prepare_query_scratch(directory)
+    }
     #[cfg(not(windows))]
-    let base = std::env::temp_dir().into_os_string();
-    let application = PathBuf::from(base).join("LeanRows");
-    ensure_plain_directory(&application)?;
-    prepare_query_scratch(application.join(QUERY_CACHE_DIRECTORY))
+    {
+        prepare_unix_query_scratch_from(
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+    }
 }
 
 fn prepare_query_scratch(directory: PathBuf) -> io::Result<QueryScratchSetup> {
@@ -2603,9 +2691,11 @@ mod tests {
 
     #[cfg_attr(not(windows), allow(unused_imports))]
     use super::{
-        QUERY_ACTIVE_MARKER_PREFIX, QUERY_ACTIVE_MARKER_SUFFIX, QueryDirection, Worker,
-        WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState, WorkerResult, WorkerSheets,
-        is_query_active_marker_name, prepare_query_scratch, remove_owned_active_marker,
+        QUERY_ACTIVE_MARKER_PREFIX, QUERY_ACTIVE_MARKER_SUFFIX, QUERY_CACHE_DIRECTORY,
+        QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
+        WorkerResult, WorkerSheets, is_query_active_marker_name, prepare_query_scratch,
+        prepare_unix_query_scratch_from, remove_owned_active_marker, unix_query_scratch_dir,
+        windows_query_scratch_dir,
     };
     use crate::document_engine::{
         EncodingOrigin, OpenChoices, SeparatorOrigin, UiColumnKind, UiColumnLayout,
@@ -2642,10 +2732,10 @@ mod tests {
         }
     }
 
-    struct TempDirectory(PathBuf);
+    pub(super) struct TempDirectory(PathBuf);
 
     impl TempDirectory {
-        fn new() -> io::Result<Self> {
+        pub(super) fn new() -> io::Result<Self> {
             let base = fs::canonicalize(std::env::temp_dir())?;
             for _ in 0..64 {
                 let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -2665,7 +2755,7 @@ mod tests {
             ))
         }
 
-        fn path(&self) -> &Path {
+        pub(super) fn path(&self) -> &Path {
             &self.0
         }
     }
@@ -3686,6 +3776,92 @@ mod tests {
             .and_then(|state| state.error)
             .unwrap_or_default();
         assert!(error_message.contains("free") || error_message.contains("needs"));
+        Ok(())
+    }
+
+    #[test]
+    fn unix_and_windows_scratch_directory_rules_match_platform_contract()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let xdg_root = std::env::temp_dir().join("leanrows-xdg-cache-test");
+        let home_root = std::env::temp_dir().join("leanrows-home-test");
+
+        assert_eq!(
+            unix_query_scratch_dir(Some(xdg_root.as_os_str()), Some(home_root.as_os_str()),)?,
+            xdg_root.join("leanrows").join(QUERY_CACHE_DIRECTORY)
+        );
+        assert_eq!(
+            unix_query_scratch_dir(None, Some(home_root.as_os_str()))?,
+            home_root
+                .join(".cache")
+                .join("leanrows")
+                .join(QUERY_CACHE_DIRECTORY)
+        );
+        assert_eq!(
+            unix_query_scratch_dir(Some(std::ffi::OsStr::new("")), Some(home_root.as_os_str()),)?,
+            home_root
+                .join(".cache")
+                .join("leanrows")
+                .join(QUERY_CACHE_DIRECTORY)
+        );
+
+        let unset_err = unix_query_scratch_dir(None, None)
+            .err()
+            .ok_or("expected error when XDG_CACHE_HOME and HOME are unset")?;
+        assert_eq!(unset_err.kind(), io::ErrorKind::NotFound);
+
+        let empty_home_err = unix_query_scratch_dir(
+            Some(std::ffi::OsStr::new("")),
+            Some(std::ffi::OsStr::new("")),
+        )
+        .err()
+        .ok_or("expected error when XDG_CACHE_HOME and HOME are empty")?;
+        assert_eq!(empty_home_err.kind(), io::ErrorKind::NotFound);
+
+        let local_app_data = PathBuf::from(r"C:\Users\Tester\AppData\Local");
+        assert_eq!(
+            windows_query_scratch_dir(Some(local_app_data.as_os_str()))?,
+            local_app_data.join("LeanRows").join(QUERY_CACHE_DIRECTORY)
+        );
+        let missing_win = windows_query_scratch_dir(None)
+            .err()
+            .ok_or("expected error when LOCALAPPDATA is unset")?;
+        assert_eq!(missing_win.kind(), io::ErrorKind::NotFound);
+        let empty_win = windows_query_scratch_dir(Some(std::ffi::OsStr::new("")))
+            .err()
+            .ok_or("expected error when LOCALAPPDATA is empty")?;
+        assert_eq!(empty_win.kind(), io::ErrorKind::NotFound);
+        #[cfg(windows)]
+        if let Some(live_local_app_data) = std::env::var_os("LOCALAPPDATA")
+            && !live_local_app_data.is_empty()
+        {
+            assert_eq!(
+                windows_query_scratch_dir(Some(live_local_app_data.as_os_str()))?,
+                PathBuf::from(live_local_app_data)
+                    .join("LeanRows")
+                    .join(QUERY_CACHE_DIRECTORY)
+            );
+        }
+
+        let fake_home = TempDirectory::new()?;
+        let home_setup = prepare_unix_query_scratch_from(None, Some(fake_home.path().as_os_str()))?;
+        let expected_home_query = fs::canonicalize(fake_home.path())?
+            .join(".cache")
+            .join("leanrows")
+            .join(QUERY_CACHE_DIRECTORY);
+        assert_eq!(home_setup.directory, expected_home_query);
+        assert!(home_setup.directory.is_dir());
+        drop(home_setup);
+
+        let fake_xdg = TempDirectory::new()?;
+        let xdg_setup = prepare_unix_query_scratch_from(
+            Some(fake_xdg.path().as_os_str()),
+            Some(fake_home.path().as_os_str()),
+        )?;
+        let expected_xdg_query = fs::canonicalize(fake_xdg.path())?
+            .join("leanrows")
+            .join(QUERY_CACHE_DIRECTORY);
+        assert_eq!(xdg_setup.directory, expected_xdg_query);
+        assert!(xdg_setup.directory.is_dir());
         Ok(())
     }
 }
