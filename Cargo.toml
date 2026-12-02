@@ -2,6 +2,7 @@
 members = [
     "crates/leanrows-app",
     "crates/leanrows-core",
+    "crates/leanrows-port-spike",
     "crates/leanrows-spike",
     "crates/leanrows-win32",
 ]
