@@ -35,12 +35,14 @@ mod linux {
         RendererDecision, RendererPolicy, configure_pre_gtk_env, trim_heap,
     };
     use leanrows_port_spike::CsvDocument;
+    use leanrows_port_spike::grid_widget::GridView;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum BaselineKind {
         EmptyWindow,
         EmptyColumnView,
         Spike,
+        PangoGrid,
     }
 
     impl BaselineKind {
@@ -49,6 +51,7 @@ mod linux {
                 Self::EmptyWindow => "empty-window",
                 Self::EmptyColumnView => "empty-column-view",
                 Self::Spike => "spike",
+                Self::PangoGrid => "pango-grid",
             }
         }
     }
@@ -65,6 +68,7 @@ mod linux {
         None,
         VerticalLast,
         HorizontalCol(usize),
+        InteractionSmoke,
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,9 +224,12 @@ mod linux {
         scroll_done: Cell<bool>,
         scroll_started: Cell<Option<Instant>>,
         pre_scroll_h_val: Cell<f64>,
+        pre_scroll_paint_calls: Cell<u64>,
         scroll_ms: Cell<Option<f64>>,
         post_scroll_mem: Cell<Option<RollupMemory>>,
         h_adj_stats: Cell<Option<HorizontalAdjStats>>,
+        grid_view: RefCell<Option<GridView>>,
+        interaction_ok: Cell<Option<bool>>,
         exit_code: Cell<u8>,
         renderer_name: RefCell<String>,
     }
@@ -273,9 +280,13 @@ mod linux {
             apply_arg(&arg, &mut iter, &mut parsed)?;
         }
 
-        if parsed.baseline == BaselineKind::Spike && parsed.path.is_none() {
+        if matches!(
+            parsed.baseline,
+            BaselineKind::Spike | BaselineKind::PangoGrid
+        ) && parsed.path.is_none()
+        {
             return Err(String::from(
-                "usage: probe-gtk [--baseline empty-window|empty-column-view|spike] [FILE] [options]",
+                "usage: probe-gtk [--baseline empty-window|empty-column-view|spike|pango-grid] [FILE] [options]",
             ));
         }
         Ok(parsed)
@@ -298,6 +309,8 @@ mod linux {
             parsed.startup_mode = StartupEnvMode::BootstrapAuto;
         } else if arg == "--scroll-to-last" {
             parsed.scroll_action = ScrollAction::VerticalLast;
+        } else if arg == "--interaction-smoke" {
+            parsed.scroll_action = ScrollAction::InteractionSmoke;
         } else if arg == "--scroll-to-col" {
             let val = next_str(iter, "--scroll-to-col")?;
             let col = val
@@ -310,6 +323,7 @@ mod linux {
                 "empty-window" => BaselineKind::EmptyWindow,
                 "empty-column-view" => BaselineKind::EmptyColumnView,
                 "spike" => BaselineKind::Spike,
+                "pango-grid" => BaselineKind::PangoGrid,
                 _ => return Err(format!("unknown baseline: {val}")),
             };
         } else if arg == "--columns" {
@@ -370,7 +384,14 @@ mod linux {
             }
         };
 
-        let bootstrap_decision = match args.startup_mode {
+        let effective_startup = if args.baseline == BaselineKind::PangoGrid
+            && args.startup_mode == StartupEnvMode::Inherited
+        {
+            StartupEnvMode::BootstrapAuto
+        } else {
+            args.startup_mode
+        };
+        let bootstrap_decision = match effective_startup {
             StartupEnvMode::Inherited => None,
             StartupEnvMode::BootstrapAuto => {
                 Some(configure_pre_gtk_env(RendererPolicy::AutoSoftwareFallback))
@@ -380,9 +401,9 @@ mod linux {
             }
         };
 
-        let doc = if args.baseline == BaselineKind::Spike {
+        let doc = if matches!(args.baseline, BaselineKind::Spike | BaselineKind::PangoGrid) {
             let Some(path) = &args.path else {
-                eprintln!("missing CSV file path for spike baseline");
+                eprintln!("missing CSV file path for baseline");
                 return ExitCode::from(2);
             };
             match CsvDocument::open(path) {
@@ -420,9 +441,12 @@ mod linux {
             scroll_done: Cell::new(false),
             scroll_started: Cell::new(None),
             pre_scroll_h_val: Cell::new(0.0),
+            pre_scroll_paint_calls: Cell::new(0),
             scroll_ms: Cell::new(None),
             post_scroll_mem: Cell::new(None),
             h_adj_stats: Cell::new(None),
+            grid_view: RefCell::new(None),
+            interaction_ok: Cell::new(None),
             exit_code: Cell::new(0),
             renderer_name: RefCell::new(String::from("unknown")),
         });
@@ -551,8 +575,8 @@ mod linux {
             .default_width(1000)
             .default_height(700);
 
-        let (window, column_view_opt, scrolled_opt) = match state.baseline {
-            BaselineKind::EmptyWindow => (window_builder.build(), None, None),
+        let (window, column_view_opt, grid_view_opt, scrolled_opt) = match state.baseline {
+            BaselineKind::EmptyWindow => (window_builder.build(), None, None, None),
             BaselineKind::EmptyColumnView => {
                 let column_view = gtk4::ColumnView::new(None::<gtk4::NoSelection>);
                 append_empty_columns(&column_view, state.empty_columns);
@@ -564,6 +588,7 @@ mod linux {
                 (
                     window_builder.child(&scrolled).build(),
                     Some(column_view),
+                    None,
                     Some(scrolled),
                 )
             }
@@ -587,6 +612,28 @@ mod linux {
                 (
                     window_builder.child(&scrolled).build(),
                     Some(column_view),
+                    None,
+                    Some(scrolled),
+                )
+            }
+            BaselineKind::PangoGrid => {
+                let Some(doc) = state.doc.as_ref() else {
+                    state.exit_code.set(1);
+                    app.quit();
+                    return;
+                };
+                let grid = GridView::new();
+                grid.set_document(Rc::clone(doc));
+                *state.grid_view.borrow_mut() = Some(grid.clone());
+                let scrolled = gtk4::ScrolledWindow::builder()
+                    .child(&grid)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
+                (
+                    window_builder.child(&scrolled).build(),
+                    None,
+                    Some(grid),
                     Some(scrolled),
                 )
             }
@@ -597,6 +644,7 @@ mod linux {
             app,
             state,
             column_view_opt.as_ref(),
+            grid_view_opt.as_ref(),
             scrolled_opt.as_ref(),
         );
         if state.exit_policy == ExitPolicy::ExitAfterMeasurement
@@ -612,12 +660,14 @@ mod linux {
         app: &gtk4::Application,
         state: &Rc<MeasurementState>,
         column_view: Option<&gtk4::ColumnView>,
+        grid_view: Option<&GridView>,
         scrolled: Option<&gtk4::ScrolledWindow>,
     ) {
         let state_map = Rc::clone(state);
         let app_map = app.clone();
         let window_map = window.clone();
         let cv_map = column_view.cloned();
+        let gv_map = grid_view.cloned();
         let sw_map = scrolled.cloned();
 
         window.connect_map(move |win| {
@@ -636,12 +686,14 @@ mod linux {
             let state_paint = Rc::clone(&state_map);
             let app_paint = app_map.clone();
             let cv_paint = cv_map.clone();
+            let gv_paint = gv_map.clone();
             let sw_paint = sw_map.clone();
             clock.connect_after_paint(move |_| {
                 on_after_paint(
                     &state_paint,
                     &app_paint,
                     cv_paint.as_ref(),
+                    gv_paint.as_ref(),
                     sw_paint.as_ref(),
                 );
             });
@@ -674,11 +726,17 @@ mod linux {
         state: &Rc<MeasurementState>,
         app: &gtk4::Application,
         column_view: Option<&gtk4::ColumnView>,
+        grid_view: Option<&GridView>,
         scrolled: Option<&gtk4::ScrolledWindow>,
     ) {
         if !state.recorded.get() {
-            let needs_row_bind = state.doc.as_ref().is_some_and(|d| d.row_count() > 0);
-            if needs_row_bind && !state.saw_bound_row.get() {
+            let needs_rows = state.doc.as_ref().is_some_and(|d| d.row_count() > 0);
+            let saw_first = if let Some(grid) = grid_view {
+                grid.metrics_snapshot().paint_calls > 0
+            } else {
+                state.saw_bound_row.get()
+            };
+            if needs_rows && !saw_first {
                 return;
             }
 
@@ -711,8 +769,10 @@ mod linux {
                     }
                     return;
                 }
-                ScrollAction::VerticalLast | ScrollAction::HorizontalCol(_) => {
-                    schedule_scroll(state, app, column_view, scrolled);
+                ScrollAction::VerticalLast
+                | ScrollAction::HorizontalCol(_)
+                | ScrollAction::InteractionSmoke => {
+                    schedule_scroll(state, app, column_view, grid_view, scrolled);
                     return;
                 }
             }
@@ -722,7 +782,7 @@ mod linux {
             && state.scroll_requested.get()
             && !state.scroll_done.get()
         {
-            finalize_scroll_after_paint(state, app, scrolled);
+            finalize_scroll_after_paint(state, app, grid_view, scrolled);
         }
     }
 
@@ -730,22 +790,31 @@ mod linux {
         state: &Rc<MeasurementState>,
         app: &gtk4::Application,
         column_view: Option<&gtk4::ColumnView>,
+        grid_view: Option<&GridView>,
         scrolled: Option<&gtk4::ScrolledWindow>,
     ) {
-        let Some(cv) = column_view.cloned() else {
-            eprintln!("scroll requested without ColumnView");
+        if column_view.is_none() && grid_view.is_none() {
+            eprintln!("scroll requested without ColumnView or GridView");
             state.exit_code.set(1);
             app.quit();
             return;
-        };
+        }
+        let cv_opt = column_view.cloned();
+        let gv_opt = grid_view.cloned();
         let sw_opt = scrolled.cloned();
         let row_count = state.doc.as_ref().map_or(0, |d| d.row_count());
-        let last_row_index = u32::try_from(row_count.saturating_sub(1)).unwrap_or(u32::MAX);
+        let last_row_u64 = row_count.saturating_sub(1);
+        let last_row_u32 = u32::try_from(last_row_u64).unwrap_or(u32::MAX);
+        let total_cols = state.doc.as_ref().map_or(0, |d| d.total_columns());
         let st = Rc::clone(state);
 
         glib::idle_add_local_once(move || {
             if let Some(sw) = &sw_opt {
                 st.pre_scroll_h_val.set(sw.hadjustment().value());
+            }
+            if let Some(grid) = &gv_opt {
+                st.pre_scroll_paint_calls
+                    .set(grid.metrics_snapshot().paint_calls);
             }
             st.scroll_requested.set(true);
             st.scroll_started.set(Some(Instant::now()));
@@ -755,12 +824,17 @@ mod linux {
                 ScrollAction::VerticalLast => {
                     if row_count == 0 {
                         st.saw_last_row_bind.set(true);
-                    } else {
-                        cv.scroll_to(last_row_index, None, gtk4::ListScrollFlags::NONE, None);
+                    } else if let Some(grid) = &gv_opt {
+                        grid.scroll_to_row(last_row_u64);
+                    } else if let Some(cv) = &cv_opt {
+                        cv.scroll_to(last_row_u32, None, gtk4::ListScrollFlags::NONE, None);
                     }
                 }
                 ScrollAction::HorizontalCol(target_col) => {
-                    if let Ok(col_idx) = u32::try_from(target_col)
+                    if let Some(grid) = &gv_opt {
+                        grid.scroll_to_col(target_col);
+                    } else if let Some(cv) = &cv_opt
+                        && let Ok(col_idx) = u32::try_from(target_col)
                         && let Some(col_obj) = cv
                             .columns()
                             .item(col_idx)
@@ -773,37 +847,115 @@ mod linux {
                         sw.queue_draw();
                     }
                 }
+                ScrollAction::InteractionSmoke => {
+                    let ok = gv_opt
+                        .as_ref()
+                        .is_some_and(|grid| run_interaction_smoke(grid, last_row_u64, total_cols));
+                    st.interaction_ok.set(Some(ok));
+                }
             }
         });
     }
 
-    fn finalize_scroll_after_paint(
-        state: &Rc<MeasurementState>,
-        app: &gtk4::Application,
+    fn run_interaction_smoke(grid: &GridView, last_row_index: u64, total_cols: usize) -> bool {
+        let max_col = total_cols.saturating_sub(1);
+        let mut ok = grid.active_cell() == (0, 0);
+        ok &= grid.handle_key_action(gtk4::gdk::Key::Down, gtk4::gdk::ModifierType::empty());
+        ok &= grid.active_cell() == (1.min(last_row_index), 0);
+        ok &= grid.handle_key_action(gtk4::gdk::Key::Right, gtk4::gdk::ModifierType::empty());
+        ok &= grid.active_cell() == (1.min(last_row_index), 1.min(max_col));
+        ok &= grid.handle_key_action(gtk4::gdk::Key::End, gtk4::gdk::ModifierType::CONTROL_MASK);
+
+        let end_metrics = grid.metrics_snapshot();
+        let expected_prefix = if max_col == 0 {
+            format!("Row {}, Row:", last_row_index.saturating_add(1))
+        } else {
+            format!(
+                "Row {}, Column {max_col}:",
+                last_row_index.saturating_add(1)
+            )
+        };
+        ok &= end_metrics.active_row == last_row_index
+            && end_metrics.active_col == max_col
+            && end_metrics
+                .last_accessible_label
+                .starts_with(&expected_prefix);
+
+        for (key, mods) in [
+            (gtk4::gdk::Key::Up, gtk4::gdk::ModifierType::empty()),
+            (gtk4::gdk::Key::Left, gtk4::gdk::ModifierType::empty()),
+            (gtk4::gdk::Key::Page_Up, gtk4::gdk::ModifierType::empty()),
+            (gtk4::gdk::Key::Home, gtk4::gdk::ModifierType::CONTROL_MASK),
+            (gtk4::gdk::Key::Page_Down, gtk4::gdk::ModifierType::empty()),
+            (gtk4::gdk::Key::End, gtk4::gdk::ModifierType::CONTROL_MASK),
+        ] {
+            ok &= grid.handle_key_action(key, mods);
+        }
+        ok
+    }
+
+    fn is_scroll_complete(
+        state: &MeasurementState,
+        grid_view: Option<&GridView>,
         scrolled: Option<&gtk4::ScrolledWindow>,
-    ) {
+    ) -> bool {
         let row_count = state.doc.as_ref().map_or(0, |d| d.row_count());
-        match state.scroll_action {
-            ScrollAction::None => return,
-            ScrollAction::VerticalLast => {
-                if row_count > 0 && !state.saw_last_row_bind.get() {
-                    return;
-                }
+        let last_row = row_count.saturating_sub(1);
+        if let Some(grid) = grid_view {
+            let m = grid.metrics_snapshot();
+            if m.paint_calls <= state.pre_scroll_paint_calls.get() {
+                return false;
             }
+            return match state.scroll_action {
+                ScrollAction::None => true,
+                ScrollAction::VerticalLast | ScrollAction::InteractionSmoke => {
+                    row_count == 0 || m.max_painted_row >= last_row.saturating_sub(50)
+                }
+                ScrollAction::HorizontalCol(target_col) => {
+                    if let Some(sw) = scrolled {
+                        let hadj = sw.hadjustment();
+                        let can_scroll_h = hadj.upper() > hadj.page_size() && target_col > 0;
+                        if can_scroll_h && hadj.value() <= state.pre_scroll_h_val.get() {
+                            return false;
+                        }
+                    }
+                    row_count == 0 || m.max_painted_col >= target_col
+                }
+            };
+        }
+
+        match state.scroll_action {
+            ScrollAction::None | ScrollAction::InteractionSmoke => true,
+            ScrollAction::VerticalLast => row_count == 0 || state.saw_last_row_bind.get(),
             ScrollAction::HorizontalCol(target_col) => {
                 if let Some(sw) = scrolled {
                     let hadj = sw.hadjustment();
                     let can_scroll_h = hadj.upper() > hadj.page_size() && target_col > 0;
                     if can_scroll_h && hadj.value() <= state.pre_scroll_h_val.get() {
-                        return;
+                        return false;
                     }
-                    state.h_adj_stats.set(Some(HorizontalAdjStats {
-                        value: hadj.value(),
-                        upper: hadj.upper(),
-                        page_size: hadj.page_size(),
-                    }));
                 }
+                true
             }
+        }
+    }
+
+    fn finalize_scroll_after_paint(
+        state: &Rc<MeasurementState>,
+        app: &gtk4::Application,
+        grid_view: Option<&GridView>,
+        scrolled: Option<&gtk4::ScrolledWindow>,
+    ) {
+        if !is_scroll_complete(state, grid_view, scrolled) {
+            return;
+        }
+        if let Some(sw) = scrolled {
+            let hadj = sw.hadjustment();
+            state.h_adj_stats.set(Some(HorizontalAdjStats {
+                value: hadj.value(),
+                upper: hadj.upper(),
+                page_size: hadj.page_size(),
+            }));
         }
 
         let scroll_ms = state
@@ -910,6 +1062,30 @@ mod linux {
             ),
             None => String::new(),
         };
+        let grid_metrics = state
+            .grid_view
+            .borrow()
+            .as_ref()
+            .map(GridView::metrics_snapshot);
+        let grid_json = grid_metrics.as_ref().map_or_else(
+            || String::from(",\"cells_painted\":0,\"paint_calls\":0"),
+            |gm| {
+                format!(
+                    ",\"cells_painted\":{},\"paint_calls\":{},\"max_painted_row\":{},\"max_painted_col\":{},\"active_row\":{},\"active_col\":{},\"accessible_label\":\"{}\"",
+                    gm.cells_painted,
+                    gm.paint_calls,
+                    gm.max_painted_row,
+                    gm.max_painted_col,
+                    gm.active_row,
+                    gm.active_col,
+                    json_escape(&gm.last_accessible_label),
+                )
+            },
+        );
+        let interaction_json = state
+            .interaction_ok
+            .get()
+            .map_or_else(String::new, |ok| format!(",\"interaction_ok\":{ok}"));
         let post_scroll_json = match (state.scroll_ms.get(), state.post_scroll_mem.get()) {
             (Some(ms), Some(smem)) => {
                 let hadj_json = state.h_adj_stats.get().map_or_else(String::new, |stats| {
@@ -918,6 +1094,10 @@ mod linux {
                         stats.value, stats.upper, stats.page_size
                     )
                 });
+                let max_row = grid_metrics.as_ref().map_or_else(
+                    || u64::from(state.max_bound_row.get()),
+                    |gm| gm.max_painted_row,
+                );
                 format!(
                     ",\"scroll_ms\":{ms:.3},\"post_scroll_pss_bytes\":{},\"post_scroll_rss_bytes\":{},\"post_scroll_uss_bytes\":{},\"post_scroll_private_clean_bytes\":{},\"post_scroll_private_dirty_bytes\":{},\"post_scroll_shared_bytes\":{},\"scroll_max_bound_row\":{}{hadj_json}",
                     smem.pss_bytes,
@@ -926,13 +1106,13 @@ mod linux {
                     smem.private_clean_bytes,
                     smem.private_dirty_bytes,
                     smem.shared_bytes(),
-                    state.max_bound_row.get(),
+                    max_row,
                 )
             }
             _ => String::new(),
         };
         println!(
-            "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"gdk_debug_env\":\"{}\",\"renderer_actual\":\"{}\",\"bootstrap_mode\":\"{}\",\"bootstrap_signal\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}{}}}",
+            "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"gdk_debug_env\":\"{}\",\"renderer_actual\":\"{}\",\"bootstrap_mode\":\"{}\",\"bootstrap_signal\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}{}{}{}}}",
             state.baseline.as_str(),
             json_escape(&gsk_env),
             json_escape(&gdk_debug_env),
@@ -951,6 +1131,8 @@ mod linux {
             mem.uss_bytes(),
             mem.anonymous_bytes,
             state.bound_calls.get(),
+            grid_json,
+            interaction_json,
             post_trim_json,
             post_scroll_json,
         );

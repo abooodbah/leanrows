@@ -1,4 +1,8 @@
-//! Shared core document adapter and CLI parser for the Linux and macOS spikes.
+//! Shared core document adapter, virtual grid layout, and CLI parser for the Linux and macOS spikes.
+
+pub mod grid_layout;
+#[cfg(target_os = "linux")]
+pub mod grid_widget;
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -187,6 +191,59 @@ impl CsvDocument {
         self.cached_cell(row, data_col).unwrap_or_default()
     }
 
+    /// Ensures the decoded 128-row window covers `[first_row ..= last_row]` when the
+    /// visible span fits within `VIEWPORT_ROWS`.
+    pub fn ensure_window(&self, first_row: u64, last_row: u64) {
+        if self.row_count == 0 || first_row >= self.row_count {
+            return;
+        }
+        let clamped_last = last_row.min(self.row_count - 1).max(first_row);
+        let span = clamped_last - first_row + 1;
+        {
+            let cache = self.cache.borrow();
+            let cache_end = cache.first_row.saturating_add(cache.rows.len() as u64);
+            if first_row >= cache.first_row && clamped_last < cache_end {
+                return;
+            }
+        }
+
+        let window_len = VIEWPORT_ROWS as u64;
+        let slack = window_len.saturating_sub(span) / 2;
+        let window_start = first_row.saturating_sub(slack);
+        if let Ok(window) = load_window(&self.source, &self.index, window_start) {
+            *self.cache.borrow_mut() = window;
+        }
+    }
+
+    /// Passes pre-decoded fields (`0..data_columns`) for `row` to `f` without cloning strings.
+    pub fn with_data_row<R>(&self, row: u64, f: impl FnOnce(&[String]) -> R) -> R {
+        if row >= self.row_count {
+            return f(&[]);
+        }
+        {
+            let cache = self.cache.borrow();
+            if let Some(rel) = row.checked_sub(cache.first_row)
+                && let Ok(idx) = usize::try_from(rel)
+                && let Some(cells) = cache.rows.get(idx)
+            {
+                return f(cells);
+            }
+        }
+
+        let window_start = row.saturating_sub(16);
+        if let Ok(window) = load_window(&self.source, &self.index, window_start) {
+            *self.cache.borrow_mut() = window;
+        }
+        let cache = self.cache.borrow();
+        if let Some(rel) = row.checked_sub(cache.first_row)
+            && let Ok(idx) = usize::try_from(rel)
+            && let Some(cells) = cache.rows.get(idx)
+        {
+            return f(cells);
+        }
+        f(&[])
+    }
+
     fn cached_cell(&self, row: u64, data_col: usize) -> Option<String> {
         let cache = self.cache.borrow();
         let rel = row.checked_sub(cache.first_row)?;
@@ -329,6 +386,14 @@ mod tests {
         assert_eq!(doc.cell_text(0, 2), "quoted, value");
         assert_eq!(doc.cell_text(0, 3), "line1\nline2");
         assert_eq!(doc.cell_text(0, 4), "");
+        doc.ensure_window(0, 0);
+        let row_slice_len = doc.with_data_row(0, |cells| {
+            assert_eq!(cells[0], "alpha");
+            assert_eq!(cells[1], "quoted, value");
+            assert_eq!(cells[2], "line1\nline2");
+            cells.len()
+        });
+        assert_eq!(row_slice_len, 4);
         Ok(())
     }
 

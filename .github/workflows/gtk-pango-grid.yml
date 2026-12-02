@@ -1,0 +1,338 @@
+name: Linux GTK 4 Pango Virtual Grid Benchmark
+
+on:
+  push:
+    branches:
+      - port-spike-pango-grid
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gtk-pango-grid-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gtk-pango-grid:
+    name: Linux GTK 4 Pango virtual grid benchmark (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, Xvfb, and heaptrack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev xvfb dbus-x11 time heaptrack binutils
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+          cargo +1.97.1 --version
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Verify formatting, workspace tests, strict Clippy, and unsafe lint contracts
+        run: |
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 test --workspace --all-targets --locked
+          cargo +1.97.1 clippy -p leanrows-linux-bootstrap -p leanrows-core-probe -p leanrows-port-spike --no-deps --all-targets --locked -- -D warnings
+          cargo +1.97.1 check -p leanrows-core -p leanrows-app --all-targets --locked
+          grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-core/src/lib.rs
+          grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-app/src/main.rs
+          grep -Fq 'unsafe_code = "forbid"' Cargo.toml
+          grep -Fq '#![deny(unsafe_code)]' crates/leanrows-linux-bootstrap/src/lib.rs
+          if grep -rnE '\bunsafe\b' crates/leanrows-port-spike/src/grid_widget.rs crates/leanrows-port-spike/src/grid_layout.rs crates/leanrows-port-spike/src/lib.rs; then
+            echo "Unexpected unsafe in grid_widget/grid_layout/lib"
+            exit 1
+          fi
+
+      - name: Build release and debuginfo binaries
+        run: |
+          cargo +1.97.1 build --release --locked -p leanrows-port-spike --bin probe-gtk
+          RUSTFLAGS="-C debuginfo=2" cargo +1.97.1 build --release --locked \
+            --target-dir "$RUNNER_TEMP/prof-target" \
+            -p leanrows-port-spike --bin probe-gtk
+          mkdir -p "$RUNNER_TEMP/out/smaps" "$RUNNER_TEMP/out/profiles"
+          {
+            echo "=== /dev/dri ==="
+            ls -la /dev/dri 2>&1 || true
+            echo "=== dpkg versions ==="
+            dpkg-query -W -f='${Package} ${Version}\n' libgtk-4-1 libpango-1.0-0 libcairo2 libegl-mesa0
+            echo "=== ldd probe-gtk ==="
+            ldd ./target/release/probe-gtk
+            df -h "$RUNNER_TEMP"
+          } | tee "$RUNNER_TEMP/out/env.txt"
+
+      - name: Generate CSV fixtures (100k x 3..64, 1M x 64, 10M x 3, 20M+1 x 3)
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/gen_grid_fixtures.py"
+          import hashlib, os
+
+          rt = os.environ["RUNNER_TEMP"]
+
+          def write_shuffled(row_count, out_path, check_sha=None):
+              h = hashlib.sha256() if check_sha else None
+              with open(out_path, "wb", buffering=1 << 20) as out:
+                  rows = []
+                  for row in range(row_count):
+                      rows.append(b"%09d,row-%09d\r\n" % ((row * 97 + 13) % row_count, row))
+                      if len(rows) == 100_000:
+                          chunk = b"".join(rows)
+                          out.write(chunk)
+                          if h:
+                              h.update(chunk)
+                          rows = []
+                  if rows:
+                      chunk = b"".join(rows)
+                      out.write(chunk)
+                      if h:
+                          h.update(chunk)
+              if h:
+                  sha = h.hexdigest()
+                  assert sha == check_sha, f"sha mismatch: {sha}"
+              print(f"{out_path}: rows={row_count} cols=3 bytes={os.path.getsize(out_path)}")
+
+          write_shuffled(
+              10_000_000,
+              os.path.join(rt, "shuffled-10000000.csv"),
+              check_sha="168e3fc81f46574614aa8b69f32b5a2717e6c002bb33c622cbebce2f4c5c484e",
+          )
+          write_shuffled(20_000_001, os.path.join(rt, "shuffled-20000001.csv"))
+
+          def write_wide(row_count, data_cols, out_path):
+              with open(out_path, "wb", buffering=1 << 20) as out:
+                  buf = []
+                  for r in range(row_count):
+                      row_prefix = f"r{r}_c".encode("ascii")
+                      fields = [row_prefix + str(c).encode("ascii") for c in range(data_cols)]
+                      buf.append(b",".join(fields) + b"\r\n")
+                      if len(buf) == 20_000:
+                          out.write(b"".join(buf))
+                          buf = []
+                  if buf:
+                      out.write(b"".join(buf))
+              print(f"{out_path}: rows={row_count} data_cols={data_cols} total_cols={data_cols + 1} bytes={os.path.getsize(out_path)}")
+
+          for dcols in (2, 15, 31, 63):
+              write_wide(100_000, dcols, os.path.join(rt, f"wide_100k_{dcols + 1}cols.csv"))
+          write_wide(1_000_000, 63, os.path.join(rt, "wide_1m_64cols.csv"))
+          PY
+          python3 "$RUNNER_TEMP/gen_grid_fixtures.py"
+
+      - name: Run pango-grid scaling, scroll, smaps, heaptrack, and interaction checks
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/run_pango_grid.py"
+          import glob, json, os, re, statistics, subprocess, sys
+
+          rt = os.environ["RUNNER_TEMP"]
+          out_dir = os.path.join(rt, "out")
+          smaps_dir = os.path.join(out_dir, "smaps")
+          prof_dir = os.path.join(out_dir, "profiles")
+          rel_probe = "./target/release/probe-gtk"
+          prof_probe = os.path.join(rt, "prof-target/release/probe-gtk")
+
+          def run_measured(cmd, strip_gtk_env=True, timeout=150):
+              env = os.environ.copy()
+              if strip_gtk_env:
+                  for k in ("GSK_RENDERER", "GDK_DEBUG", "GTK_A11Y", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER"):
+                      env.pop(k, None)
+              tpath = os.path.join(rt, "time_tmp.txt")
+              if os.path.exists(tpath):
+                  os.remove(tpath)
+              full_cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "dbus-run-session", "--",
+                  "/usr/bin/time", "-v", "-o", tpath,
+                  *cmd,
+              ]
+              p = subprocess.run(full_cmd, env=env, capture_output=True, text=True, timeout=timeout)
+              if p.returncode != 0:
+                  return {"error": f"rc={p.returncode}", "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+              lines = [ln for ln in p.stdout.splitlines() if ln.strip().startswith("{")]
+              if not lines:
+                  return {"error": "missing_json", "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+              data = json.loads(lines[-1])
+              if os.path.exists(tpath):
+                  with open(tpath, "r", encoding="utf-8", errors="replace") as tf:
+                      m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", tf.read())
+                      data["time_peak_rss_bytes"] = int(m.group(1)) * 1024 if m else None
+              return data
+
+          def fmt_mib(vals):
+              if not vals:
+                  return "n/a"
+              m = statistics.median(vals) / 1048576.0
+              return f"{m:.2f} ({min(vals)/1048576.0:.2f}..{max(vals)/1048576.0:.2f})"
+
+          def fmt_ms(vals):
+              if not vals:
+                  return "n/a"
+              return f"{statistics.median(vals):.2f} ({min(vals):.2f}..{max(vals):.2f})"
+
+          def fmt_int(vals):
+              if not vals:
+                  return "n/a"
+              return f"{int(statistics.median(vals))} ({min(vals)}..{max(vals)})"
+
+          groups = []
+          had_error = False
+
+          def record(category, label, runs, smaps_file=None):
+              global had_error
+              ok = [r for r in runs if "error" not in r]
+              if len(ok) != len(runs):
+                  had_error = True
+              groups.append({"category": category, "label": label, "runs": runs, "smaps_file": smaps_file})
+              if not ok:
+                  print(f"ERROR [{category}] {label}: {runs[0]}")
+                  return
+              pss = fmt_mib([r["pss_bytes"] for r in ok])
+              rss = fmt_mib([r["rss_bytes"] for r in ok])
+              uss = fmt_mib([r["uss_bytes"] for r in ok])
+              pd = fmt_mib([r["private_dirty_bytes"] for r in ok])
+              peak = fmt_mib([r["time_peak_rss_bytes"] for r in ok if r.get("time_peak_rss_bytes") is not None])
+              post = [r["post_trim_pss_bytes"] for r in ok if r.get("post_trim_pss_bytes") is not None]
+              post_s = fmt_mib(post) if post else "-"
+              scan_s = fmt_ms([r["scan_ms"] for r in ok])
+              first_s = fmt_ms([r["first_rows_ms"] for r in ok])
+              cells_s = fmt_int([r["cells_painted"] for r in ok])
+              paints_s = fmt_int([r["paint_calls"] for r in ok])
+              actual = ok[0]["renderer_actual"]
+              boot = f"{ok[0]['bootstrap_mode']}/{ok[0]['bootstrap_signal']}"
+              print(f"[{category}] {label} | ren={actual} boot={boot} | cols={ok[0]['columns']} | PSS={pss} | PostTrim={post_s} | RSS={rss} | USS={uss} | PD={pd} | Peak={peak} | cells={cells_s} paints={paints_s} | scan={scan_s} | first={first_s}")
+
+          print("=== 1. PANGO-GRID COLUMN SWEEP (100k rows, --bootstrap-auto, default a11y) ===")
+          for total_cols in (3, 16, 32, 64):
+              fpath = os.path.join(rt, f"wide_100k_{total_cols}cols.csv")
+              runs = [
+                  run_measured([rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "90"])
+                  for _ in range(5)
+              ]
+              sname = f"pango_grid_100k_{total_cols}cols.json"
+              run_measured([rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "90", "--dump-smaps", os.path.join(smaps_dir, sname)])
+              record("pango-100k", f"100k x {total_cols} cols (pango-grid)", runs, sname)
+
+          # Assert libLLVM=0 on 100k x 64
+          with open(os.path.join(smaps_dir, "pango_grid_100k_64cols.json"), "r", encoding="utf-8") as sf:
+              s64 = json.load(sf)
+          llvm64 = s64.get("groups", {}).get("libLLVM", {}).get("rss_bytes", 0)
+          print(f"ASSERT 100k x 64 libLLVM_rss={llvm64} B, [heap]={s64['groups'].get('[heap]', {}).get('rss_bytes', 0)/1048576:.2f} MiB")
+          assert llvm64 == 0, f"Expected libLLVM=0, got {llvm64}"
+
+          print("\n=== 2. ROW-SCALE CONFIRMATION (1M x 64, 10M x 3, 20M+1 x 3) ===")
+          scale_fixtures = [
+              ("1m_64cols", "1M x 64 cols (pango-grid)", os.path.join(rt, "wide_1m_64cols.csv")),
+              ("10m_3cols", "10M x 3 cols (pango-grid)", os.path.join(rt, "shuffled-10000000.csv")),
+              ("20m1_3cols", "20M+1 x 3 cols (pango-grid)", os.path.join(rt, "shuffled-20000001.csv")),
+          ]
+          for tag, label, fpath in scale_fixtures:
+              runs = [
+                  run_measured([rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "120"], timeout=150)
+                  for _ in range(5)
+              ]
+              sname = f"pango_grid_{tag}.json"
+              run_measured([rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--trim-after-first-paint", "--exit-after-first-rows", "--timeout-secs", "120", "--dump-smaps", os.path.join(smaps_dir, sname)], timeout=150)
+              record("pango-scale", label, runs, sname)
+              assert all("error" not in r for r in runs), runs
+              assert runs[0]["bootstrap_mode"] == "CairoNoGl", runs[0]
+              assert runs[0]["renderer_actual"] == "GskCairoRenderer", runs[0]
+
+          print("\n=== 3. SCROLL LATENCY & POST-SCROLL MEMORY ===")
+          scroll_results = []
+          v_targets = [
+              ("100k_x_64", os.path.join(rt, "wide_100k_64cols.csv")),
+              ("1m_x_64", os.path.join(rt, "wide_1m_64cols.csv")),
+              ("20m1_x_3", os.path.join(rt, "shuffled-20000001.csv")),
+          ]
+          for tag, fpath in v_targets:
+              sv = run_measured(
+                  [rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--scroll-to-last", "--timeout-secs", "120",
+                   "--dump-smaps", os.path.join(smaps_dir, f"pango_scroll_v_{tag}.json")],
+                  timeout=150,
+              )
+              scroll_results.append({"kind": "vertical", "fixture": tag, "result": sv})
+              print(f"SCROLL-V {tag}: ok={'error' not in sv} pre_pss={sv.get('pss_bytes',0)/1048576:.2f} post_pss={sv.get('post_scroll_pss_bytes',0)/1048576:.2f} post_rss={sv.get('post_scroll_rss_bytes',0)/1048576:.2f} scroll_ms={sv.get('scroll_ms')} max_row={sv.get('scroll_max_bound_row')} cells={sv.get('cells_painted')} paints={sv.get('paint_calls')}")
+              if "error" in sv:
+                  had_error = True
+
+          for tag, fpath in [("100k_x_64", os.path.join(rt, "wide_100k_64cols.csv")), ("1m_x_64", os.path.join(rt, "wide_1m_64cols.csv"))]:
+              sh = run_measured(
+                  [rel_probe, "--baseline", "pango-grid", fpath, "--bootstrap-auto", "--scroll-to-col", "63", "--timeout-secs", "120",
+                   "--dump-smaps", os.path.join(smaps_dir, f"pango_scroll_h_{tag}.json")],
+                  timeout=150,
+              )
+              scroll_results.append({"kind": "horizontal", "fixture": tag, "result": sh})
+              print(f"SCROLL-H {tag}: ok={'error' not in sh} pre_pss={sh.get('pss_bytes',0)/1048576:.2f} post_pss={sh.get('post_scroll_pss_bytes',0)/1048576:.2f} post_rss={sh.get('post_scroll_rss_bytes',0)/1048576:.2f} scroll_ms={sh.get('scroll_ms')} max_col={sh.get('max_painted_col')} h_val={sh.get('h_adj_value')} h_upper={sh.get('h_adj_upper')} h_page={sh.get('h_adj_page_size')}")
+              if "error" in sh or sh.get("h_adj_value", 0.0) <= 0.0:
+                  had_error = True
+
+          print("\n=== 4. HEADLESS INTERACTION SMOKE TEST (100k x 64) ===")
+          smoke_int = run_measured(
+              [rel_probe, "--baseline", "pango-grid", os.path.join(rt, "wide_100k_64cols.csv"),
+               "--bootstrap-auto", "--trim-after-first-paint", "--interaction-smoke", "--timeout-secs", "90",
+               "--dump-smaps", os.path.join(smaps_dir, "pango_interaction_100k_64cols.json")],
+          )
+          print("INTERACTION SMOKE:", json.dumps(smoke_int))
+          assert smoke_int.get("interaction_ok") is True, smoke_int
+          assert smoke_int.get("active_row") == 99999 and smoke_int.get("active_col") == 63, smoke_int
+          assert smoke_int.get("accessible_label", "").startswith("Row 100000, Column 63:"), smoke_int
+
+          print("\n=== 5. HEAPTRACK ON 100k x 64 (pango-grid, default a11y) ===")
+          hbase = os.path.join(prof_dir, "heaptrack_pango_100k_64cols")
+          clean_env = {k: v for k, v in os.environ.items()
+                       if k not in ("GSK_RENDERER", "GDK_DEBUG", "GTK_A11Y", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER")}
+          hp_run = subprocess.run(
+              ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "dbus-run-session", "--",
+               "heaptrack", "-o", hbase, prof_probe, "--baseline", "pango-grid",
+               os.path.join(rt, "wide_100k_64cols.csv"), "--bootstrap-auto", "--exit-after-first-rows", "--timeout-secs", "120"],
+              env=clean_env, capture_output=True, text=True, timeout=180,
+          )
+          print(f"HEAPTRACK pango_100k_64cols: rc={hp_run.returncode}")
+          if hp_run.returncode != 0:
+              had_error = True
+              print(hp_run.stdout, hp_run.stderr[:500])
+          for cand in sorted(glob.glob(hbase + ".*")):
+              if cand.endswith(".txt"):
+                  continue
+              hp = subprocess.run(["heaptrack_print", "-T", "-p", "-a", "-l", "-n", "40", cand],
+                                  capture_output=True, text=True, timeout=60)
+              with open(os.path.join(prof_dir, "heaptrack_pango_100k_64cols.txt"), "w", encoding="utf-8") as hf:
+                  hf.write(hp.stdout + "\nSTDERR:\n" + hp.stderr)
+
+          with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8") as rf:
+              json.dump({"groups": groups, "scroll": scroll_results, "interaction": smoke_int}, rf, indent=2)
+
+          sys.exit(1 if had_error else 0)
+          PY
+          set -o pipefail
+          python3 -u "$RUNNER_TEMP/run_pango_grid.py" | tee "$RUNNER_TEMP/out/suite-summary.txt"
+
+      - name: Summarize smaps outputs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/smaps"
+          python3 - <<'PY' > "$RUNNER_TEMP/out/smaps_summary.txt"
+          import glob, json, os
+          sdir = os.path.join(os.environ["RUNNER_TEMP"], "out/smaps")
+          for p in sorted(glob.glob(os.path.join(sdir, "*.json"))):
+              d = json.load(open(p, "r", encoding="utf-8"))
+              m = d["rollup"]
+              print(f"\n=== {os.path.basename(p)} | RSS={m['rss_bytes']/1048576:.2f} PSS={m['pss_bytes']/1048576:.2f} USS={m['uss_bytes']/1048576:.2f} (PC={m['private_clean_bytes']/1048576:.2f} PD={m['private_dirty_bytes']/1048576:.2f}) Shrd={m['shared_bytes']/1048576:.2f} ===")
+              for gname, g in sorted(d["groups"].items(), key=lambda kv: -kv[1]["rss_bytes"]):
+                  print(f"  {gname:<42} | RSS={g['rss_bytes']/1048576:6.2f} PSS={g['pss_bytes']/1048576:6.2f} USS={g['uss_bytes']/1048576:6.2f} PC={g['private_clean_bytes']/1048576:5.2f} PD={g['private_dirty_bytes']/1048576:5.2f} Sh={g['shared_bytes']/1048576:5.2f}")
+          PY
+
+      - name: Upload Pango grid artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gtk-pango-grid-results
+          path: ${{ runner.temp }}/out
+          retention-days: 7
