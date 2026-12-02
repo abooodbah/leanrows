@@ -3205,4 +3205,156 @@ mod tests {
         assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
         Ok(())
     }
+
+    #[test]
+    fn utf8_cell_encoding_projects_bounded_cells_without_utf16_payload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let long_field = "😀".repeat(300);
+        let csv_bytes = format!("alpha,beta,\"l1\nl2\"\n{long_field},gamma,omega\n");
+        let csv = TempFixture::file("csv", csv_bytes.as_bytes())?;
+        let token = CancellationToken::new();
+        let (mut engine, first) = DocumentEngine::open_sheet_with_options(
+            csv.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf8,
+            crate::platform::portable_platform(),
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        assert_eq!(first.cell(0, 1), None);
+
+        let rows = first.into_rows();
+        let first_cells = rows[0]
+            .cells
+            .iter()
+            .map(|cell| match cell {
+                super::EncodedCell::Utf8(text) => Ok(text.as_ref()),
+                super::EncodedCell::Utf16(_) => Err(io::Error::other("unexpected UTF-16 cell")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(first_cells, vec!["1", "alpha", "beta", r"l1\nl2"]);
+
+        let long_cell = match &rows[1].cells[1] {
+            super::EncodedCell::Utf8(text) => text.as_ref(),
+            super::EncodedCell::Utf16(_) => return Err("unexpected UTF-16 cell".into()),
+        };
+        assert!(long_cell.len() <= MAX_PREVIEW_UTF16_UNITS);
+        assert!(long_cell.ends_with(" ..."));
+
+        let mut hidden = crate::columns::HiddenColumns::NONE;
+        assert!(hidden.hide(2, 3));
+        engine.set_hidden_columns(hidden);
+        let masked = engine.snapshot(0, &token, token.snapshot())?.into_rows();
+        assert!(matches!(&masked[0].cells[2], super::EncodedCell::Utf8(s) if s.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn platform_hooks_enforce_volume_and_handle_identity_contracts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct RemoteVolumePlatform;
+
+        impl crate::platform::PlatformHooks for RemoteVolumePlatform {
+            fn ensure_local_volume(&self, _path: &Path) -> Result<(), DocumentEngineError> {
+                Err(DocumentEngineError::RemotePathUnsupported)
+            }
+        }
+
+        #[derive(Debug)]
+        struct RotatingIdentityPlatform {
+            rotate: std::sync::atomic::AtomicBool,
+            lose_evidence: bool,
+        }
+
+        impl crate::platform::PlatformHooks for RotatingIdentityPlatform {
+            fn capture_handle_fingerprint(
+                &self,
+                file: &std::fs::File,
+            ) -> io::Result<Option<leanrows_core::SourceFingerprint>> {
+                let changed = self.rotate.load(Ordering::Acquire);
+                if self.lose_evidence && changed {
+                    return Ok(None);
+                }
+                let size = file.metadata()?.len();
+                let object = if changed { 2 } else { 1 };
+                Ok(Some(leanrows_core::SourceFingerprint::with_evidence(
+                    size,
+                    Some(leanrows_core::SourceIdentity::new(1, object)),
+                    None,
+                )))
+            }
+        }
+
+        let fixture = TempFixture::file("log", b"row1\nrow2\n")?;
+        let token = CancellationToken::new();
+
+        let remote: std::sync::Arc<dyn crate::platform::PlatformHooks> =
+            std::sync::Arc::new(RemoteVolumePlatform);
+        assert!(matches!(
+            DocumentEngine::open_sheet_with_options(
+                fixture.path(),
+                OpenChoices::default(),
+                super::CellEncoding::Utf16,
+                remote,
+                &token,
+                token.snapshot(),
+            ),
+            Err(DocumentEngineError::RemotePathUnsupported)
+        ));
+
+        let rotating = std::sync::Arc::new(RotatingIdentityPlatform {
+            rotate: std::sync::atomic::AtomicBool::new(false),
+            lose_evidence: false,
+        });
+        let rotating_hook: std::sync::Arc<dyn crate::platform::PlatformHooks> =
+            std::sync::Arc::clone(&rotating) as _;
+        let (engine, _) = DocumentEngine::open_sheet_with_options(
+            fixture.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf16,
+            rotating_hook,
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        rotating.rotate.store(true, Ordering::Release);
+        assert!(matches!(
+            engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::IdentityChanged,
+                ..
+            })
+        ));
+        assert!(matches!(
+            engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+
+        let losing = std::sync::Arc::new(RotatingIdentityPlatform {
+            rotate: std::sync::atomic::AtomicBool::new(false),
+            lose_evidence: true,
+        });
+        let losing_hook: std::sync::Arc<dyn crate::platform::PlatformHooks> =
+            std::sync::Arc::clone(&losing) as _;
+        let (losing_engine, _) = DocumentEngine::open_sheet_with_options(
+            fixture.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf16,
+            losing_hook,
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        losing.rotate.store(true, Ordering::Release);
+        assert!(matches!(
+            losing_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::EvidenceLost,
+                ..
+            })
+        ));
+        Ok(())
+    }
 }

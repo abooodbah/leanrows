@@ -321,4 +321,21 @@ mod tests {
             "Row 7; Column 1: alpha; Column 2: (empty); Column 3: omega"
         );
     }
+
+    #[test]
+    fn utf8_cell_and_preview_names_match_semantic_format() {
+        let mut hidden = crate::columns::HiddenColumns::NONE;
+        assert!(hidden.hide(2, 3));
+        let visible = AccessibleName::from_visible_utf8_cells(6, ["alpha", "", "omega"], hidden);
+        assert_eq!(decoded(&visible), "Row 7; Column 1: alpha; Column 3: omega");
+
+        let all = AccessibleName::from_utf8_cells(0, ["", "value"]);
+        assert_eq!(decoded(&all), "Row 1; Column 1: (empty); Column 2: value");
+
+        let preview = AccessibleName::from_preview_utf8(2, "line1");
+        assert_eq!(decoded(&preview), "Row 3; Preview: line1");
+
+        let empty_preview = AccessibleName::from_preview_utf8(2, "");
+        assert_eq!(decoded(&empty_preview), "Row 3; Preview: (empty)");
+    }
 }

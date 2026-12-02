@@ -3621,4 +3621,67 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         Ok(())
     }
+
+    #[test]
+    fn utf8_worker_and_platform_disk_check_cover_display_and_short_space()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct LowSpacePlatform;
+
+        impl crate::platform::PlatformHooks for LowSpacePlatform {
+            fn free_disk_bytes(&self, _directory: &Path) -> io::Result<u64> {
+                Ok(1024)
+            }
+        }
+
+        let fixture = TempFixture::file("csv", b"b,2\na,1\n")?;
+        let platform: Arc<dyn crate::platform::PlatformHooks> = Arc::new(LowSpacePlatform);
+        let worker = Worker::start_with_platform(
+            Arc::new(|| {}),
+            crate::document_engine::CellEncoding::Utf8,
+            platform,
+        )?;
+        let _serial = worker.submit_path(fixture.path().to_path_buf());
+        let complete = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(complete.cache.cell_utf8(0, 0), Some("1"));
+        assert_eq!(complete.cache.cell_utf8(0, 1), Some("b"));
+        assert_eq!(complete.cache.cell_utf8(0, 2), Some("2"));
+        let name = complete
+            .cache
+            .accessible_name(0)
+            .map(crate::AccessibleName::as_utf16)
+            .unwrap_or_default();
+        assert_eq!(
+            String::from_utf16_lossy(&name[..name.len().saturating_sub(1)]),
+            "Row 1; Column 1: b; Column 2: 2"
+        );
+
+        let sort_serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sort_event = loop {
+            if let Some(event) = worker.poll()
+                && event.sort.as_ref().is_some_and(|state| {
+                    state.serial == sort_serial
+                        && state.phase == leanrows_core::SortPhase::Cancelled
+                        && state.error.is_some()
+                })
+            {
+                break event;
+            }
+            if Instant::now() > deadline {
+                return Err("sort space refusal timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let error_message = sort_event
+            .sort
+            .and_then(|state| state.error)
+            .unwrap_or_default();
+        assert!(error_message.contains("free") || error_message.contains("needs"));
+        Ok(())
+    }
 }
