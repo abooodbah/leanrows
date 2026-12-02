@@ -222,7 +222,7 @@ jobs:
           med_auto_pss = statistics.median([r["pss_bytes"] for r in auto_runs])
           with open(auto_smap, "r", encoding="utf-8") as sf:
               smap_data = json.load(sf)
-          llvm_bytes = sum(g["rss_bytes"] for g in smap_data.get("groups", []) if g.get("group") == "libLLVM")
+          llvm_bytes = smap_data.get("groups", {}).get("libLLVM", {}).get("rss_bytes", 0)
           print(f"PART B ASSERT: bootstrap_mode={auto_runs[0]['bootstrap_mode']} signal={auto_runs[0]['bootstrap_signal']} renderer={auto_runs[0]['renderer_actual']} med_pss={med_auto_pss/1048576.0:.2f} MiB libLLVM_rss={llvm_bytes} B")
           assert auto_runs[0]["bootstrap_mode"] == "CairoNoGl", auto_runs[0]
           assert auto_runs[0]["renderer_actual"] == "GskCairoRenderer", auto_runs[0]
@@ -361,7 +361,8 @@ jobs:
 
           sys.exit(1 if had_error else 0)
           PY
-          python3 "$RUNNER_TEMP/run_wide_and_bootstrap.py" | tee "$RUNNER_TEMP/out/suite-summary.txt"
+          set -o pipefail
+          python3 -u "$RUNNER_TEMP/run_wide_and_bootstrap.py" | tee "$RUNNER_TEMP/out/suite-summary.txt"
 
       - name: Summarize smaps and heaptrack outputs
         if: always()
@@ -374,8 +375,8 @@ jobs:
               d = json.load(open(p, "r", encoding="utf-8"))
               m = d["rollup"]
               print(f"\n=== {os.path.basename(p)} | RSS={m['rss_bytes']/1048576:.2f} PSS={m['pss_bytes']/1048576:.2f} USS={m['uss_bytes']/1048576:.2f} (PC={m['private_clean_bytes']/1048576:.2f} PD={m['private_dirty_bytes']/1048576:.2f}) Shrd={m['shared_bytes']/1048576:.2f} ===")
-              for g in d["groups"]:
-                  print(f"  {g['group']:<42} | RSS={g['rss_bytes']/1048576:6.2f} PSS={g['pss_bytes']/1048576:6.2f} USS={g['uss_bytes']/1048576:6.2f} PC={g['private_clean_bytes']/1048576:5.2f} PD={g['private_dirty_bytes']/1048576:5.2f} Sh={g['shared_bytes']/1048576:5.2f}")
+              for gname, g in sorted(d["groups"].items(), key=lambda kv: -kv[1]["rss_bytes"]):
+                  print(f"  {gname:<42} | RSS={g['rss_bytes']/1048576:6.2f} PSS={g['pss_bytes']/1048576:6.2f} USS={g['uss_bytes']/1048576:6.2f} PC={g['private_clean_bytes']/1048576:5.2f} PD={g['private_dirty_bytes']/1048576:5.2f} Sh={g['shared_bytes']/1048576:5.2f}")
           PY
 
       - name: Upload 64-col scaling and bootstrap artifacts
