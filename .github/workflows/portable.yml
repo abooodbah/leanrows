@@ -1,0 +1,72 @@
+name: Portable crates (Linux and macOS)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Portable crates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-15
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+          cargo +1.97.1 --version
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo +1.97.1 fmt --all -- --check
+
+      - name: Run workspace tests
+        run: cargo +1.97.1 test --workspace --all-targets --locked
+
+      - name: Build the release application and architecture probe
+        run: cargo +1.97.1 build --release --locked -p leanrows-app -p leanrows-spike
+
+      - name: Verify non-Windows shell stub on document smoke
+        run: |
+          set +e
+          ./target/release/leanrows --document-smoke-test tests/fixtures/document-smoke.csv >"$RUNNER_TEMP/smoke.out" 2>"$RUNNER_TEMP/smoke.err"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/smoke.err" >&2
+          if [ "$status" -eq 0 ]; then
+            echo "Expected non-zero exit from non-Windows shell stub, got 0" >&2
+            exit 1
+          fi
+          if [ -s "$RUNNER_TEMP/smoke.out" ]; then
+            echo "Unexpected stdout from non-Windows shell stub:" >&2
+            cat "$RUNNER_TEMP/smoke.out" >&2
+            exit 1
+          fi
+          grep -Fq "the leanrows-win32 shell is available only on Windows" "$RUNNER_TEMP/smoke.err"
+
+      - name: Run strict Clippy
+        run: cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
