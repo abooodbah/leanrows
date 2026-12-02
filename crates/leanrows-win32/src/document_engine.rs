@@ -6,6 +6,7 @@
 
 use core::fmt;
 use std::cell::{Cell, RefCell};
+#[cfg_attr(not(windows), allow(unused_imports))]
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -2035,6 +2036,7 @@ fn ensure_local_volume(path: &Path) -> Result<(), DocumentEngineError> {
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
 fn ensure_local_volume(_path: &Path) -> Result<(), DocumentEngineError> {
     Ok(())
 }
