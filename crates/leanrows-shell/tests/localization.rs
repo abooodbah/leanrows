@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use leanrows_win32::AccessibleName;
-use leanrows_win32::localization::{
+use leanrows_shell::AccessibleName;
+use leanrows_shell::localization::{
     Language, LanguageSetting, MESSAGE_KEYS, strings_for, system_language, translate_message_for,
 };
 
@@ -603,6 +603,10 @@ fn source_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
+fn win32_source_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../leanrows-win32/src")
+}
+
 /// The shipped code of one file: comments and `#[cfg(test)]` modules out.
 fn shipped_code(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -645,8 +649,9 @@ fn shipped_code(path: &Path) -> String {
 
 fn native_sources() -> Vec<PathBuf> {
     let root = source_root();
-    let mut files = vec![root.join("native.rs"), root.join("shortcuts.rs")];
-    if let Ok(entries) = std::fs::read_dir(root.join("native")) {
+    let win32 = win32_source_root();
+    let mut files = vec![win32.join("native.rs"), root.join("shortcuts.rs")];
+    if let Ok(entries) = std::fs::read_dir(win32.join("native")) {
         let mut more: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
@@ -781,7 +786,7 @@ fn native_controls_menus_and_dialogs_take_their_text_from_the_tables() {
     if shortcuts.contains("row(\"") {
         bare.push("shortcuts.rs: a shortcut row names its group or action in English".to_owned());
     }
-    let theme = shipped_code(&source_root().join("native").join("theme.rs"));
+    let theme = shipped_code(&win32_source_root().join("native").join("theme.rs"));
     for label in ["=> \"System\"", "=> \"Light\"", "=> \"Dark\"", "\"Theme: {"] {
         if theme.contains(label) {
             bare.push(format!("theme.rs: {label}"));
@@ -799,8 +804,7 @@ fn native_controls_menus_and_dialogs_take_their_text_from_the_tables() {
 #[test]
 fn english_messages_are_message_templates() {
     let mut code = String::new();
-    let root = source_root();
-    let mut stack = vec![root.clone()];
+    let mut stack = vec![source_root(), win32_source_root()];
     while let Some(directory) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
@@ -837,7 +841,7 @@ fn english_messages_are_message_templates() {
 #[test]
 fn row_names_follow_the_language_shown() {
     let name = |language: Language| {
-        leanrows_win32::localization::set_current(language);
+        leanrows_shell::localization::set_current(language);
         let units = AccessibleName::compose(6, &[]).as_utf16().to_vec();
         String::from_utf16_lossy(&units[..units.len().saturating_sub(1)])
     };
@@ -856,7 +860,7 @@ fn row_names_follow_the_language_shown() {
 fn every_key_is_used_by_the_interface() {
     let mut code = String::new();
     let root = source_root();
-    let mut stack = vec![root.clone()];
+    let mut stack = vec![root.clone(), win32_source_root()];
     while let Some(directory) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;

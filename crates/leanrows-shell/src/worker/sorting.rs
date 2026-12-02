@@ -3,10 +3,6 @@
     reason = "private worker extension shares the worker's document and mailbox types"
 )]
 use super::*;
-#[cfg(windows)]
-use crate::native::free_disk_bytes;
-#[cfg(not(windows))]
-use crate::native_stub::free_disk_bytes;
 use leanrows_core::TextEncoding;
 /// Prepares the sort folder and removes stale sort data once per process.
 ///
@@ -176,9 +172,12 @@ fn check_space_for(
             .disk_limit()
             .saturating_sub(resources.disk_bytes()),
         resources.disk_limit(),
-        // If Windows cannot report free space, the sort still runs and fails
-        // cleanly should the drive fill.
-        free_disk_bytes(directory).unwrap_or(u64::MAX),
+        // If the platform cannot report free space, the sort still runs and
+        // fails cleanly should the drive fill.
+        runtime
+            .platform
+            .free_disk_bytes(directory)
+            .unwrap_or(u64::MAX),
     )
 }
 

@@ -6,39 +6,22 @@
 //! the private `native` module, whose module-level lint exception is deliberate
 //! and narrow.
 
-#[cfg_attr(not(windows), allow(dead_code))]
-mod accessibility;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod columns;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod document_engine;
-pub mod localization;
-mod mailbox;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod model;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod native;
 #[cfg(not(windows))]
 mod native_stub;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod scroll;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod shortcuts;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod sort_coordinator;
-pub mod update;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod worker;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod zoom;
+
+pub use leanrows_shell::{
+    AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache,
+    MAX_ACCESSIBLE_NAME_UTF16_UNITS, MailboxClosed, SendOutcome, SlidingRowWindow, localization,
+    update,
+};
+#[cfg_attr(not(windows), allow(unused_imports))]
+use leanrows_shell::{columns, document_engine, scroll, shortcuts, sort_coordinator, worker, zoom};
 
 use std::fmt;
 use std::path::PathBuf;
-
-pub use accessibility::{AccessibleName, MAX_ACCESSIBLE_NAME_UTF16_UNITS};
-pub use mailbox::{CoalescingMailbox, MailboxClosed, SendOutcome};
-pub use model::{CachedRow, DisplayCell, ImmutableRowCache, SlidingRowWindow};
 
 /// Options used to start the native shell.
 #[derive(Debug, Default)]

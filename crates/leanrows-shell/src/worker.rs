@@ -17,16 +17,16 @@ use leanrows_core::{
     QuerySessionConfig, QueryStepStatus, recover_stale_query_files,
 };
 
+use crate::AccessibleName;
 use crate::columns::HiddenColumns;
 use crate::document_engine::{
-    DocumentEncoding, DocumentEngine, DocumentEngineError, DocumentProgress, DocumentQuerySource,
-    DocumentScanStatus, DocumentSeparator, OpenChoices, SheetChoice, UiColumnKind, UiColumnLayout,
-    UiRowSnapshot,
+    CellEncoding, DocumentEncoding, DocumentEngine, DocumentEngineError, DocumentProgress,
+    DocumentQuerySource, DocumentScanStatus, DocumentSeparator, OpenChoices, SheetChoice,
+    UiColumnKind, UiColumnLayout, UiRowSnapshot,
 };
+use crate::platform::{PlatformHooks, portable_platform};
 use crate::sort_coordinator::{SortCoordinator, SortPermit};
-use crate::{
-    AccessibleName, CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome,
-};
+use crate::{CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome};
 use leanrows_core::{
     SortConfig, SortPhase, SortRequest, SortSession, SortedOrder, TextEncoding, XlsxSortSession,
 };
@@ -42,7 +42,9 @@ const QUERY_RECOVERY_LOCK: &str = ".recovery.lock";
 const QUERY_ACTIVE_MARKER_PREFIX: &str = ".active-v1-";
 const QUERY_ACTIVE_MARKER_SUFFIX: &str = ".lock";
 const QUERY_MARKER_CREATE_ATTEMPTS: usize = 64;
+#[cfg_attr(not(windows), allow(dead_code))]
 const QUERY_STARTUP_LOCK_ATTEMPTS: usize = 1_000;
+#[cfg_attr(not(windows), allow(dead_code))]
 const QUERY_STARTUP_LOCK_RETRY: Duration = Duration::from_millis(5);
 static NEXT_QUERY_ACTIVE_MARKER: AtomicU64 = AtomicU64::new(1);
 
@@ -56,22 +58,24 @@ struct OpenCommand {
 
 /// The visible worksheets of an open workbook and the one shown.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WorkerSheets {
-    pub(crate) choices: Vec<SheetChoice>,
+pub struct WorkerSheets {
+    pub choices: Vec<SheetChoice>,
     /// Workbook index of the shown sheet.
-    pub(crate) current: usize,
+    pub current: usize,
 }
 
 impl WorkerSheets {
     /// Position of the shown sheet among the choices.
-    pub(crate) fn position(&self) -> Option<usize> {
+    #[must_use]
+    pub fn position(&self) -> Option<usize> {
         self.choices
             .iter()
             .position(|choice| choice.index == self.current)
     }
 
     /// Workbook index of the next (or previous) visible sheet, wrapping.
-    pub(crate) fn adjacent(&self, forward: bool) -> Option<usize> {
+    #[must_use]
+    pub fn adjacent(&self, forward: bool) -> Option<usize> {
         let count = self.choices.len();
         if count < 2 {
             return None;
@@ -103,14 +107,14 @@ struct SortCommand {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct WorkerSortState {
-    pub(crate) serial: u64,
-    pub(crate) request: Option<SortRequest>,
-    pub(crate) committed: Option<SortRequest>,
-    pub(crate) phase: SortPhase,
-    pub(crate) scanned_bytes: u64,
-    pub(crate) source_bytes: u64,
-    pub(crate) error: Option<String>,
+pub struct WorkerSortState {
+    pub serial: u64,
+    pub request: Option<SortRequest>,
+    pub committed: Option<SortRequest>,
+    pub phase: SortPhase,
+    pub scanned_bytes: u64,
+    pub source_bytes: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -131,13 +135,13 @@ enum QueryCommand {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum QueryDirection {
+pub enum QueryDirection {
     Next,
     Previous,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WorkerQueryPhase {
+pub enum WorkerQueryPhase {
     Searching,
     MatchReady,
     Complete,
@@ -146,15 +150,15 @@ pub(crate) enum WorkerQueryPhase {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WorkerQueryState {
-    pub(crate) query_serial: u64,
-    pub(crate) phase: WorkerQueryPhase,
-    pub(crate) scanned_bytes: u64,
-    pub(crate) source_bytes: u64,
-    pub(crate) stored_hits: u64,
-    pub(crate) active_hit_index: Option<u64>,
-    pub(crate) active_row: Option<u64>,
-    pub(crate) message: String,
+pub struct WorkerQueryState {
+    pub query_serial: u64,
+    pub phase: WorkerQueryPhase,
+    pub scanned_bytes: u64,
+    pub source_bytes: u64,
+    pub stored_hits: u64,
+    pub active_hit_index: Option<u64>,
+    pub active_row: Option<u64>,
+    pub message: String,
 }
 
 impl WorkerQueryState {
@@ -180,16 +184,16 @@ impl WorkerQueryState {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct WorkerProgress {
-    pub(crate) scanned_bytes: u64,
-    pub(crate) source_bytes: u64,
-    pub(crate) indexed_rows: u64,
-    pub(crate) available_rows: u64,
-    pub(crate) complete: bool,
+pub struct WorkerProgress {
+    pub scanned_bytes: u64,
+    pub source_bytes: u64,
+    pub indexed_rows: u64,
+    pub available_rows: u64,
+    pub complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WorkerPhase {
+pub enum WorkerPhase {
     ViewportReady,
     Scanning,
     Complete,
@@ -197,29 +201,29 @@ pub(crate) enum WorkerPhase {
 }
 
 #[derive(Debug)]
-pub(crate) struct WorkerEvent {
-    pub(crate) path: PathBuf,
-    pub(crate) result: WorkerResult,
-    pub(crate) serial: u64,
-    pub(crate) cache: Arc<ImmutableRowCache>,
-    pub(crate) cache_first_row: u64,
-    pub(crate) cached_rows: u32,
-    pub(crate) columns: Option<UiColumnLayout>,
-    pub(crate) progress: WorkerProgress,
-    pub(crate) phase: WorkerPhase,
-    pub(crate) source_truncated_rows: u32,
-    pub(crate) display_truncated_rows: u32,
-    pub(crate) escaped_non_utf8_rows: u32,
-    pub(crate) query: Option<WorkerQueryState>,
-    pub(crate) sheets: Option<Arc<WorkerSheets>>,
+pub struct WorkerEvent {
+    pub path: PathBuf,
+    pub result: WorkerResult,
+    pub serial: u64,
+    pub cache: Arc<ImmutableRowCache>,
+    pub cache_first_row: u64,
+    pub cached_rows: u32,
+    pub columns: Option<UiColumnLayout>,
+    pub progress: WorkerProgress,
+    pub phase: WorkerPhase,
+    pub source_truncated_rows: u32,
+    pub display_truncated_rows: u32,
+    pub escaped_non_utf8_rows: u32,
+    pub query: Option<WorkerQueryState>,
+    pub sheets: Option<Arc<WorkerSheets>>,
     /// The separator a delimited document is read with, and how it was
     /// decided.
-    pub(crate) separator: Option<DocumentSeparator>,
+    pub separator: Option<DocumentSeparator>,
     /// The encoding a text document is read with, and how it was decided.
-    pub(crate) encoding: Option<DocumentEncoding>,
-    pub(crate) sort: Option<WorkerSortState>,
-    pub(crate) reveal_rank: Option<u64>,
-    pub(crate) query_rank: Option<u64>,
+    pub encoding: Option<DocumentEncoding>,
+    pub sort: Option<WorkerSortState>,
+    pub reveal_rank: Option<u64>,
+    pub query_rank: Option<u64>,
 }
 
 impl WorkerEvent {
@@ -228,7 +232,7 @@ impl WorkerEvent {
             && self.display_truncated_rows <= self.cached_rows
             && self.escaped_non_utf8_rows <= self.cached_rows;
         let cache_anchor_exists =
-            self.cached_rows == 0 || self.cache.cell(self.cache_first_row, 0).is_some();
+            self.cached_rows == 0 || self.cache.contains_row(self.cache_first_row);
         let columns_match = match self.columns {
             Some(columns) => {
                 let retained_cells = self
@@ -265,12 +269,12 @@ impl WorkerEvent {
 }
 
 #[derive(Debug)]
-pub(crate) enum WorkerResult {
+pub enum WorkerResult {
     Ready { size: u64 },
     Failed { message: String },
 }
 
-pub(crate) struct Worker {
+pub struct Worker {
     hidden_columns: Arc<AtomicU64>,
     sorts: Arc<CoalescingMailbox<SortCommand>>,
     sort_cancellation: Arc<CancellationToken>,
@@ -292,9 +296,31 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn start(wake_ui: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
+    /// Starts a document worker using UTF-16 cell storage and default portable platform hooks.
+    ///
+    /// # Errors
+    /// Returns an I/O error if preparing query scratch or spawning the worker thread fails.
+    pub fn start(wake_ui: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
+        Self::start_with_platform(wake_ui, CellEncoding::Utf16, portable_platform())
+    }
+
+    /// Starts a document worker with explicit cell encoding and platform hooks.
+    ///
+    /// # Errors
+    /// Returns an I/O error if preparing query scratch or spawning the worker thread fails.
+    pub fn start_with_platform(
+        wake_ui: Arc<dyn Fn() + Send + Sync>,
+        cell_encoding: CellEncoding,
+        platform: Arc<dyn PlatformHooks>,
+    ) -> std::io::Result<Self> {
         let scratch = prepare_default_query_scratch()?;
-        Self::start_with_query_scratch(wake_ui, scratch, QUERY_SCRATCH_QUOTA_BYTES)
+        Self::start_with_query_scratch(
+            wake_ui,
+            cell_encoding,
+            platform,
+            scratch,
+            QUERY_SCRATCH_QUOTA_BYTES,
+        )
     }
 
     #[cfg(test)]
@@ -304,11 +330,19 @@ impl Worker {
         scratch_quota_bytes: u64,
     ) -> io::Result<Self> {
         let scratch = prepare_query_scratch(scratch_directory.to_path_buf())?;
-        Self::start_with_query_scratch(wake_ui, scratch, scratch_quota_bytes)
+        Self::start_with_query_scratch(
+            wake_ui,
+            CellEncoding::Utf16,
+            portable_platform(),
+            scratch,
+            scratch_quota_bytes,
+        )
     }
 
     fn start_with_query_scratch(
         wake_ui: Arc<dyn Fn() + Send + Sync>,
+        cell_encoding: CellEncoding,
+        platform: Arc<dyn PlatformHooks>,
         scratch: QueryScratchSetup,
         query_scratch_quota_bytes: u64,
     ) -> io::Result<Self> {
@@ -349,6 +383,8 @@ impl Worker {
             latest_query_serial: Arc::clone(&latest_query_serial),
             query_scratch_directory: directory,
             query_scratch_quota_bytes,
+            cell_encoding,
+            platform,
             wake_ui,
         };
         let thread = thread::Builder::new()
@@ -377,13 +413,12 @@ impl Worker {
     }
 
     /// Cancels the current generation and coalesces this path over older opens.
-    #[cfg(test)]
-    pub(crate) fn submit_path(&self, path: PathBuf) -> u64 {
+    pub fn submit_path(&self, path: PathBuf) -> u64 {
         self.submit_path_choices(path, OpenChoices::default())
     }
 
     /// Like `submit_path`, with the reader's sheet or separator.
-    pub(crate) fn submit_path_choices(&self, path: PathBuf, choices: OpenChoices) -> u64 {
+    pub fn submit_path_choices(&self, path: PathBuf, choices: OpenChoices) -> u64 {
         // Hidden columns belong to one opened file.
         self.hidden_columns.store(0, Ordering::Release);
         self.sort_cancellation.cancel();
@@ -415,7 +450,7 @@ impl Worker {
 
     /// Sets the data columns that later viewports leave empty. Set it before
     /// requesting the viewport that should use it.
-    pub(crate) fn set_hidden_columns(&self, hidden: HiddenColumns) {
+    pub fn set_hidden_columns(&self, hidden: HiddenColumns) {
         self.hidden_columns.store(hidden.bits(), Ordering::Release);
     }
 
@@ -423,7 +458,7 @@ impl Worker {
     ///
     /// Returns false without cancellation or I/O when the serial is stale.
     #[allow(dead_code)]
-    pub(crate) fn request_viewport(&self, serial: u64, first_row: u64) -> bool {
+    pub fn request_viewport(&self, serial: u64, first_row: u64) -> bool {
         if self.latest_serial.load(Ordering::Acquire) != serial {
             return false;
         }
@@ -444,7 +479,7 @@ impl Worker {
         true
     }
 
-    pub(crate) fn request_sort(&self, request: Option<SortRequest>) -> u64 {
+    pub fn request_sort(&self, request: Option<SortRequest>) -> u64 {
         let serial = self.coordinator.request();
         let generation = self.sort_cancellation.cancel();
         self.latest_sort_serial.store(serial, Ordering::Release);
@@ -458,12 +493,12 @@ impl Worker {
         serial
     }
 
-    pub(crate) fn cancel_sort(&self) {
+    pub fn cancel_sort(&self) {
         self.sort_cancellation.cancel();
         let _ = self.signals.send(());
     }
 
-    pub(crate) fn request_source_row(&self, serial: u64, row: u64) -> bool {
+    pub fn request_source_row(&self, serial: u64, row: u64) -> bool {
         if self.latest_serial.load(Ordering::Acquire) != serial {
             return false;
         }
@@ -487,7 +522,7 @@ impl Worker {
     ///
     /// The returned nonzero serial identifies the query. A stale document
     /// serial is rejected without allocating, cancelling, or touching disk.
-    pub(crate) fn start_query(
+    pub fn start_query(
         &self,
         document_serial: u64,
         needle: Vec<u8>,
@@ -525,7 +560,7 @@ impl Worker {
     /// Requests one demand-driven query navigation operation.
     ///
     /// Stale document and query serials are rejected before cancellation.
-    pub(crate) fn navigate_query(
+    pub fn navigate_query(
         &self,
         document_serial: u64,
         query_serial: u64,
@@ -554,7 +589,8 @@ impl Worker {
         true
     }
 
-    pub(crate) fn poll(&self) -> Option<WorkerEvent> {
+    #[must_use]
+    pub fn poll(&self) -> Option<WorkerEvent> {
         loop {
             let event = self.events.try_take()?;
             let latest_query = self.latest_query_serial.load(Ordering::Acquire);
@@ -675,6 +711,8 @@ struct WorkerRuntime {
     latest_query_serial: Arc<AtomicU64>,
     query_scratch_directory: PathBuf,
     query_scratch_quota_bytes: u64,
+    cell_encoding: CellEncoding,
+    platform: Arc<dyn PlatformHooks>,
     wake_ui: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -755,9 +793,11 @@ fn replace_document(
     command: OpenCommand,
 ) -> bool {
     *active = None;
-    let opened = match DocumentEngine::open_sheet(
+    let opened = match DocumentEngine::open_sheet_with_options(
         &command.path,
         command.choices,
+        runtime.cell_encoding,
+        Arc::clone(&runtime.platform),
         &runtime.cancellation,
         command.generation,
     ) {
@@ -1498,7 +1538,7 @@ fn convert_cache(snapshot: UiRowSnapshot) -> Result<CacheState, CacheConversionE
             .map_err(|_| CacheConversionError::AllocationUnavailable)?;
         for cell in parts.cells {
             cells.push(
-                DisplayCell::from_nul_terminated_utf16(cell.into_units())
+                cell.into_display_cell()
                     .ok_or(CacheConversionError::InvalidUtf16Cell)?,
             );
         }
@@ -1506,16 +1546,16 @@ fn convert_cache(snapshot: UiRowSnapshot) -> Result<CacheState, CacheConversionE
             return Err(CacheConversionError::InconsistentColumns);
         }
         let accessible_name = match columns.kind() {
-            UiColumnKind::Preview => AccessibleName::from_preview_utf16(
+            UiColumnKind::Preview => AccessibleName::from_preview_slice(
                 parts.absolute_row,
                 cells
                     .get(1)
                     .ok_or(CacheConversionError::InconsistentColumns)?
-                    .as_utf16(),
+                    .as_text_slice(),
             ),
-            UiColumnKind::Fields | UiColumnKind::Cells => AccessibleName::from_visible_utf16_cells(
+            UiColumnKind::Fields | UiColumnKind::Cells => AccessibleName::from_visible_cell_slices(
                 parts.absolute_row,
-                cells.iter().skip(1).map(DisplayCell::as_utf16),
+                cells.iter().skip(1).map(DisplayCell::as_text_slice),
                 hidden,
             ),
         };
@@ -2766,6 +2806,7 @@ mod tests {
         Ok(paths)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn active_marker_paths(directory: &Path) -> io::Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(directory)? {
@@ -2798,6 +2839,7 @@ mod tests {
         Ok(owned_path)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn marker_name(hex_digit: char) -> String {
         format!(
             "{QUERY_ACTIVE_MARKER_PREFIX}{}{QUERY_ACTIVE_MARKER_SUFFIX}",
@@ -3581,6 +3623,69 @@ mod tests {
         let started = Instant::now();
         drop(worker);
         assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_worker_and_platform_disk_check_cover_display_and_short_space()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct LowSpacePlatform;
+
+        impl crate::platform::PlatformHooks for LowSpacePlatform {
+            fn free_disk_bytes(&self, _directory: &Path) -> io::Result<u64> {
+                Ok(1024)
+            }
+        }
+
+        let fixture = TempFixture::file("csv", b"b,2\na,1\n")?;
+        let platform: Arc<dyn crate::platform::PlatformHooks> = Arc::new(LowSpacePlatform);
+        let worker = Worker::start_with_platform(
+            Arc::new(|| {}),
+            crate::document_engine::CellEncoding::Utf8,
+            platform,
+        )?;
+        let _serial = worker.submit_path(fixture.path().to_path_buf());
+        let complete = wait_complete(&worker, Duration::from_secs(5))?;
+        assert_eq!(complete.cache.cell_utf8(0, 0), Some("1"));
+        assert_eq!(complete.cache.cell_utf8(0, 1), Some("b"));
+        assert_eq!(complete.cache.cell_utf8(0, 2), Some("2"));
+        let name = complete
+            .cache
+            .accessible_name(0)
+            .map(crate::AccessibleName::as_utf16)
+            .unwrap_or_default();
+        assert_eq!(
+            String::from_utf16_lossy(&name[..name.len().saturating_sub(1)]),
+            "Row 1; Column 1: b; Column 2: 2"
+        );
+
+        let sort_serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sort_event = loop {
+            if let Some(event) = worker.poll()
+                && event.sort.as_ref().is_some_and(|state| {
+                    state.serial == sort_serial
+                        && state.phase == leanrows_core::SortPhase::Cancelled
+                        && state.error.is_some()
+                })
+            {
+                break event;
+            }
+            if Instant::now() > deadline {
+                return Err("sort space refusal timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let error_message = sort_event
+            .sort
+            .and_then(|state| state.error)
+            .unwrap_or_default();
+        assert!(error_message.contains("free") || error_message.contains("needs"));
         Ok(())
     }
 }

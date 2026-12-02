@@ -4,7 +4,7 @@
 //! an injected store. `tests/qa/Test-LeanRowsUpdateCheck.ps1` runs the real
 //! executable against a fake server on Windows.
 
-use leanrows_win32::update::{
+use leanrows_shell::update::{
     self, InstallSource, LaunchRules, Session, Store, StoredValues, UpdateValues, Version,
     WindowsInstall,
 };
@@ -800,7 +800,8 @@ fn the_store_install_and_test_mode() {
 /// thread. A source check, since the request runs only on Windows.
 #[test]
 fn the_request_loads_winhttp_from_system32_before_its_first_call() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native/update_check.rs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../leanrows-win32/src/native/update_check.rs");
     let source = std::fs::read_to_string(path).unwrap_or_default();
     let request = source
         .find("fn request(")

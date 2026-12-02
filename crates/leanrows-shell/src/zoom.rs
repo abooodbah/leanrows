@@ -5,15 +5,14 @@
 //! steps, so repeated zooming lands on round values.
 
 /// Zoom levels in percent, `LeanMark`'s `kZoomLevels`.
-pub(crate) const ZOOM_LEVELS: [u32; 13] =
-    [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+pub const ZOOM_LEVELS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 /// Actual size.
-pub(crate) const DEFAULT_ZOOM: u32 = 100;
+pub const DEFAULT_ZOOM: u32 = 100;
 
 /// The next level above (`direction > 0`) or below (`direction < 0`) the
 /// current zoom, staying at the ends. A zero direction resets to 100%.
 #[must_use]
-pub(crate) fn step_zoom(current: u32, direction: i32) -> u32 {
+pub fn step_zoom(current: u32, direction: i32) -> u32 {
     match direction.cmp(&0) {
         std::cmp::Ordering::Greater => ZOOM_LEVELS
             .into_iter()
@@ -31,7 +30,7 @@ pub(crate) fn step_zoom(current: u32, direction: i32) -> u32 {
 /// Snaps a saved zoom to the nearest level. Values more than 1% outside the
 /// range give actual size, as `LeanMark`'s `NormalizeZoom`.
 #[must_use]
-pub(crate) fn normalize_zoom(value: u32) -> u32 {
+pub fn normalize_zoom(value: u32) -> u32 {
     let lowest = ZOOM_LEVELS[0];
     let highest = ZOOM_LEVELS[ZOOM_LEVELS.len() - 1];
     if value < lowest.saturating_sub(1) || value > highest.saturating_add(1) {
@@ -46,7 +45,7 @@ pub(crate) fn normalize_zoom(value: u32) -> u32 {
 /// Scales a pixel size, such as a font height or a column width, by `zoom`
 /// percent, rounding to the nearest pixel. A nonzero size stays nonzero.
 #[must_use]
-pub(crate) fn scale_by_zoom(size: i32, zoom: u32) -> i32 {
+pub fn scale_by_zoom(size: i32, zoom: u32) -> i32 {
     let scaled = (i64::from(size) * i64::from(zoom) + i64::from(size.signum()) * 50) / 100;
     let scaled = if scaled == 0 {
         i64::from(size.signum())
@@ -60,14 +59,14 @@ pub(crate) fn scale_by_zoom(size: i32, zoom: u32) -> i32 {
 /// negative ones zoom out, and the ends hold. A burst of Ctrl+wheel notches
 /// becomes one change to this level instead of one change per notch.
 #[must_use]
-pub(crate) fn zoom_after_notches(current: u32, notches: i32) -> u32 {
+pub fn zoom_after_notches(current: u32, notches: i32) -> u32 {
     (0..notches.unsigned_abs()).fold(current, |level, _| step_zoom(level, notches.signum()))
 }
 
 /// Adds a wheel `delta` to the movement not yet a whole notch and returns the
 /// whole notches, 120 units each. Precision touchpads send smaller steps,
 /// which add up.
-pub(crate) fn wheel_notches(pending: &mut i32, delta: i32) -> i32 {
+pub fn wheel_notches(pending: &mut i32, delta: i32) -> i32 {
     *pending = pending.saturating_add(delta);
     let notches = *pending / 120;
     *pending -= notches * 120;
@@ -82,7 +81,7 @@ pub(crate) fn wheel_notches(pending: &mut i32, delta: i32) -> i32 {
 /// at that level. A width that differs from the one last applied was set by
 /// the user, and becomes that column's new basis.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ColumnZoom {
+pub struct ColumnZoom {
     columns: Vec<ColumnBasis>,
 }
 
@@ -105,7 +104,7 @@ impl ColumnBasis {
 impl ColumnZoom {
     /// Records column `index`, `design` pixels wide at 100%, shown at `zoom`,
     /// and returns its width at that zoom.
-    pub(crate) fn insert(&mut self, index: usize, design: i32, zoom: u32) -> i32 {
+    pub fn insert(&mut self, index: usize, design: i32, zoom: u32) -> i32 {
         let applied = scale_by_zoom(design, zoom).max(1);
         if self.columns.len() <= index {
             self.columns.resize(index + 1, ColumnBasis::UNKNOWN);
@@ -119,7 +118,7 @@ impl ColumnZoom {
     }
 
     /// The widths at zoom `to`, given the widths `current` shown at `from`.
-    pub(crate) fn rescale(&mut self, current: &[i32], from: u32, to: u32) -> Vec<i32> {
+    pub fn rescale(&mut self, current: &[i32], from: u32, to: u32) -> Vec<i32> {
         self.columns.resize(current.len(), ColumnBasis::UNKNOWN);
         current
             .iter()

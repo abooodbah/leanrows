@@ -1,0 +1,15 @@
+[package]
+name = "leanrows-shell"
+description = "Portable application shell logic for LeanRows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+leanrows-core = { path = "../leanrows-core" }
+
+[lints]
+workspace = true

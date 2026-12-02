@@ -122,7 +122,13 @@ function Measure-WorkerSort {
         # Cargo reports progress on standard error; that is not a failure.
         $ErrorActionPreference = 'Continue'
         try {
-            $lines = @(& cargo +1.97.1 test --release --locked -p leanrows-win32 --lib -- `
+            $workerPackage = if (Test-Path -LiteralPath (Join-Path $Build.root 'crates\leanrows-shell\Cargo.toml') -PathType Leaf) {
+                'leanrows-shell'
+            }
+            else {
+                'leanrows-win32'
+            }
+            $lines = @(& cargo +1.97.1 test --release --locked -p $workerPackage --lib -- `
                     --ignored --exact worker::tests::sort_benchmark_from_environment --nocapture 2>&1)
             $exit = $LASTEXITCODE
         }

@@ -67,6 +67,8 @@ jobs:
             $changed | ForEach-Object { Write-Host "changed: $_" }
             $patterns = @(
               '^crates/leanrows-core/src/sort',
+              '^crates/leanrows-shell/src/worker',
+              '^crates/leanrows-shell/src/sort_coordinator',
               '^crates/leanrows-win32/src/worker',
               '^crates/leanrows-win32/src/sort_coordinator',
               '^crates/leanrows-spike/',

@@ -16,6 +16,22 @@ fn push_row(builder: &mut NameBuilder, absolute_row: u64) {
 /// Maximum UTF-16 storage for one accessible name, including its terminal NUL.
 pub const MAX_ACCESSIBLE_NAME_UTF16_UNITS: usize = 512;
 
+/// Non-allocating borrowed cell text in either UTF-16 or UTF-8.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CellTextSlice<'a> {
+    Utf16(&'a [u16]),
+    Utf8(&'a str),
+}
+
+impl CellTextSlice<'_> {
+    fn is_empty(self) -> bool {
+        match self {
+            Self::Utf16(units) => !units.iter().any(|unit| *unit != 0),
+            Self::Utf8(text) => text.split('\0').next().is_none_or(str::is_empty),
+        }
+    }
+}
+
 /// Immutable, NUL-terminated UTF-16 text used by the native annotation bridge.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccessibleName {
@@ -40,7 +56,7 @@ impl AccessibleName {
         builder.finish()
     }
 
-    pub(crate) fn from_utf16_cells<'a>(
+    pub fn from_utf16_cells<'a>(
         absolute_row: u64,
         cells: impl IntoIterator<Item = &'a [u16]>,
     ) -> Self {
@@ -49,9 +65,48 @@ impl AccessibleName {
 
     /// Like `from_utf16_cells`, but leaves out hidden data columns. The
     /// columns that remain keep their numbers in the file.
-    pub(crate) fn from_visible_utf16_cells<'a>(
+    pub fn from_visible_utf16_cells<'a>(
         absolute_row: u64,
         cells: impl IntoIterator<Item = &'a [u16]>,
+        hidden: HiddenColumns,
+    ) -> Self {
+        Self::from_visible_cell_slices(
+            absolute_row,
+            cells.into_iter().map(CellTextSlice::Utf16),
+            hidden,
+        )
+    }
+
+    pub fn from_utf8_cells<'a>(
+        absolute_row: u64,
+        cells: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        Self::from_visible_utf8_cells(absolute_row, cells, HiddenColumns::NONE)
+    }
+
+    /// Like `from_utf8_cells`, leaving out hidden data columns.
+    pub fn from_visible_utf8_cells<'a>(
+        absolute_row: u64,
+        cells: impl IntoIterator<Item = &'a str>,
+        hidden: HiddenColumns,
+    ) -> Self {
+        Self::from_visible_cell_slices(
+            absolute_row,
+            cells.into_iter().map(CellTextSlice::Utf8),
+            hidden,
+        )
+    }
+
+    pub(crate) fn from_display_cells<'a>(
+        absolute_row: u64,
+        cells: impl IntoIterator<Item = CellTextSlice<'a>>,
+    ) -> Self {
+        Self::from_visible_cell_slices(absolute_row, cells, HiddenColumns::NONE)
+    }
+
+    pub(crate) fn from_visible_cell_slices<'a>(
+        absolute_row: u64,
+        cells: impl IntoIterator<Item = CellTextSlice<'a>>,
         hidden: HiddenColumns,
     ) -> Self {
         let text = strings();
@@ -65,36 +120,26 @@ impl AccessibleName {
             builder.push_str(before);
             builder.push_str(&index.saturating_add(1).to_string());
             builder.push_str(after);
-            if cell
-                .iter()
-                .copied()
-                .take_while(|unit| *unit != 0)
-                .next()
-                .is_none()
-            {
-                builder.push_str(text.accessible_empty);
-            } else {
-                builder.push_utf16(cell.iter().copied().take_while(|unit| *unit != 0));
-            }
+            builder.push_cell_slice(cell, text.accessible_empty);
         }
         builder.finish()
     }
 
-    pub(crate) fn from_preview_utf16(absolute_row: u64, cell: &[u16]) -> Self {
+    #[must_use]
+    pub fn from_preview_utf16(absolute_row: u64, cell: &[u16]) -> Self {
+        Self::from_preview_slice(absolute_row, CellTextSlice::Utf16(cell))
+    }
+
+    #[must_use]
+    pub fn from_preview_utf8(absolute_row: u64, cell: &str) -> Self {
+        Self::from_preview_slice(absolute_row, CellTextSlice::Utf8(cell))
+    }
+
+    pub(crate) fn from_preview_slice(absolute_row: u64, cell: CellTextSlice<'_>) -> Self {
         let mut builder = NameBuilder::new();
         push_row(&mut builder, absolute_row);
         builder.push_str(strings().accessible_preview);
-        if cell
-            .iter()
-            .copied()
-            .take_while(|unit| *unit != 0)
-            .next()
-            .is_none()
-        {
-            builder.push_str(strings().accessible_empty);
-        } else {
-            builder.push_utf16(cell.iter().copied().take_while(|unit| *unit != 0));
-        }
+        builder.push_cell_slice(cell, strings().accessible_empty);
         builder.finish()
     }
 
@@ -129,6 +174,21 @@ impl NameBuilder {
     fn push_utf16(&mut self, units: impl IntoIterator<Item = u16>) {
         for decoded in decode_utf16(units) {
             self.push_char(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+    }
+
+    fn push_cell_slice(&mut self, cell: CellTextSlice<'_>, empty_text: &str) {
+        if cell.is_empty() {
+            self.push_str(empty_text);
+            return;
+        }
+        match cell {
+            CellTextSlice::Utf16(units) => {
+                self.push_utf16(units.iter().copied().take_while(|unit| *unit != 0));
+            }
+            CellTextSlice::Utf8(text) => {
+                self.push_str(text.split('\0').next().unwrap_or_default());
+            }
         }
     }
 
@@ -260,5 +320,22 @@ mod tests {
             decoded(&all),
             "Row 7; Column 1: alpha; Column 2: (empty); Column 3: omega"
         );
+    }
+
+    #[test]
+    fn utf8_cell_and_preview_names_match_semantic_format() {
+        let mut hidden = crate::columns::HiddenColumns::NONE;
+        assert!(hidden.hide(2, 3));
+        let visible = AccessibleName::from_visible_utf8_cells(6, ["alpha", "", "omega"], hidden);
+        assert_eq!(decoded(&visible), "Row 7; Column 1: alpha; Column 3: omega");
+
+        let all = AccessibleName::from_utf8_cells(0, ["", "value"]);
+        assert_eq!(decoded(&all), "Row 1; Column 1: (empty); Column 2: value");
+
+        let preview = AccessibleName::from_preview_utf8(2, "line1");
+        assert_eq!(decoded(&preview), "Row 3; Preview: line1");
+
+        let empty_preview = AccessibleName::from_preview_utf8(2, "");
+        assert_eq!(decoded(&empty_preview), "Row 3; Preview: (empty)");
     }
 }

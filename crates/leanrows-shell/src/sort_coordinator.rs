@@ -8,18 +8,20 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 #[derive(Clone)]
-pub(crate) struct SortCoordinator(Arc<Inner>);
+pub struct SortCoordinator(Arc<Inner>);
 struct Inner {
     next: AtomicU64,
     active: AtomicU64,
     resources: Arc<SortResources>,
 }
 impl SortCoordinator {
-    pub(crate) fn shared() -> Self {
+    #[must_use]
+    pub fn shared() -> Self {
         static SHARED: OnceLock<SortCoordinator> = OnceLock::new();
         SHARED.get_or_init(Self::new).clone()
     }
-    pub(crate) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self(Arc::new(Inner {
             next: AtomicU64::new(0),
             active: AtomicU64::new(0),
@@ -27,7 +29,8 @@ impl SortCoordinator {
         }))
     }
     /// Returns a process-unique, nonzero sort serial.
-    pub(crate) fn request(&self) -> u64 {
+    #[must_use]
+    pub fn request(&self) -> u64 {
         loop {
             let serial = self.0.next.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             if serial != 0 {
@@ -36,7 +39,8 @@ impl SortCoordinator {
         }
     }
     /// Takes the single sorting permit when no other sort holds it.
-    pub(crate) fn try_acquire(&self, serial: u64) -> Option<SortPermit> {
+    #[must_use]
+    pub fn try_acquire(&self, serial: u64) -> Option<SortPermit> {
         self.0
             .active
             .compare_exchange(0, serial, Ordering::AcqRel, Ordering::Acquire)
@@ -46,11 +50,17 @@ impl SortCoordinator {
             serial,
         })
     }
-    pub(crate) fn resources(&self) -> Arc<SortResources> {
+    #[must_use]
+    pub fn resources(&self) -> Arc<SortResources> {
         self.0.resources.clone()
     }
 }
-pub(crate) struct SortPermit {
+impl Default for SortCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+pub struct SortPermit {
     coordinator: SortCoordinator,
     serial: u64,
 }

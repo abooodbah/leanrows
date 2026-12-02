@@ -23,6 +23,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "leanrows-shell"
+version = "0.8.0"
+dependencies = [
+ "leanrows-core",
+]
+
+[[package]]
 name = "leanrows-spike"
 version = "0.8.0"
 dependencies = [
@@ -34,6 +41,7 @@ name = "leanrows-win32"
 version = "0.8.0"
 dependencies = [
  "leanrows-core",
+ "leanrows-shell",
  "windows",
 ]
 
