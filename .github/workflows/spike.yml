@@ -101,48 +101,72 @@ jobs:
                   env.pop("GSK_RENDERER", None)
               else:
                   env["GSK_RENDERER"] = renderer
+              time_path = os.path.join(os.environ["RUNNER_TEMP"], "gtk_time.txt")
+              if os.path.exists(time_path):
+                  os.remove(time_path)
               cmd = [
                   "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
                   "dbus-run-session", "--",
-                  "/usr/bin/time", "-v",
+                  "/usr/bin/time", "-v", "-o", time_path,
                   binary, path, "--exit-after-first-rows",
               ]
               if scroll:
                   cmd.append("--scroll-to-last")
               proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
               if proc.returncode != 0:
-                  print(f"FAILED rc={proc.returncode} renderer={renderer} path={path}", file=sys.stderr)
-                  print("STDOUT:", proc.stdout, file=sys.stderr)
-                  print("STDERR:", proc.stderr, file=sys.stderr)
-                  sys.exit(1)
+                  return {
+                      "error": f"rc={proc.returncode}",
+                      "stdout": proc.stdout.strip(),
+                      "stderr": proc.stderr.strip(),
+                  }
               lines = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
               if not lines:
-                  print("Missing JSON line:", proc.stdout, proc.stderr, file=sys.stderr)
-                  sys.exit(1)
+                  return {
+                      "error": "missing_json",
+                      "stdout": proc.stdout.strip(),
+                      "stderr": proc.stderr.strip(),
+                  }
               data = json.loads(lines[-1])
-              m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", proc.stderr)
+              time_text = ""
+              if os.path.exists(time_path):
+                  with open(time_path, "r", encoding="utf-8", errors="replace") as tf:
+                      time_text = tf.read()
+              else:
+                  time_text = proc.stderr
+              m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", time_text)
               data["time_peak_rss_bytes"] = int(m.group(1)) * 1024 if m else None
               return data
 
+          had_error = False
           for renderer in ("default", "cairo"):
               for label, path, count, scroll in fixtures:
                   runs = [run_once(path, renderer, scroll) for _ in range(count)]
+                  ok_runs = [r for r in runs if "error" not in r]
                   for idx, r in enumerate(runs, 1):
                       print(f"RAW [{renderer}] {label} run {idx}: {json.dumps(r)}")
-                  if count > 1:
-                      times = [r["first_rows_ms"] for r in runs]
-                      scans = [r["scan_ms"] for r in runs]
-                      psses = [r["pss_bytes"] for r in runs]
-                      rsses = [r["rss_bytes"] for r in runs]
-                      peaks = [r["time_peak_rss_bytes"] for r in runs if r["time_peak_rss_bytes"] is not None]
+                  if len(ok_runs) != count:
+                      had_error = True
+                  if count > 1 and ok_runs:
+                      times = [r["first_rows_ms"] for r in ok_runs]
+                      scans = [r["scan_ms"] for r in ok_runs]
+                      psses = [r["pss_bytes"] for r in ok_runs]
+                      rsses = [r["rss_bytes"] for r in ok_runs]
+                      peaks = [r["time_peak_rss_bytes"] for r in ok_runs if r.get("time_peak_rss_bytes") is not None]
+                      peak_str = (
+                          f"{statistics.median(peaks)/1048576:.2f} ({min(peaks)/1048576:.2f} to {max(peaks)/1048576:.2f})"
+                          if peaks
+                          else "n/a"
+                      )
                       print(
-                          f"SUMMARY [{renderer}] {label}: "
+                          f"SUMMARY [{renderer}] {label} ({len(ok_runs)}/{count} ok): "
                           f"first_rows_ms median={statistics.median(times):.2f} ({min(times):.2f} to {max(times):.2f}), "
                           f"scan_ms median={statistics.median(scans):.2f} ({min(scans):.2f} to {max(scans):.2f}), "
                           f"pss_mib={statistics.median(psses)/1048576:.2f} ({min(psses)/1048576:.2f} to {max(psses)/1048576:.2f}), "
                           f"rss_mib={statistics.median(rsses)/1048576:.2f}, "
-                          f"peak_rss_mib={statistics.median(peaks)/1048576:.2f} ({min(peaks)/1048576:.2f} to {max(peaks)/1048576:.2f})"
+                          f"peak_rss_mib={peak_str}"
                       )
+          if had_error:
+              sys.exit(1)
           PY
           python3 "$RUNNER_TEMP/measure_gtk.py"
 
