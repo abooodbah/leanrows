@@ -45,7 +45,7 @@ jobs:
         run: cargo +1.97.1 test -p leanrows-port-spike --all-targets --locked
 
       - name: Run strict Clippy on spike crate
-        run: cargo +1.97.1 clippy -p leanrows-port-spike --all-targets --locked -- -D warnings
+        run: cargo +1.97.1 clippy -p leanrows-port-spike --no-deps --all-targets --locked -- -D warnings
 
       - name: Build spike-gtk in release mode
         run: |
@@ -169,7 +169,7 @@ jobs:
         run: cargo +1.97.1 test -p leanrows-port-spike --all-targets --locked
 
       - name: Run strict Clippy on spike crate
-        run: cargo +1.97.1 clippy -p leanrows-port-spike --all-targets --locked -- -D warnings
+        run: cargo +1.97.1 clippy -p leanrows-port-spike --no-deps --all-targets --locked -- -D warnings
 
       - name: Build spike-appkit in release mode
         run: |

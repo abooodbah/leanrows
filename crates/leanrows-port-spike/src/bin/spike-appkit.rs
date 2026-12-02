@@ -155,7 +155,6 @@ mod macos {
                 Some(Retained::into_super(row_view))
             }
 
-            #[allow(unsafe_code)]
             #[unsafe(method_id(tableView:viewForTableColumn:row:))]
             fn table_view_view_for_table_column_row(
                 &self,
@@ -163,30 +162,7 @@ mod macos {
                 table_column: Option<&NSTableColumn>,
                 row: NSInteger,
             ) -> Option<Retained<NSView>> {
-                let column = table_column?;
-                let col_id = column.identifier();
-                let col_idx = col_id.to_string().parse::<usize>().ok()?;
-                let row_u64 = u64::try_from(row).ok()?;
-                let text = self.ivars().state.doc.cell_text(row_u64, col_idx);
-                let ns_text = NSString::from_str(&text);
-
-                // SAFETY: Calling `-[NSTableView makeViewWithIdentifier:owner:]` on
-                // the main thread with a valid identifier and no owner.
-                if let Some(reused) =
-                    unsafe { table_view.makeViewWithIdentifier_owner(&col_id, None) }
-                {
-                    return match reused.downcast::<NSTextField>() {
-                        Ok(label) => {
-                            label.setStringValue(&ns_text);
-                            Some(Retained::into_super(Retained::into_super(label)))
-                        }
-                        Err(view) => Some(view),
-                    };
-                }
-
-                let label = NSTextField::labelWithString(&ns_text, self.ivars().state.mtm);
-                label.setIdentifier(Some(&col_id));
-                Some(Retained::into_super(Retained::into_super(label)))
+                self.cell_view_for_row(table_view, table_column, row)
             }
         }
 
@@ -214,6 +190,38 @@ mod macos {
             let alloc = Self::alloc(mtm).set_ivars(TableHandlerIvars { state, window });
             // SAFETY: Calling `-[NSObject init]` on allocated `SpikeTableHandler`.
             unsafe { msg_send![super(alloc), init] }
+        }
+
+        #[allow(unsafe_code)]
+        fn cell_view_for_row(
+            &self,
+            table_view: &NSTableView,
+            table_column: Option<&NSTableColumn>,
+            row: NSInteger,
+        ) -> Option<Retained<NSView>> {
+            let column = table_column?;
+            let col_id = column.identifier();
+            let col_idx = col_id.to_string().parse::<usize>().ok()?;
+            let row_u64 = u64::try_from(row).ok()?;
+            let text = self.ivars().state.doc.cell_text(row_u64, col_idx);
+            let ns_text = NSString::from_str(&text);
+
+            // SAFETY: Calling `-[NSTableView makeViewWithIdentifier:owner:]` on
+            // the main thread with a valid identifier and no owner.
+            if let Some(reused) = unsafe { table_view.makeViewWithIdentifier_owner(&col_id, None) }
+            {
+                return match reused.downcast::<NSTextField>() {
+                    Ok(label) => {
+                        label.setStringValue(&ns_text);
+                        Some(Retained::into_super(Retained::into_super(label)))
+                    }
+                    Err(view) => Some(view),
+                };
+            }
+
+            let label = NSTextField::labelWithString(&ns_text, self.ivars().state.mtm);
+            label.setIdentifier(Some(&col_id));
+            Some(Retained::into_super(Retained::into_super(label)))
         }
     }
 
