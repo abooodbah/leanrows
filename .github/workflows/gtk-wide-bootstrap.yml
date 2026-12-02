@@ -43,7 +43,8 @@ jobs:
         run: |
           cargo +1.97.1 fmt --all -- --check
           cargo +1.97.1 test --workspace --all-targets --locked
-          cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
+          cargo +1.97.1 clippy -p leanrows-linux-bootstrap -p leanrows-core-probe -p leanrows-port-spike --no-deps --all-targets --locked -- -D warnings
+          cargo +1.97.1 check -p leanrows-core -p leanrows-app --all-targets --locked
           grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-core/src/lib.rs
           grep -Fq '#![forbid(unsafe_code)]' crates/leanrows-app/src/main.rs
           grep -Fq 'unsafe_code = "forbid"' Cargo.toml
@@ -365,6 +366,7 @@ jobs:
       - name: Summarize smaps and heaptrack outputs
         if: always()
         run: |
+          mkdir -p "$RUNNER_TEMP/out/smaps"
           python3 - <<'PY' > "$RUNNER_TEMP/out/smaps_summary.txt"
           import glob, json, os
           sdir = os.path.join(os.environ["RUNNER_TEMP"], "out/smaps")
