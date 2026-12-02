@@ -1,6 +1,10 @@
 #[cfg(all(target_os = "windows", target_env = "msvc"))]
 use std::path::{Path, PathBuf};
 
+#[cfg_attr(
+    not(all(target_os = "windows", target_env = "msvc")),
+    allow(clippy::unnecessary_wraps)
+)]
 pub fn run() -> Result<(), String> {
     println!("cargo:rerun-if-changed=resources/leanrows.manifest");
     println!("cargo:rerun-if-changed=resources/leanrows.rc");
