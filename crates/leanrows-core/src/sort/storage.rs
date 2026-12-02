@@ -276,7 +276,6 @@ pub fn recover_stale_sort_files(directory: &Path) -> Result<u64, SortError> {
     if !ordinary_directory(directory) {
         return Err(SortError::InvalidScratch);
     }
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut removed = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
