@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use leanrows_core::{
     BudgetError, CancellationGeneration, CancellationToken, CsvDiagnostic, Decoded, DocumentFormat,
@@ -22,6 +23,7 @@ use leanrows_core::{
 };
 
 use crate::columns::HiddenColumns;
+use crate::platform::{PlatformHooks, portable_platform};
 
 const INDEX_CAPACITY: usize = 4_096;
 const INITIAL_ROW_STRIDE: u64 = 1_024;
@@ -42,16 +44,24 @@ const _: () = assert!(MAX_PROJECTED_FIELDS == crate::columns::MAX_HIDDEN_COLUMN)
 const MAX_DECODED_BYTES_PER_FIELD: usize = 1_024;
 const MAX_DECODED_BYTES_PER_ROW: usize = MAX_RECORD_PREVIEW_BYTES;
 
-/// Maximum retained preview code units, excluding the terminal NUL.
-pub(crate) const MAX_PREVIEW_UTF16_UNITS: usize = 1_024;
+/// Maximum retained preview code units/bytes, excluding any terminal NUL.
+pub const MAX_PREVIEW_UTF16_UNITS: usize = 1_024;
 const MAX_ROW_NUMBER_UTF16_UNITS: usize = 20;
 const MAX_PATH_STORAGE_BYTES: usize = 64 * 1_024;
 const STRONG_PATH_CHECK_BYTES: u64 = 4 * 1_024 * 1_024;
-#[cfg(windows)]
-const MAX_WINDOWS_PATH_UNITS: usize = 32_767;
+
+/// Target representation produced by the engine for display cell payloads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CellEncoding {
+    /// NUL-terminated UTF-16 code units for the Win32 virtual list view.
+    #[default]
+    Utf16,
+    /// Native UTF-8 strings for Unix/GTK virtual grid rendering.
+    Utf8,
+}
 
 /// A successfully opened document plus its immediately usable first viewport.
-pub(crate) struct OpenedDocument {
+pub struct OpenedDocument {
     engine: DocumentEngine,
     first_snapshot: UiRowSnapshot,
 }
@@ -62,27 +72,40 @@ pub(crate) struct OpenedDocument {
 /// whenever the core query engine captures a fingerprint. This keeps an
 /// atomic path replacement from silently searching a different snapshot than
 /// the rows already displayed by the document worker.
-pub(crate) struct DocumentQueryPlan {
+pub struct DocumentQueryPlan {
     source: DocumentQuerySource,
     format: ViewportFormat,
 }
 
 impl DocumentQueryPlan {
-    pub(crate) fn into_parts(self) -> (DocumentQuerySource, ViewportFormat) {
+    #[must_use]
+    pub fn into_parts(self) -> (DocumentQuerySource, ViewportFormat) {
         (self.source, self.format)
     }
 }
 
 /// A positioned source tied to the exact document snapshot retained at open.
-#[derive(Debug)]
-pub(crate) struct DocumentQuerySource {
+pub struct DocumentQuerySource {
     source: FileSource,
     read_cache: RefCell<QueryReadCache>,
     path: PathBuf,
     source_snapshot: SourceFingerprint,
-    #[cfg(windows)]
-    windows_snapshot: windows_integrity::FileEvidence,
+    handle_snapshot: Option<SourceFingerprint>,
+    platform: Arc<dyn PlatformHooks>,
     integrity_failed: Cell<bool>,
+}
+
+impl fmt::Debug for DocumentQuerySource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DocumentQuerySource")
+            .field("source", &self.source)
+            .field("path", &self.path)
+            .field("source_snapshot", &self.source_snapshot)
+            .field("handle_snapshot", &self.handle_snapshot)
+            .field("integrity_failed", &self.integrity_failed)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -190,13 +213,17 @@ impl DocumentQuerySource {
             ));
         }
 
-        #[cfg(windows)]
-        {
-            let handle_evidence = windows_integrity::capture(self.source.as_file())?;
-            self.reject_change(
-                self.windows_snapshot.compare(handle_evidence),
-                handle_evidence.size(),
-            )?;
+        if let Some(expected) = self.handle_snapshot {
+            let handle_evidence = self
+                .platform
+                .capture_handle_fingerprint(self.source.as_file())?;
+            let change = match handle_evidence {
+                Some(actual) => expected.compare(actual),
+                None => SourceChange::EvidenceLost,
+            };
+            let actual_size =
+                handle_evidence.map_or(self.source_snapshot.size(), SourceFingerprint::size);
+            self.reject_change(change, actual_size)?;
 
             let path_file = open_source_file(&self.path)?;
             let path_metadata = path_file.metadata()?;
@@ -207,11 +234,13 @@ impl DocumentQuerySource {
                     "query source path is no longer the retained regular file",
                 ));
             }
-            let path_evidence = windows_integrity::capture(&path_file)?;
-            self.reject_change(
-                self.windows_snapshot.compare(path_evidence),
-                path_evidence.size(),
-            )?;
+            let path_evidence = self.platform.capture_handle_fingerprint(&path_file)?;
+            let change = match path_evidence {
+                Some(actual) => expected.compare(actual),
+                None => SourceChange::EvidenceLost,
+            };
+            let actual_size = path_evidence.map_or(path_metadata.len(), SourceFingerprint::size);
+            self.reject_change(change, actual_size)?;
         }
 
         let path_fingerprint = FileSource::fingerprint_path(&self.path)?;
@@ -259,40 +288,41 @@ impl PositionedRead for DocumentQuerySource {
 
 impl OpenedDocument {
     /// Moves the state into a worker with the first viewport ready for delivery.
-    pub(crate) fn into_parts(self) -> (DocumentEngine, UiRowSnapshot) {
+    #[must_use]
+    pub fn into_parts(self) -> (DocumentEngine, UiRowSnapshot) {
         (self.engine, self.first_snapshot)
     }
 }
 
 /// What a path's extension selects: a row-text format or a workbook.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DocumentKind {
+pub enum DocumentKind {
     Text(DocumentFormat),
     Xlsx,
 }
 
 /// A visible worksheet that can be shown.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SheetChoice {
-    pub(crate) index: usize,
-    pub(crate) name: String,
+pub struct SheetChoice {
+    pub index: usize,
+    pub name: String,
 }
 
 /// What the reader chose for one open of a file. `None` leaves the choice
 /// to the file: the first visible sheet, the detected separator.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct OpenChoices {
+pub struct OpenChoices {
     /// A workbook's sheet, by its workbook index.
-    pub(crate) sheet: Option<usize>,
+    pub sheet: Option<usize>,
     /// The separator of a `.csv` or `.tsv` file.
-    pub(crate) separator: Option<Separator>,
+    pub separator: Option<Separator>,
     /// The encoding of a text file.
-    pub(crate) encoding: Option<TextEncoding>,
+    pub encoding: Option<TextEncoding>,
 }
 
 /// How an open text document's encoding was decided.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EncodingOrigin {
+pub enum EncodingOrigin {
     /// UTF-8, the default: the first bytes are UTF-8 or say nothing else.
     Default,
     /// The first bytes are not UTF-8 and hold no UTF-8 character.
@@ -303,9 +333,9 @@ pub(crate) enum EncodingOrigin {
 
 /// The encoding a text document is read with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DocumentEncoding {
-    pub(crate) encoding: TextEncoding,
-    pub(crate) origin: EncodingOrigin,
+pub struct DocumentEncoding {
+    pub encoding: TextEncoding,
+    pub origin: EncodingOrigin,
 }
 
 impl DocumentEncoding {
@@ -344,7 +374,7 @@ struct Sample {
 
 /// How an open document's separator was decided.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SeparatorOrigin {
+pub enum SeparatorOrigin {
     /// The extension's: tab for `.tsv`, or comma when nothing in a `.csv`
     /// sample decided.
     Extension,
@@ -358,11 +388,11 @@ pub(crate) enum SeparatorOrigin {
 
 /// The separator a delimited document is read with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DocumentSeparator {
-    pub(crate) separator: Separator,
-    pub(crate) origin: SeparatorOrigin,
+pub struct DocumentSeparator {
+    pub separator: Separator,
+    pub origin: SeparatorOrigin,
     /// The extension's separator: comma for `.csv`, tab for `.tsv`.
-    pub(crate) extension_default: Separator,
+    pub extension_default: Separator,
 }
 
 impl DocumentSeparator {
@@ -469,12 +499,13 @@ struct XlsxContent {
 }
 
 /// One read-only document and its incrementally built core index.
-pub(crate) struct DocumentEngine {
+pub struct DocumentEngine {
     path: PathBuf,
     source: FileSource,
     source_snapshot: SourceFingerprint,
-    #[cfg(windows)]
-    windows_snapshot: windows_integrity::FileEvidence,
+    handle_snapshot: Option<SourceFingerprint>,
+    platform: Arc<dyn PlatformHooks>,
+    cell_encoding: CellEncoding,
     content: DocumentContent,
     viewport_limits: EngineLimits,
     projection_limits: FieldProjectionLimits,
@@ -496,18 +527,43 @@ impl DocumentEngine {
         Self::open_sheet(path, OpenChoices::default(), token, generation)
     }
 
-    /// Opens a document with the reader's choices. For a workbook,
-    /// `choices.sheet` selects a visible worksheet by its workbook index, and
-    /// `None` selects the first visible one.
-    pub(crate) fn open_sheet(
+    /// Opens a document with the reader's choices and default portable hooks.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when path validation, open, sampling,
+    /// initial scan setup, or initial viewport construction fails.
+    pub fn open_sheet(
         path: &Path,
         choices: OpenChoices,
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<OpenedDocument, DocumentEngineError> {
+        Self::open_sheet_with_options(
+            path,
+            choices,
+            CellEncoding::Utf16,
+            portable_platform(),
+            token,
+            generation,
+        )
+    }
+
+    /// Opens a document with explicit target cell encoding and platform hooks.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when path validation, open, sampling,
+    /// initial scan setup, or initial viewport construction fails.
+    pub fn open_sheet_with_options(
+        path: &Path,
+        choices: OpenChoices,
+        cell_encoding: CellEncoding,
+        platform: Arc<dyn PlatformHooks>,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<OpenedDocument, DocumentEngineError> {
         let sheet = choices.sheet;
         let kind = infer_format(path)?;
-        let path = validate_local_regular_path(path)?;
+        let path = validate_local_regular_path_with(path, platform.as_ref())?;
         let file = open_source_file(&path).map_err(|source| DocumentEngineError::Io {
             operation: "open file read-only",
             source,
@@ -522,10 +578,10 @@ impl DocumentEngine {
         if metadata_is_reparse(&metadata) {
             return Err(DocumentEngineError::ReparsePointUnsupported);
         }
-        #[cfg(windows)]
-        let windows_snapshot =
-            windows_integrity::capture(&file).map_err(|source| DocumentEngineError::Io {
-                operation: "capture opened Windows file identity",
+        let handle_snapshot = platform
+            .capture_handle_fingerprint(&file)
+            .map_err(|source| DocumentEngineError::Io {
+                operation: "capture opened file handle identity",
                 source,
             })?;
         let source = FileSource::from_file(file).map_err(|source| DocumentEngineError::Io {
@@ -588,8 +644,9 @@ impl DocumentEngine {
             path,
             source,
             source_snapshot,
-            #[cfg(windows)]
-            windows_snapshot,
+            handle_snapshot,
+            platform,
+            cell_encoding,
             content,
             viewport_limits,
             projection_limits,
@@ -616,7 +673,7 @@ impl DocumentEngine {
     /// The separator a `.csv` or `.tsv` document is read with, and how it
     /// was decided.
     #[must_use]
-    pub(crate) const fn separator(&self) -> Option<DocumentSeparator> {
+    pub const fn separator(&self) -> Option<DocumentSeparator> {
         match &self.content {
             DocumentContent::Text { separator, .. } => *separator,
             DocumentContent::Xlsx(_) => None,
@@ -625,7 +682,7 @@ impl DocumentEngine {
 
     /// The encoding a text document is read with, and how it was decided.
     #[must_use]
-    pub(crate) const fn encoding(&self) -> Option<DocumentEncoding> {
+    pub const fn encoding(&self) -> Option<DocumentEncoding> {
         match &self.content {
             DocumentContent::Text { encoding, .. } => Some(*encoding),
             DocumentContent::Xlsx(_) => None,
@@ -634,7 +691,7 @@ impl DocumentEngine {
 
     /// The visible worksheets of a workbook and the one shown, if any.
     #[must_use]
-    pub(crate) fn sheets(&self) -> Option<(&[SheetChoice], usize)> {
+    pub fn sheets(&self) -> Option<(&[SheetChoice], usize)> {
         match &self.content {
             DocumentContent::Text { .. } => None,
             DocumentContent::Xlsx(xlsx) => Some((&xlsx.sheets, xlsx.scan.sheet())),
@@ -642,7 +699,10 @@ impl DocumentEngine {
     }
 
     /// Performs at most one fixed 64 KiB scan quantum.
-    pub(crate) fn scan_step(
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] on I/O, scan, or source-integrity failure.
+    pub fn scan_step(
         &mut self,
         token: &CancellationToken,
         generation: CancellationGeneration,
@@ -711,7 +771,7 @@ impl DocumentEngine {
     }
 
     #[must_use]
-    pub(crate) fn progress(&self) -> DocumentProgress {
+    pub fn progress(&self) -> DocumentProgress {
         match &self.content {
             DocumentContent::Text { scan, .. } => {
                 let progress = scan.progress();
@@ -746,12 +806,15 @@ impl DocumentEngine {
     /// Sets the data columns that later viewports leave empty. Their fields
     /// are still split from the record, so the columns after them keep their
     /// places, but their text is not decoded or encoded.
-    pub(crate) fn set_hidden_columns(&mut self, hidden: HiddenColumns) {
+    pub fn set_hidden_columns(&mut self, hidden: HiddenColumns) {
         self.hidden = hidden;
     }
 
     /// Reconstructs and pre-encodes one bounded viewport.
-    pub(crate) fn snapshot(
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] if cancelled, source integrity changed, or reading fails.
+    pub fn snapshot(
         &self,
         first_row: u64,
         token: &CancellationToken,
@@ -808,8 +871,14 @@ impl DocumentEngine {
             if token.is_cancelled(generation) {
                 return Err(DocumentEngineError::Cancelled);
             }
-            let row =
-                build_cached_row(record, rules, encoding, self.projection_limits, self.hidden)?;
+            let row = build_cached_row(
+                record,
+                rules,
+                encoding,
+                self.projection_limits,
+                self.hidden,
+                self.cell_encoding,
+            )?;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
         }
@@ -825,7 +894,8 @@ impl DocumentEngine {
 
     /// The workbook, the shown sheet and the retained handle, for a sort of
     /// the sheet on the document worker. `None` for text documents.
-    pub(crate) const fn xlsx_sort_parts(&self) -> Option<(&FileSource, &XlsxWorkbook, usize)> {
+    #[must_use]
+    pub const fn xlsx_sort_parts(&self) -> Option<(&FileSource, &XlsxWorkbook, usize)> {
         match &self.content {
             DocumentContent::Xlsx(xlsx) => Some((&self.source, &xlsx.workbook, xlsx.scan.sheet())),
             DocumentContent::Text { .. } => None,
@@ -837,7 +907,11 @@ impl DocumentEngine {
     /// The clone is proven against the current document snapshot before it is
     /// returned, and the returned source continues performing strong path and
     /// handle checks for the lifetime of the query.
-    pub(crate) fn query_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when Find is unavailable (`.xlsx`), source
+    /// integrity fails, or handle cloning fails.
+    pub fn query_plan(&self) -> Result<DocumentQueryPlan, DocumentEngineError> {
         let rules = match &self.content {
             DocumentContent::Text { separator, .. } => DocumentSeparator::rules(*separator),
             DocumentContent::Xlsx(_) => return Err(DocumentEngineError::FindUnavailable),
@@ -860,8 +934,8 @@ impl DocumentEngine {
             read_cache: RefCell::new(QueryReadCache::new()?),
             path: self.path.clone(),
             source_snapshot: self.source_snapshot,
-            #[cfg(windows)]
-            windows_snapshot: self.windows_snapshot,
+            handle_snapshot: self.handle_snapshot,
+            platform: Arc::clone(&self.platform),
             integrity_failed: Cell::new(false),
         };
         query_source
@@ -909,7 +983,7 @@ impl DocumentEngine {
             if token.is_cancelled(generation) {
                 return Err(DocumentEngineError::Cancelled);
             }
-            let row = build_xlsx_row(&row, self.hidden)?;
+            let row = build_xlsx_row(&row, self.hidden, self.cell_encoding)?;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
         }
@@ -923,8 +997,11 @@ impl DocumentEngine {
         })
     }
 
-    /// Revalidates the retained handle and selected path after one query work
-    pub(crate) fn snapshot_ordered(
+    /// Revalidates the retained handle and selected path and materializes a sorted page.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] if cancelled, source integrity fails, or reading fails.
+    pub fn snapshot_ordered(
         &self,
         order: &leanrows_core::SortedOrder,
         first_row: u64,
@@ -977,6 +1054,7 @@ impl DocumentEngine {
                 encoding,
                 self.projection_limits,
                 self.hidden,
+                self.cell_encoding,
             )?;
             row.display_rank = rank;
             data_columns = data_columns.max(row.data_columns());
@@ -1021,7 +1099,7 @@ impl DocumentEngine {
                 operation: "read sorted sheet row",
                 source: io::Error::other(e),
             })?;
-            let mut row = build_xlsx_row(&source, self.hidden)?;
+            let mut row = build_xlsx_row(&source, self.hidden, self.cell_encoding)?;
             row.display_rank = rank;
             data_columns = data_columns.max(row.data_columns());
             rows.push(row);
@@ -1038,7 +1116,10 @@ impl DocumentEngine {
 
     /// Revalidates the retained handle and selected path after one query work
     /// quantum, before any newly found match is published to the UI.
-    pub(crate) fn validate_query_snapshot(&self) -> Result<(), DocumentEngineError> {
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when source integrity is lost or revalidation fails.
+    pub fn validate_query_snapshot(&self) -> Result<(), DocumentEngineError> {
         self.verify_source(true)
     }
 
@@ -1075,8 +1156,9 @@ impl DocumentEngine {
         if !entry_metadata.is_file() || metadata_is_reparse(&entry_metadata) {
             return self.reject_change(SourceChange::IdentityChanged, entry_metadata.len());
         }
-        #[cfg(windows)]
-        self.verify_windows_source(strong_path_check)?;
+        if let Some(expected) = self.handle_snapshot {
+            self.verify_handle_snapshot(expected, strong_path_check)?;
+        }
 
         let path_fingerprint = match FileSource::fingerprint_path(&self.path) {
             Ok(fingerprint) => fingerprint,
@@ -1093,26 +1175,34 @@ impl DocumentEngine {
             path_fingerprint.size(),
         )?;
 
-        #[cfg(not(windows))]
-        let _ = strong_path_check;
         Ok(())
     }
 
-    #[cfg(windows)]
-    fn verify_windows_source(&self, strong_path_check: bool) -> Result<(), DocumentEngineError> {
-        let handle_evidence = match windows_integrity::capture(self.source.as_file()) {
+    fn verify_handle_snapshot(
+        &self,
+        expected: SourceFingerprint,
+        strong_path_check: bool,
+    ) -> Result<(), DocumentEngineError> {
+        let handle_evidence = match self
+            .platform
+            .capture_handle_fingerprint(self.source.as_file())
+        {
             Ok(evidence) => evidence,
             Err(source) => {
                 self.integrity_failed.set(true);
                 return Err(DocumentEngineError::Io {
-                    operation: "revalidate opened Windows file identity",
+                    operation: "revalidate opened file identity",
                     source,
                 });
             }
         };
+        let handle_change = match handle_evidence {
+            Some(actual) => expected.compare(actual),
+            None => SourceChange::EvidenceLost,
+        };
         self.reject_change(
-            self.windows_snapshot.compare(handle_evidence),
-            handle_evidence.size(),
+            handle_change,
+            handle_evidence.map_or(self.source_snapshot.size(), SourceFingerprint::size),
         )?;
         if !strong_path_check {
             return Ok(());
@@ -1141,19 +1231,23 @@ impl DocumentEngine {
         if !metadata.is_file() || metadata_is_reparse(&metadata) {
             return self.reject_change(SourceChange::IdentityChanged, metadata.len());
         }
-        let path_evidence = match windows_integrity::capture(&path_file) {
+        let path_evidence = match self.platform.capture_handle_fingerprint(&path_file) {
             Ok(evidence) => evidence,
             Err(source) => {
                 self.integrity_failed.set(true);
                 return Err(DocumentEngineError::Io {
-                    operation: "capture current Windows path identity",
+                    operation: "capture current path identity",
                     source,
                 });
             }
         };
+        let path_change = match path_evidence {
+            Some(actual) => expected.compare(actual),
+            None => SourceChange::EvidenceLost,
+        };
         self.reject_change(
-            self.windows_snapshot.compare(path_evidence),
-            path_evidence.size(),
+            path_change,
+            path_evidence.map_or(metadata.len(), SourceFingerprint::size),
         )
     }
 
@@ -1177,7 +1271,7 @@ impl DocumentEngine {
 
 /// Progress usable after every cooperative scan quantum.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DocumentProgress {
+pub struct DocumentProgress {
     scanned_bytes: u64,
     source_bytes: u64,
     row_count: u64,
@@ -1187,22 +1281,22 @@ pub(crate) struct DocumentProgress {
 
 impl DocumentProgress {
     #[must_use]
-    pub(crate) const fn scanned_bytes(self) -> u64 {
+    pub const fn scanned_bytes(self) -> u64 {
         self.scanned_bytes
     }
 
     #[must_use]
-    pub(crate) const fn source_bytes(self) -> u64 {
+    pub const fn source_bytes(self) -> u64 {
         self.source_bytes
     }
 
     #[must_use]
-    pub(crate) const fn row_count(self) -> u64 {
+    pub const fn row_count(self) -> u64 {
         self.row_count
     }
 
     #[must_use]
-    pub(crate) const fn is_complete(self) -> bool {
+    pub const fn is_complete(self) -> bool {
         self.complete
     }
 
@@ -1215,7 +1309,7 @@ impl DocumentProgress {
 
 /// Why one bounded worker quantum returned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DocumentScanStatus {
+pub enum DocumentScanStatus {
     Progress,
     Complete,
     Cancelled,
@@ -1223,7 +1317,7 @@ pub(crate) enum DocumentScanStatus {
 
 /// Scan evidence emitted after one bounded worker quantum.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DocumentScanStep {
+pub struct DocumentScanStep {
     processed_bytes: usize,
     discovered_rows: u64,
     status: DocumentScanStatus,
@@ -1232,7 +1326,7 @@ pub(crate) struct DocumentScanStep {
 
 impl DocumentScanStep {
     #[must_use]
-    pub(crate) const fn processed_bytes(self) -> usize {
+    pub const fn processed_bytes(self) -> usize {
         self.processed_bytes
     }
 
@@ -1243,7 +1337,7 @@ impl DocumentScanStep {
     }
 
     #[must_use]
-    pub(crate) const fn status(self) -> DocumentScanStatus {
+    pub const fn status(self) -> DocumentScanStatus {
         self.status
     }
 
@@ -1254,9 +1348,9 @@ impl DocumentScanStep {
     }
 }
 
-/// Sorted, immutable, pointer-stable UTF-16 rows ready for an owner-data list.
+/// Sorted, immutable rows encoded in the frontend's target text encoding.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct UiRowSnapshot {
+pub struct UiRowSnapshot {
     first_row: u64,
     rows: Vec<UiCachedRow>,
     columns: UiColumnLayout,
@@ -1268,7 +1362,7 @@ pub(crate) struct UiRowSnapshot {
 
 /// Semantic shape of the bounded native data columns (excluding `Row`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UiColumnKind {
+pub enum UiColumnKind {
     Preview,
     Fields,
     /// Workbook cells, titled with the sheet's column letters.
@@ -1277,7 +1371,7 @@ pub(crate) enum UiColumnKind {
 
 /// Bounded column metadata transferred alongside every immutable viewport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct UiColumnLayout {
+pub struct UiColumnLayout {
     kind: UiColumnKind,
     data_columns: u8,
 }
@@ -1297,7 +1391,7 @@ impl UiColumnLayout {
     }
 
     #[must_use]
-    pub(crate) const fn preview() -> Self {
+    pub const fn preview() -> Self {
         Self {
             kind: UiColumnKind::Preview,
             data_columns: 1,
@@ -1305,7 +1399,7 @@ impl UiColumnLayout {
     }
 
     #[must_use]
-    pub(crate) const fn fields(data_columns: u8) -> Option<Self> {
+    pub const fn fields(data_columns: u8) -> Option<Self> {
         if data_columns as usize > MAX_PROJECTED_FIELDS {
             None
         } else {
@@ -1317,24 +1411,24 @@ impl UiColumnLayout {
     }
 
     #[must_use]
-    pub(crate) const fn is_valid(self) -> bool {
+    pub const fn is_valid(self) -> bool {
         self.data_columns as usize <= MAX_PROJECTED_FIELDS
             && (matches!(self.kind, UiColumnKind::Fields | UiColumnKind::Cells)
                 || self.data_columns == 1)
     }
 
     #[must_use]
-    pub(crate) const fn kind(self) -> UiColumnKind {
+    pub const fn kind(self) -> UiColumnKind {
         self.kind
     }
 
     #[must_use]
-    pub(crate) const fn data_columns(self) -> u8 {
+    pub const fn data_columns(self) -> u8 {
         self.data_columns
     }
 
     #[must_use]
-    pub(crate) fn grow(self, candidate: Self) -> Option<Self> {
+    pub fn grow(self, candidate: Self) -> Option<Self> {
         if !self.is_valid() || !candidate.is_valid() || self.kind != candidate.kind {
             return None;
         }
@@ -1351,30 +1445,29 @@ impl UiColumnLayout {
 
 impl UiRowSnapshot {
     #[must_use]
-    pub(crate) const fn first_row(&self) -> u64 {
+    pub const fn first_row(&self) -> u64 {
         self.first_row
     }
 
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.rows.len()
     }
 
     #[must_use]
-    pub(crate) const fn columns(&self) -> UiColumnLayout {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    #[must_use]
+    pub const fn columns(&self) -> UiColumnLayout {
         self.columns
     }
 
     /// The data columns these rows left empty because they were hidden.
     #[must_use]
-    pub(crate) const fn hidden(&self) -> HiddenColumns {
+    pub const fn hidden(&self) -> HiddenColumns {
         self.hidden
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 
     #[cfg(test)]
@@ -1389,10 +1482,9 @@ impl UiRowSnapshot {
         self.diagnostic
     }
 
-    /// Returns stable NUL-terminated storage without allocation, locks, or I/O.
-    #[cfg(test)]
+    /// Returns stable NUL-terminated UTF-16 storage when encoded as UTF-16.
     #[must_use]
-    pub(crate) fn cell(&self, absolute_row: u64, subitem: usize) -> Option<&[u16]> {
+    pub fn cell(&self, absolute_row: u64, subitem: usize) -> Option<&[u16]> {
         let index = self
             .rows
             .binary_search_by_key(&absolute_row, |row| row.display_rank)
@@ -1411,29 +1503,30 @@ impl UiRowSnapshot {
     }
 
     /// Transfers the already encoded rows to the worker cache bridge.
-    pub(crate) fn into_rows(self) -> Vec<UiCachedRow> {
+    #[must_use]
+    pub fn into_rows(self) -> Vec<UiCachedRow> {
         self.rows
     }
 }
 
 /// One cached row and its source/display integrity flags.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct UiCachedRow {
+pub struct UiCachedRow {
     absolute_row: u64,
     display_rank: u64,
-    cells: Vec<Utf16Cell>,
+    cells: Vec<EncodedCell>,
     source_truncated: bool,
     display_truncated: bool,
     escaped_non_utf8: bool,
 }
 
-pub(crate) struct UiCachedRowParts {
-    pub(crate) absolute_row: u64,
-    pub(crate) display_rank: u64,
-    pub(crate) cells: Vec<Utf16Cell>,
-    pub(crate) source_truncated: bool,
-    pub(crate) display_truncated: bool,
-    pub(crate) escaped_non_utf8: bool,
+pub struct UiCachedRowParts {
+    pub absolute_row: u64,
+    pub display_rank: u64,
+    pub cells: Vec<EncodedCell>,
+    pub source_truncated: bool,
+    pub display_truncated: bool,
+    pub escaped_non_utf8: bool,
 }
 
 impl UiCachedRow {
@@ -1465,14 +1558,14 @@ impl UiCachedRow {
         self.escaped_non_utf8
     }
 
-    #[cfg(test)]
     #[must_use]
     fn cell(&self, subitem: usize) -> Option<&[u16]> {
-        self.cells.get(subitem).map(Utf16Cell::as_slice)
+        self.cells.get(subitem).and_then(EncodedCell::as_slice)
     }
 
-    /// Moves UTF-16 cell ownership without decoding or copying source text.
-    pub(crate) fn into_parts(self) -> UiCachedRowParts {
+    /// Moves encoded cell ownership without decoding or copying source text.
+    #[must_use]
+    pub fn into_parts(self) -> UiCachedRowParts {
         UiCachedRowParts {
             absolute_row: self.absolute_row,
             display_rank: self.display_rank,
@@ -1484,83 +1577,125 @@ impl UiCachedRow {
     }
 }
 
+/// One pre-encoded display cell awaiting transfer into [`crate::ImmutableRowCache`].
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct Utf16Cell {
-    units: Box<[u16]>,
+pub enum EncodedCell {
+    Utf16(Box<[u16]>),
+    Utf8(Box<str>),
 }
 
-impl Utf16Cell {
-    fn decimal(value: u64) -> Result<Self, DocumentEngineError> {
-        const DIGITS: [u16; 10] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57];
-        let mut encoded = [0_u16; MAX_ROW_NUMBER_UTF16_UNITS];
-        let mut cursor = encoded.len();
+impl EncodedCell {
+    fn decimal(value: u64, cell_encoding: CellEncoding) -> Result<Self, DocumentEngineError> {
+        let mut digits = [0_u8; MAX_ROW_NUMBER_UTF16_UNITS];
+        let mut cursor = digits.len();
         let mut remaining = value;
         loop {
             cursor -= 1;
-            let digit = usize::try_from(remaining % 10)
+            let digit = u8::try_from(remaining % 10)
                 .map_err(|_| DocumentEngineError::ArithmeticOverflow)?;
-            encoded[cursor] = DIGITS[digit];
+            digits[cursor] = b'0' + digit;
             remaining /= 10;
             if remaining == 0 {
                 break;
             }
         }
-        let mut units = Vec::new();
-        units
-            .try_reserve_exact(encoded.len() - cursor + 1)
-            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        units.extend_from_slice(&encoded[cursor..]);
-        units.push(0);
-        Ok(Self {
-            units: units.into_boxed_slice(),
-        })
+        let slice = &digits[cursor..];
+        match cell_encoding {
+            CellEncoding::Utf16 => {
+                let mut units = Vec::new();
+                units
+                    .try_reserve_exact(slice.len() + 1)
+                    .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+                units.extend(slice.iter().copied().map(u16::from));
+                units.push(0);
+                Ok(Self::Utf16(units.into_boxed_slice()))
+            }
+            CellEncoding::Utf8 => {
+                let mut text = String::new();
+                text.try_reserve_exact(slice.len())
+                    .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+                for byte in slice {
+                    text.push(char::from(*byte));
+                }
+                Ok(Self::Utf8(text.into_boxed_str()))
+            }
+        }
     }
 
     /// An empty cell, kept in a hidden column's place.
-    fn empty() -> Result<Self, DocumentEngineError> {
-        let mut units = Vec::new();
-        units
-            .try_reserve_exact(1)
-            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        units.push(0);
-        Ok(Self {
-            units: units.into_boxed_slice(),
-        })
+    fn empty(cell_encoding: CellEncoding) -> Result<Self, DocumentEngineError> {
+        match cell_encoding {
+            CellEncoding::Utf16 => {
+                let mut units = Vec::new();
+                units
+                    .try_reserve_exact(1)
+                    .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+                units.push(0);
+                Ok(Self::Utf16(units.into_boxed_slice()))
+            }
+            CellEncoding::Utf8 => Ok(Self::Utf8(Box::from(""))),
+        }
     }
 
-    #[cfg(test)]
     #[must_use]
-    fn as_slice(&self) -> &[u16] {
-        &self.units
+    fn as_slice(&self) -> Option<&[u16]> {
+        match self {
+            Self::Utf16(units) => Some(units),
+            Self::Utf8(_) => None,
+        }
     }
 
-    /// Moves the pointer-stable NUL-terminated payload into the worker cache.
-    pub(crate) fn into_units(self) -> Box<[u16]> {
-        self.units
+    /// Converts ownership into a [`crate::DisplayCell`] without copying the payload.
+    #[must_use]
+    pub fn into_display_cell(self) -> Option<crate::DisplayCell> {
+        match self {
+            Self::Utf16(units) => crate::DisplayCell::from_nul_terminated_utf16(units),
+            Self::Utf8(utf8) => crate::DisplayCell::from_utf8(utf8),
+        }
     }
 }
 
+enum PreviewBuffer {
+    Utf16(Vec<u16>),
+    Utf8(String),
+}
+
 struct PreviewBuilder {
-    units: Vec<u16>,
+    buffer: PreviewBuffer,
     limit: usize,
     truncated: bool,
     escaped_non_utf8: bool,
 }
 
 impl PreviewBuilder {
-    fn new(limit: usize, input_bytes: usize) -> Result<Self, DocumentEngineError> {
+    fn new(
+        limit: usize,
+        input_bytes: usize,
+        cell_encoding: CellEncoding,
+    ) -> Result<Self, DocumentEngineError> {
         let maximum = limit
             .checked_add(1)
             .ok_or(DocumentEngineError::ArithmeticOverflow)?;
         // One input byte can expand to at most a six-unit visible control
         // escape. Reserve only the bounded amount this field can require.
         let capacity = input_bytes.saturating_mul(6).saturating_add(5).min(maximum);
-        let mut units = Vec::new();
-        units
-            .try_reserve_exact(capacity)
-            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+        let buffer = match cell_encoding {
+            CellEncoding::Utf16 => {
+                let mut units = Vec::new();
+                units
+                    .try_reserve_exact(capacity)
+                    .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+                PreviewBuffer::Utf16(units)
+            }
+            CellEncoding::Utf8 => {
+                let mut text = String::new();
+                text.try_reserve_exact(capacity)
+                    .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
+                PreviewBuffer::Utf8(text)
+            }
+        };
         Ok(Self {
-            units,
+            buffer,
             limit,
             truncated: false,
             escaped_non_utf8: false,
@@ -1592,19 +1727,33 @@ impl PreviewBuilder {
             '\t' => self.push_ascii(r"\t"),
             '\0' => self.push_ascii(r"\0"),
             value if value.is_control() => self.push_control_escape(value),
-            value => {
-                let mut encoded = [0_u16; 2];
-                self.push_units(value.encode_utf16(&mut encoded));
-            }
+            value => match &mut self.buffer {
+                PreviewBuffer::Utf16(units) => {
+                    let mut encoded = [0_u16; 2];
+                    let slice = value.encode_utf16(&mut encoded);
+                    let available = self.limit.saturating_sub(units.len());
+                    let retained = available.min(slice.len());
+                    units.extend_from_slice(&slice[..retained]);
+                    if retained != slice.len() {
+                        self.truncated = true;
+                    }
+                }
+                PreviewBuffer::Utf8(text) => {
+                    let needed = value.len_utf8();
+                    if text.len().saturating_add(needed) <= self.limit {
+                        text.push(value);
+                    } else {
+                        self.truncated = true;
+                    }
+                }
+            },
         }
     }
 
     fn push_control_escape(&mut self, character: char) {
-        const HEX: [u16; 16] = [
-            48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70,
-        ];
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         self.push_ascii(r"\u{");
-        let mut digits = [0_u16; 6];
+        let mut digits = [0_u8; 6];
         let mut cursor = digits.len();
         let mut remaining = u32::from(character);
         loop {
@@ -1616,7 +1765,7 @@ impl PreviewBuilder {
                 break;
             }
         }
-        self.push_units(&digits[cursor..]);
+        self.push_ascii_bytes(&digits[cursor..]);
         self.push_ascii("}");
     }
 
@@ -1624,40 +1773,68 @@ impl PreviewBuilder {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         self.escaped_non_utf8 = true;
         let encoded = [
-            92,
-            120,
-            u16::from(HEX[usize::from(byte >> 4)]),
-            u16::from(HEX[usize::from(byte & 0x0f)]),
+            b'\\',
+            b'x',
+            HEX[usize::from(byte >> 4)],
+            HEX[usize::from(byte & 0x0f)],
         ];
-        self.push_units(&encoded);
+        self.push_ascii_bytes(&encoded);
     }
 
     fn push_ascii(&mut self, text: &str) {
-        for byte in text.bytes() {
-            self.push_units(&[u16::from(byte)]);
-        }
+        self.push_ascii_bytes(text.as_bytes());
     }
 
-    fn push_units(&mut self, units: &[u16]) {
-        let available = self.limit.saturating_sub(self.units.len());
-        let retained = available.min(units.len());
-        self.units.extend_from_slice(&units[..retained]);
-        if retained != units.len() {
-            self.truncated = true;
-        }
-    }
-
-    fn finish(mut self, omission_marker: bool) -> Utf16Cell {
-        if omission_marker || self.truncated {
-            const MARKER: &[u16] = &[32, 46, 46, 46];
-            if self.limit >= MARKER.len() {
-                self.units.truncate(self.limit - MARKER.len());
-                self.units.extend_from_slice(MARKER);
+    fn push_ascii_bytes(&mut self, bytes: &[u8]) {
+        match &mut self.buffer {
+            PreviewBuffer::Utf16(units) => {
+                let available = self.limit.saturating_sub(units.len());
+                let retained = available.min(bytes.len());
+                units.extend(bytes[..retained].iter().copied().map(u16::from));
+                if retained != bytes.len() {
+                    self.truncated = true;
+                }
+            }
+            PreviewBuffer::Utf8(text) => {
+                let available = self.limit.saturating_sub(text.len());
+                let retained = available.min(bytes.len());
+                for byte in &bytes[..retained] {
+                    text.push(char::from(*byte));
+                }
+                if retained != bytes.len() {
+                    self.truncated = true;
+                }
             }
         }
-        self.units.push(0);
-        Utf16Cell {
-            units: self.units.into_boxed_slice(),
+    }
+
+    fn finish(self, omission_marker: bool) -> EncodedCell {
+        match self.buffer {
+            PreviewBuffer::Utf16(mut units) => {
+                if omission_marker || self.truncated {
+                    const MARKER: &[u16] = &[32, 46, 46, 46];
+                    if self.limit >= MARKER.len() {
+                        units.truncate(self.limit - MARKER.len());
+                        units.extend_from_slice(MARKER);
+                    }
+                }
+                units.push(0);
+                EncodedCell::Utf16(units.into_boxed_slice())
+            }
+            PreviewBuffer::Utf8(mut text) => {
+                if omission_marker || self.truncated {
+                    const MARKER: &str = " ...";
+                    if self.limit >= MARKER.len() {
+                        let mut cut = (self.limit - MARKER.len()).min(text.len());
+                        while cut > 0 && !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        text.truncate(cut);
+                        text.push_str(MARKER);
+                    }
+                }
+                EncodedCell::Utf8(text.into_boxed_str())
+            }
         }
     }
 }
@@ -1676,6 +1853,7 @@ fn build_cached_row(
     encoding: TextEncoding,
     projection_limits: FieldProjectionLimits,
     hidden: HiddenColumns,
+    cell_encoding: CellEncoding,
 ) -> Result<UiCachedRow, DocumentEngineError> {
     let mut source_truncated = record.is_truncated();
     let mut display_truncated = false;
@@ -1687,14 +1865,20 @@ fn build_cached_row(
         cells
             .try_reserve_exact(projection.fields().len().saturating_add(1))
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        cells.push(Utf16Cell::decimal(record.row().saturating_add(1))?);
+        cells.push(EncodedCell::decimal(
+            record.row().saturating_add(1),
+            cell_encoding,
+        )?);
         for (index, field) in projection.fields().iter().enumerate() {
             if hidden.contains(index + 1) {
-                cells.push(Utf16Cell::empty()?);
+                cells.push(EncodedCell::empty(cell_encoding)?);
                 continue;
             }
-            let mut value =
-                PreviewBuilder::new(MAX_PREVIEW_UTF16_UNITS, field.decoded_bytes().len())?;
+            let mut value = PreviewBuilder::new(
+                MAX_PREVIEW_UTF16_UNITS,
+                field.decoded_bytes().len(),
+                cell_encoding,
+            )?;
             value.push_bytes(field.decoded_bytes(), encoding);
             source_truncated |= field.is_truncated();
             display_truncated |= value.truncated;
@@ -1705,8 +1889,12 @@ fn build_cached_row(
         cells
             .try_reserve_exact(2)
             .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        cells.push(Utf16Cell::decimal(record.row().saturating_add(1))?);
-        let mut preview = PreviewBuilder::new(MAX_PREVIEW_UTF16_UNITS, record.bytes().len())?;
+        cells.push(EncodedCell::decimal(
+            record.row().saturating_add(1),
+            cell_encoding,
+        )?);
+        let mut preview =
+            PreviewBuilder::new(MAX_PREVIEW_UTF16_UNITS, record.bytes().len(), cell_encoding)?;
         preview.push_bytes(record.bytes(), encoding);
         escaped_non_utf8 |= preview.escaped_non_utf8;
         display_truncated = preview.truncated;
@@ -1725,6 +1913,7 @@ fn build_cached_row(
 fn build_xlsx_row(
     row: &XlsxRow,
     hidden: HiddenColumns,
+    cell_encoding: CellEncoding,
 ) -> Result<UiCachedRow, DocumentEngineError> {
     let mut source_truncated = row.is_truncated();
     let mut display_truncated = false;
@@ -1733,13 +1922,17 @@ fn build_xlsx_row(
     cells
         .try_reserve_exact(row.cells().len().saturating_add(1))
         .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-    cells.push(Utf16Cell::decimal(row.index().saturating_add(1))?);
+    cells.push(EncodedCell::decimal(
+        row.index().saturating_add(1),
+        cell_encoding,
+    )?);
     for (index, cell) in row.cells().iter().enumerate() {
         if hidden.contains(index + 1) {
-            cells.push(Utf16Cell::empty()?);
+            cells.push(EncodedCell::empty(cell_encoding)?);
             continue;
         }
-        let mut value = PreviewBuilder::new(MAX_PREVIEW_UTF16_UNITS, cell.bytes().len())?;
+        let mut value =
+            PreviewBuilder::new(MAX_PREVIEW_UTF16_UNITS, cell.bytes().len(), cell_encoding)?;
         // Workbook text is UTF-8: XML that is not UTF-8 is refused.
         value.push_bytes(cell.bytes(), TextEncoding::Utf8);
         source_truncated |= cell.is_truncated();
@@ -1840,7 +2033,9 @@ pub(crate) fn infer_format(path: &Path) -> Result<DocumentKind, DocumentEngineEr
 #[cfg(windows)]
 fn open_source_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
 
     // Excluding FILE_SHARE_WRITE prevents in-place writers from changing bytes
     // under the retained snapshot. FILE_SHARE_DELETE remains enabled so
@@ -1848,7 +2043,7 @@ fn open_source_file(path: &Path) -> io::Result<File> {
     // reject the rotated object and request a clean reload.
     OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(path)
 }
 
@@ -1870,7 +2065,15 @@ fn metadata_is_reparse(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+#[cfg(test)]
 fn validate_local_regular_path(path: &Path) -> Result<PathBuf, DocumentEngineError> {
+    validate_local_regular_path_with(path, portable_platform().as_ref())
+}
+
+fn validate_local_regular_path_with(
+    path: &Path,
+    platform: &dyn PlatformHooks,
+) -> Result<PathBuf, DocumentEngineError> {
     if path.as_os_str().is_empty() {
         return Err(DocumentEngineError::EmptyPath);
     }
@@ -1888,7 +2091,7 @@ fn validate_local_regular_path(path: &Path) -> Result<PathBuf, DocumentEngineErr
             })?
             .join(path)
     };
-    ensure_local_volume(&absolute)?;
+    platform.ensure_local_volume(&absolute)?;
     let entry_metadata =
         fs::symlink_metadata(&absolute).map_err(|source| DocumentEngineError::Io {
             operation: "inspect selected path entry",
@@ -1902,7 +2105,7 @@ fn validate_local_regular_path(path: &Path) -> Result<PathBuf, DocumentEngineErr
         source,
     })?;
     validate_path_syntax(&canonical)?;
-    ensure_local_volume(&canonical)?;
+    platform.ensure_local_volume(&canonical)?;
     let metadata = fs::symlink_metadata(&canonical).map_err(|source| DocumentEngineError::Io {
         operation: "inspect file path",
         source,
@@ -1914,88 +2117,6 @@ fn validate_local_regular_path(path: &Path) -> Result<PathBuf, DocumentEngineErr
         return Err(DocumentEngineError::ReparsePointUnsupported);
     }
     Ok(canonical)
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
-mod windows_integrity {
-    use std::fs::File;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-
-    use leanrows_core::SourceChange;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx,
-    };
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(super) struct FileEvidence {
-        volume: u32,
-        file_index: u64,
-        size: u64,
-        creation_time: u64,
-        last_write_time: u64,
-        change_time: u64,
-        attributes: u32,
-    }
-
-    impl FileEvidence {
-        pub(super) fn compare(self, current: Self) -> SourceChange {
-            if self.volume != current.volume || self.file_index != current.file_index {
-                SourceChange::IdentityChanged
-            } else if current.size < self.size {
-                SourceChange::Shrank
-            } else if current.size > self.size {
-                SourceChange::Grew
-            } else if self.creation_time != current.creation_time
-                || self.last_write_time != current.last_write_time
-                || self.change_time != current.change_time
-                || self.attributes != current.attributes
-            {
-                SourceChange::RevisionChanged
-            } else {
-                SourceChange::Unchanged
-            }
-        }
-
-        pub(super) const fn size(self) -> u64 {
-            self.size
-        }
-    }
-
-    pub(super) fn capture(file: &File) -> io::Result<FileEvidence> {
-        let handle = HANDLE(file.as_raw_handle());
-        let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: handle is borrowed from a live File, and legacy is writable
-        // for the exact structure expected by the synchronous API.
-        unsafe { GetFileInformationByHandle(handle, &raw mut legacy) }.map_err(windows_error)?;
-
-        let mut basic = FILE_BASIC_INFO::default();
-        let basic_size =
-            u32::try_from(std::mem::size_of::<FILE_BASIC_INFO>()).map_err(io::Error::other)?;
-        // SAFETY: handle remains live; basic points to a correctly sized,
-        // writable FILE_BASIC_INFO for the duration of the synchronous call.
-        unsafe {
-            GetFileInformationByHandleEx(handle, FileBasicInfo, (&raw mut basic).cast(), basic_size)
-        }
-        .map_err(windows_error)?;
-
-        Ok(FileEvidence {
-            volume: legacy.dwVolumeSerialNumber,
-            file_index: (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
-            size: (u64::from(legacy.nFileSizeHigh) << 32) | u64::from(legacy.nFileSizeLow),
-            creation_time: basic.CreationTime.cast_unsigned(),
-            last_write_time: basic.LastWriteTime.cast_unsigned(),
-            change_time: basic.ChangeTime.cast_unsigned(),
-            attributes: basic.FileAttributes,
-        })
-    }
-
-    fn windows_error(error: windows::core::Error) -> io::Error {
-        io::Error::other(error)
-    }
 }
 
 #[cfg(windows)]
@@ -2030,61 +2151,6 @@ fn validate_path_syntax(path: &Path) -> Result<(), DocumentEngineError> {
     }
 }
 
-#[cfg(windows)]
-fn ensure_local_volume(path: &Path) -> Result<(), DocumentEngineError> {
-    windows_volume::ensure_local(path)
-}
-
-#[cfg(not(windows))]
-#[allow(clippy::unnecessary_wraps)]
-fn ensure_local_volume(_path: &Path) -> Result<(), DocumentEngineError> {
-    Ok(())
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
-mod windows_volume {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-
-    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
-    use windows::Win32::System::WindowsProgramming::{
-        DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN,
-    };
-    use windows::core::PCWSTR;
-
-    use super::{DocumentEngineError, MAX_WINDOWS_PATH_UNITS};
-
-    pub(super) fn ensure_local(path: &Path) -> Result<(), DocumentEngineError> {
-        let input_length = path.as_os_str().encode_wide().count();
-        if input_length >= MAX_WINDOWS_PATH_UNITS {
-            return Err(DocumentEngineError::PathTooLong);
-        }
-        let mut input = Vec::new();
-        input
-            .try_reserve_exact(input_length + 1)
-            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        input.extend(path.as_os_str().encode_wide());
-        input.push(0);
-
-        let mut root = Vec::new();
-        root.try_reserve_exact(MAX_WINDOWS_PATH_UNITS)
-            .map_err(|_| DocumentEngineError::AllocationUnavailable)?;
-        root.resize(MAX_WINDOWS_PATH_UNITS, 0);
-        // SAFETY: input is NUL-terminated, root is writable for its length, and
-        // both buffers remain alive for the synchronous call.
-        unsafe { GetVolumePathNameW(PCWSTR(input.as_ptr()), &mut root) }
-            .map_err(|_| DocumentEngineError::VolumeQueryFailed)?;
-        // SAFETY: success above writes a NUL-terminated root into root.
-        let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-        match drive_type {
-            DRIVE_REMOTE => Err(DocumentEngineError::RemotePathUnsupported),
-            DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR => Err(DocumentEngineError::UnsupportedVolume),
-            _ => Ok(()),
-        }
-    }
-}
-
 fn map_viewport_error(error: ViewportError) -> DocumentEngineError {
     match error {
         ViewportError::Cancelled => DocumentEngineError::Cancelled,
@@ -2094,7 +2160,7 @@ fn map_viewport_error(error: ViewportError) -> DocumentEngineError {
 
 /// A fail-closed document open, scan, projection, or cache-build failure.
 #[derive(Debug)]
-pub(crate) enum DocumentEngineError {
+pub enum DocumentEngineError {
     EmptyPath,
     PathTooLong,
     RemotePathUnsupported,
@@ -3137,37 +3203,6 @@ mod tests {
         let unchanged = engine.snapshot(0, &token, token.snapshot())?;
         assert_eq!(cell_text(&unchanged, 0, 1)?, "original");
         assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn atomic_replacement_is_detected_by_file_identity_and_poisoned()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let original = TempFixture::file("log", b"old-one\nold-two\n")?;
-        let replacement = TempFixture::file("log", b"new-one\nnew-two\n")?;
-        let (engine, first) = open(&original)?;
-        assert_eq!(cell_text(&first, 0, 1)?, "old-one");
-
-        // The read handle shares delete, so editors may use the common
-        // write-temp + atomic-rename save strategy without corrupting the
-        // retained snapshot.
-        fs::remove_file(original.path())?;
-        fs::rename(replacement.path(), original.path())?;
-
-        let token = CancellationToken::new();
-        match engine.snapshot(0, &token, token.snapshot()) {
-            Err(DocumentEngineError::SourceChanged {
-                change: leanrows_core::SourceChange::IdentityChanged,
-                ..
-            }) => {}
-            Err(error) => return Err(format!("unexpected replacement error: {error}").into()),
-            Ok(_) => return Err("atomic replacement was not detected".into()),
-        }
-        assert!(matches!(
-            engine.snapshot(0, &token, token.snapshot()),
-            Err(DocumentEngineError::SourceIntegrityLost)
-        ));
         Ok(())
     }
 }

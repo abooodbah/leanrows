@@ -6,7 +6,7 @@ param(
 
 # Opens LeanRows in English, Simplified Chinese and Japanese and checks that
 # the window shows each language's own strings, as the string tables in
-# crates/leanrows-win32/src/localization give them. For each language it saves
+# crates/leanrows-shell/src/localization give them. For each language it saves
 # the choice where the settings panel saves it (HKCU\Software\LeanRows,
 # Language), runs the native shell smoke in that language, then starts the
 # window normally and reads its controls' text. The reader's own choice is put
@@ -26,7 +26,7 @@ function Assert-True {
 }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$tableDirectory = Join-Path $root 'crates\leanrows-win32\src\localization'
+$tableDirectory = Join-Path $root 'crates\leanrows-shell\src\localization'
 $tableFiles = [ordered]@{
     'en' = 'english.rs'
     'zh-CN' = 'chinese.rs'

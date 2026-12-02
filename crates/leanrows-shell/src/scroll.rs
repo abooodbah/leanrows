@@ -8,11 +8,11 @@
 
 /// The list's scroll state for one direction, as `GetScrollInfo` reports it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ScrollRange {
-    pub(crate) min: i32,
-    pub(crate) max: i32,
-    pub(crate) page: u32,
-    pub(crate) pos: i32,
+pub struct ScrollRange {
+    pub min: i32,
+    pub max: i32,
+    pub page: u32,
+    pub pos: i32,
 }
 
 impl ScrollRange {
@@ -28,21 +28,21 @@ impl ScrollRange {
 
     /// True when there is more than one page to scroll through.
     #[must_use]
-    pub(crate) fn scrolls(self) -> bool {
+    pub fn scrolls(self) -> bool {
         self.page > 0 && self.span() > i64::from(self.page)
     }
 }
 
 /// Where the thumb lies along a track `track` pixels long.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Thumb {
-    pub(crate) start: i32,
-    pub(crate) length: i32,
+pub struct Thumb {
+    pub start: i32,
+    pub length: i32,
 }
 
 impl Thumb {
     #[must_use]
-    pub(crate) fn end(self) -> i32 {
+    pub fn end(self) -> i32 {
         self.start.saturating_add(self.length)
     }
 }
@@ -50,7 +50,7 @@ impl Thumb {
 /// The thumb for `range` on a track `track` pixels long, at least
 /// `min_length` pixels, or `None` when the list does not scroll.
 #[must_use]
-pub(crate) fn thumb(range: ScrollRange, track: i32, min_length: i32) -> Option<Thumb> {
+pub fn thumb(range: ScrollRange, track: i32, min_length: i32) -> Option<Thumb> {
     if !range.scrolls() || track <= 0 {
         return None;
     }
@@ -77,7 +77,7 @@ pub(crate) fn thumb(range: ScrollRange, track: i32, min_length: i32) -> Option<T
 /// thumb `length` pixels long: the inverse of [`thumb`], used while the
 /// thumb is dragged.
 #[must_use]
-pub(crate) fn position_at(range: ScrollRange, track: i32, length: i32, start: i32) -> i32 {
+pub fn position_at(range: ScrollRange, track: i32, length: i32, start: i32) -> i32 {
     let travel = i64::from(track) - i64::from(length);
     let steps = range.last_pos() - i64::from(range.min);
     if travel <= 0 || steps <= 0 {
@@ -91,7 +91,7 @@ pub(crate) fn position_at(range: ScrollRange, track: i32, length: i32, start: i3
 /// Which way a click on the track pages: towards the start (`-1`) when it is
 /// before the thumb, towards the end (`1`) when after, `0` on the thumb.
 #[must_use]
-pub(crate) fn page_direction(thumb: Thumb, at: i32) -> i32 {
+pub fn page_direction(thumb: Thumb, at: i32) -> i32 {
     if at < thumb.start {
         -1
     } else {

@@ -1,0 +1,22 @@
+#![forbid(unsafe_code)]
+
+//! Portable application shell primitives, worker coordination, caching, and
+//! localization shared across `LeanRows` frontends.
+
+pub mod accessibility;
+pub mod columns;
+pub mod document_engine;
+pub mod localization;
+pub mod mailbox;
+pub mod model;
+pub mod platform;
+pub mod scroll;
+pub mod shortcuts;
+pub mod sort_coordinator;
+pub mod update;
+pub mod worker;
+pub mod zoom;
+
+pub use accessibility::{AccessibleName, MAX_ACCESSIBLE_NAME_UTF16_UNITS};
+pub use mailbox::{CoalescingMailbox, MailboxClosed, SendOutcome};
+pub use model::{CachedRow, DisplayCell, ImmutableRowCache, SlidingRowWindow};

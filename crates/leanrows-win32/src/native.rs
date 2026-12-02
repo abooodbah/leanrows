@@ -18,6 +18,7 @@ mod separator;
 mod settings;
 mod sort_smoke;
 mod sorting;
+mod source_platform;
 mod tabs;
 mod theme;
 mod update_check;
@@ -6931,8 +6932,12 @@ fn start_worker(window: HWND, tab_id: usize) -> Result<Worker, ShellError> {
     let raw_window = window.0 as usize;
     let wake_ui: Arc<dyn Fn() + Send + Sync> =
         Arc::new(move || post_worker_ready(raw_window, tab_id));
-    Worker::start(wake_ui)
-        .map_err(|error| ShellError::new(format!("document worker could not start: {error}")))
+    Worker::start_with_platform(
+        wake_ui,
+        crate::document_engine::CellEncoding::Utf16,
+        source_platform::windows_platform(),
+    )
+    .map_err(|error| ShellError::new(format!("document worker could not start: {error}")))
 }
 
 /// Shows the next or previous visible worksheet of the active workbook.

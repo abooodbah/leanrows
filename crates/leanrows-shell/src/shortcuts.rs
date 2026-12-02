@@ -5,36 +5,39 @@
 use crate::localization::Strings;
 
 /// One string of a language's table.
-pub(crate) type Text = fn(&Strings) -> &'static str;
+pub type Text = fn(&Strings) -> &'static str;
 
 /// What a row shows in its key box: key names, or words for a gesture.
 #[derive(Clone, Copy)]
-pub(crate) enum Keys {
+pub enum Keys {
     Name(&'static str),
     Text(Text),
 }
 
 /// One row of the shortcut list.
 #[derive(Clone, Copy)]
-pub(crate) struct Shortcut {
+pub struct Shortcut {
     group: Text,
     keys: Keys,
     action: Text,
 }
 
 impl Shortcut {
-    pub(crate) fn group(&self, strings: &Strings) -> &'static str {
+    #[must_use]
+    pub fn group(&self, strings: &Strings) -> &'static str {
         (self.group)(strings)
     }
 
-    pub(crate) fn keys(&self, strings: &Strings) -> &'static str {
+    #[must_use]
+    pub fn keys(&self, strings: &Strings) -> &'static str {
         match self.keys {
             Keys::Name(name) => name,
             Keys::Text(text) => text(strings),
         }
     }
 
-    pub(crate) fn action(&self, strings: &Strings) -> &'static str {
+    #[must_use]
+    pub fn action(&self, strings: &Strings) -> &'static str {
         (self.action)(strings)
     }
 }
@@ -49,7 +52,7 @@ const fn row(group: Text, keys: Keys, action: Text) -> Shortcut {
 
 /// The list in the order the panel shows it. A test checks it against the
 /// accelerator table in `leanrows.rc`.
-pub(crate) const SHORTCUTS: [Shortcut; 41] = [
+pub const SHORTCUTS: [Shortcut; 41] = [
     row(
         |s| s.group_file,
         Keys::Name("Ctrl+O"),
@@ -235,7 +238,7 @@ pub(crate) const SHORTCUTS: [Shortcut; 41] = [
 
 /// The groups in the order they first appear, in `strings`' language.
 #[must_use]
-pub(crate) fn groups(strings: &Strings) -> Vec<&'static str> {
+pub fn groups(strings: &Strings) -> Vec<&'static str> {
     let mut groups: Vec<&'static str> = Vec::new();
     for entry in SHORTCUTS {
         let group = entry.group(strings);

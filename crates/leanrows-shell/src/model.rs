@@ -1,6 +1,9 @@
 //! Pure, platform-independent viewport and display-cache models.
 
+use std::borrow::Cow;
+
 use crate::AccessibleName;
+use crate::accessibility::CellTextSlice;
 use crate::columns::HiddenColumns;
 
 /// Microsoft documents 100,000,000 as the virtual list-view item-count limit.
@@ -126,37 +129,108 @@ impl SlidingRowWindow {
     }
 }
 
-/// One immutable, NUL-terminated UTF-16 display cell.
+static EMPTY_UTF16: [u16; 1] = [0];
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum DisplayCellStorage {
+    Utf16(Box<[u16]>),
+    Utf8(Box<str>),
+}
+
+/// One immutable display cell kept either as NUL-terminated UTF-16 (Windows)
+/// or as UTF-8 (Unix/GTK) without keeping a second copy in the cache.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplayCell {
-    utf16: Box<[u16]>,
+    storage: DisplayCellStorage,
 }
 
 impl DisplayCell {
-    /// Encodes a cell once, outside the list-view notification callback.
+    /// Encodes a cell once as NUL-terminated UTF-16 outside UI callbacks.
     #[must_use]
     pub fn new(text: &str) -> Self {
         let mut utf16: Vec<u16> = text.encode_utf16().filter(|unit| *unit != 0).collect();
         utf16.push(0);
         Self {
-            utf16: utf16.into_boxed_slice(),
+            storage: DisplayCellStorage::Utf16(utf16.into_boxed_slice()),
+        }
+    }
+
+    /// Encodes a cell once as UTF-8 without storing a UTF-16 copy alongside it.
+    #[must_use]
+    pub fn new_utf8(text: &str) -> Self {
+        let boxed = if text.contains('\0') {
+            text.chars()
+                .filter(|character| *character != '\0')
+                .collect::<String>()
+                .into_boxed_str()
+        } else {
+            Box::from(text)
+        };
+        Self {
+            storage: DisplayCellStorage::Utf8(boxed),
         }
     }
 
     /// Takes ownership of validated, pre-encoded display text without copying
     /// its UTF-16 payload.
-    pub(crate) fn from_nul_terminated_utf16(utf16: Box<[u16]>) -> Option<Self> {
+    #[must_use]
+    pub fn from_nul_terminated_utf16(utf16: Box<[u16]>) -> Option<Self> {
         let (terminator, text) = utf16.split_last()?;
         if *terminator != 0 || text.contains(&0) {
             return None;
         }
-        Some(Self { utf16 })
+        Some(Self {
+            storage: DisplayCellStorage::Utf16(utf16),
+        })
     }
 
-    /// Returns a stable pointer-ready slice including its terminal NUL.
+    /// Takes ownership of pre-encoded UTF-8 cell text without copying it.
+    #[must_use]
+    pub fn from_utf8(utf8: Box<str>) -> Option<Self> {
+        if utf8.contains('\0') {
+            return None;
+        }
+        Some(Self {
+            storage: DisplayCellStorage::Utf8(utf8),
+        })
+    }
+
+    /// Returns a stable pointer-ready slice including its terminal NUL when stored as UTF-16.
     #[must_use]
     pub fn as_utf16(&self) -> &[u16] {
-        &self.utf16
+        match &self.storage {
+            DisplayCellStorage::Utf16(utf16) => utf16,
+            DisplayCellStorage::Utf8(_) => &EMPTY_UTF16,
+        }
+    }
+
+    /// Borrows cached UTF-8 directly when this cell is stored as UTF-8.
+    #[must_use]
+    pub fn as_utf8(&self) -> Option<&str> {
+        match &self.storage {
+            DisplayCellStorage::Utf8(utf8) => Some(utf8),
+            DisplayCellStorage::Utf16(_) => None,
+        }
+    }
+
+    /// Hands out UTF-8 without retaining a second copy in the cache: borrows
+    /// directly from UTF-8 cells, or decodes UTF-16 cells on demand.
+    #[must_use]
+    pub fn to_utf8(&self) -> Cow<'_, str> {
+        match &self.storage {
+            DisplayCellStorage::Utf8(utf8) => Cow::Borrowed(utf8),
+            DisplayCellStorage::Utf16(utf16) => {
+                let payload = utf16.strip_suffix(&[0]).unwrap_or(utf16);
+                Cow::Owned(String::from_utf16_lossy(payload))
+            }
+        }
+    }
+
+    pub(crate) fn as_text_slice(&self) -> CellTextSlice<'_> {
+        match &self.storage {
+            DisplayCellStorage::Utf16(utf16) => CellTextSlice::Utf16(utf16),
+            DisplayCellStorage::Utf8(utf8) => CellTextSlice::Utf8(utf8),
+        }
     }
 }
 
@@ -173,19 +247,24 @@ impl CachedRow {
     /// Creates an immutable row from already separated display values.
     #[must_use]
     pub fn new(absolute_row: u64, cells: Vec<DisplayCell>) -> Self {
-        let accessible_name =
-            AccessibleName::from_utf16_cells(absolute_row, cells.iter().map(DisplayCell::as_utf16));
+        let accessible_name = AccessibleName::from_display_cells(
+            absolute_row,
+            cells.iter().map(DisplayCell::as_text_slice),
+        );
         Self::new_with_accessible_name(absolute_row, cells, accessible_name)
     }
 
     #[must_use]
     pub fn new_at_rank(display_rank: u64, absolute_row: u64, cells: Vec<DisplayCell>) -> Self {
-        let name =
-            AccessibleName::from_utf16_cells(absolute_row, cells.iter().map(DisplayCell::as_utf16));
+        let name = AccessibleName::from_display_cells(
+            absolute_row,
+            cells.iter().map(DisplayCell::as_text_slice),
+        );
         Self::with_rank_and_name(display_rank, absolute_row, cells, name)
     }
 
-    pub(crate) fn with_rank_and_name(
+    #[must_use]
+    pub fn with_rank_and_name(
         display_rank: u64,
         absolute_row: u64,
         cells: Vec<DisplayCell>,
@@ -236,7 +315,7 @@ impl ImmutableRowCache {
 
     /// Like `new`, for rows fetched without decoding the `skipped` columns.
     #[must_use]
-    pub(crate) fn with_skipped(mut rows: Vec<CachedRow>, skipped: HiddenColumns) -> Self {
+    pub fn with_skipped(mut rows: Vec<CachedRow>, skipped: HiddenColumns) -> Self {
         rows.sort_unstable_by_key(|row| row.display_rank);
         Self {
             rows: rows.into_boxed_slice(),
@@ -247,7 +326,7 @@ impl ImmutableRowCache {
     /// The data columns these rows do not hold. A column in this set that is
     /// shown again reads as loading until the worker fetches the rows anew.
     #[must_use]
-    pub(crate) const fn skipped(&self) -> HiddenColumns {
+    pub const fn skipped(&self) -> HiddenColumns {
         self.skipped
     }
 
@@ -258,6 +337,24 @@ impl ImmutableRowCache {
             .cells
             .get(subitem)
             .map(DisplayCell::as_utf16)
+    }
+
+    /// Borrows cached UTF-8 storage for one cached cell without allocating.
+    #[must_use]
+    pub fn cell_utf8(&self, absolute_row: u64, subitem: usize) -> Option<&str> {
+        self.row(absolute_row)?
+            .cells
+            .get(subitem)
+            .and_then(DisplayCell::as_utf8)
+    }
+
+    /// Hands out UTF-8 for one cached cell without keeping a second copy in the cache.
+    #[must_use]
+    pub fn cell_to_utf8(&self, absolute_row: u64, subitem: usize) -> Option<Cow<'_, str>> {
+        self.row(absolute_row)?
+            .cells
+            .get(subitem)
+            .map(DisplayCell::to_utf8)
     }
 
     /// Distinguishes a cached row with fewer fields from an uncached row.
@@ -283,7 +380,7 @@ impl ImmutableRowCache {
         Some(&self.row(absolute_row)?.accessible_name)
     }
 
-    pub(crate) fn accessible_entries(&self) -> impl Iterator<Item = (u64, &AccessibleName)> {
+    pub fn accessible_entries(&self) -> impl Iterator<Item = (u64, &AccessibleName)> {
         self.rows
             .iter()
             .map(|row| (row.display_rank, &row.accessible_name))
