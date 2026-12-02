@@ -3600,7 +3600,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn atomic_source_rotation_cannot_publish_a_match_from_stale_path_identity()
     -> Result<(), Box<dyn std::error::Error>> {

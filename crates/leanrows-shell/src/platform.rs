@@ -59,15 +59,43 @@ pub fn portable_platform() -> Arc<dyn PlatformHooks> {
     Arc::clone(PORTABLE.get_or_init(|| Arc::new(PortablePlatform)))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::portable_platform;
+    use std::io;
+    use std::path::Path;
+
+    use crate::document_engine::DocumentEngineError;
 
     #[test]
-    fn unix_portable_platform_reports_bounded_free_disk_bytes()
+    fn volume_error_mapping_translates_remote_mount_and_query_failures() {
+        assert_eq!(
+            super::ensure_local_volume_with(Path::new("any"), |_| Ok(())),
+            Ok(())
+        );
+        assert!(matches!(
+            super::ensure_local_volume_with(Path::new("any"), |_| {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "remote mount"))
+            }),
+            Err(DocumentEngineError::RemotePathUnsupported)
+        ));
+        assert!(matches!(
+            super::ensure_local_volume_with(Path::new("any"), |_| {
+                Err(io::Error::other("statfs failed"))
+            }),
+            Err(DocumentEngineError::VolumeQueryFailed)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_portable_platform_reports_bounded_free_disk_bytes_and_validates_temp_volume()
     -> Result<(), Box<dyn std::error::Error>> {
-        let free = portable_platform().free_disk_bytes(&std::env::temp_dir())?;
+        let platform = super::portable_platform();
+        let temp = std::env::temp_dir();
+        let free = platform.free_disk_bytes(&temp)?;
         assert!(free > 0 && free < u64::MAX, "unexpected free bytes: {free}");
+        platform.ensure_local_volume(&temp)?;
+        platform.ensure_local_volume(&temp.join("nonexistent-leaf.csv"))?;
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ These records define the constraints adopted by the LeanRows implementation:
 - [0004 - Read-only XLSX workbooks](0004-read-only-xlsx-workbooks.md)
 - [0005 - Opt-in update check](0005-opt-in-update-check.md)
 - [0006 - CSV separator detection and the byte order mark](0006-csv-separator-detection.md)
+- [0007 - Source snapshots and network mounts on Unix](0007-unix-source-snapshot-and-mounts.md)
 
 `Accepted` means that the decision governs the current implementation. It does
 not turn an unrun benchmark or extended assurance campaign into passing
