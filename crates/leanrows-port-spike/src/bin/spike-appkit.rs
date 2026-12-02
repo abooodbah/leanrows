@@ -21,13 +21,14 @@ mod macos {
 
     use leanrows_port_spike::{CsvDocument, parse_args};
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, ProtocolObject};
+    use objc2::runtime::ProtocolObject;
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions,
-        NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSScrollView,
-        NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-        NSTextField, NSUserInterfaceItemIdentification, NSView, NSWindow, NSWindowStyleMask,
+        NSBackingStoreType, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
+        NSEventType, NSScrollView, NSTableColumn, NSTableRowView, NSTableView,
+        NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSUserInterfaceItemIdentification,
+        NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{
         NSInteger, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer,
@@ -140,8 +141,10 @@ mod macos {
             }
         }
 
+        unsafe impl NSControlTextEditingDelegate for SpikeTableHandler {}
+
         unsafe impl NSTableViewDelegate for SpikeTableHandler {
-            #[unsafe(method(tableView:rowViewForRow:))]
+            #[unsafe(method_id(tableView:rowViewForRow:))]
             fn table_view_row_view_for_row(
                 &self,
                 _table_view: &NSTableView,
@@ -153,7 +156,7 @@ mod macos {
             }
 
             #[allow(unsafe_code)]
-            #[unsafe(method(tableView:viewForTableColumn:row:))]
+            #[unsafe(method_id(tableView:viewForTableColumn:row:))]
             fn table_view_view_for_table_column_row(
                 &self,
                 table_view: &NSTableView,
@@ -263,38 +266,14 @@ mod macos {
     }
 
     #[allow(unsafe_code)]
-    pub fn run() -> ExitCode {
-        let started = Instant::now();
-        let args = match parse_args(std::env::args_os().skip(1)) {
-            Ok(args) => args,
-            Err(message) => {
-                eprintln!("{message}");
-                return ExitCode::from(2);
-            }
-        };
-        let Some(mtm) = MainThreadMarker::new() else {
-            eprintln!("spike-appkit must run on the main thread");
-            return ExitCode::from(1);
-        };
-        let doc = match CsvDocument::open(&args.path) {
-            Ok(doc) => Rc::new(doc),
-            Err(error) => {
-                eprintln!("{error}");
-                return ExitCode::from(1);
-            }
-        };
-        let state = Rc::new(SharedState {
-            started,
-            doc,
-            exit_after_first_rows: args.exit_after_first_rows,
-            recorded: Cell::new(false),
-            timed_out: Cell::new(false),
-            mtm,
-        });
-
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-
+    fn create_table_window(
+        mtm: MainThreadMarker,
+        total_columns: usize,
+    ) -> (
+        Retained<NSWindow>,
+        Retained<NSScrollView>,
+        Retained<NSTableView>,
+    ) {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1000.0, 700.0));
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -326,7 +305,7 @@ mod macos {
 
         let table_view = NSTableView::initWithFrame(NSTableView::alloc(mtm), frame);
         table_view.setRowHeight(22.0);
-        for col_idx in 0..state.doc.total_columns() {
+        for col_idx in 0..total_columns {
             let id = NSString::from_str(&col_idx.to_string());
             let title = if col_idx == 0 {
                 String::from("Row")
@@ -338,7 +317,44 @@ mod macos {
             column.setWidth(180.0);
             table_view.addTableColumn(&column);
         }
+        (window, scroll_view, table_view)
+    }
 
+    #[allow(unsafe_code)]
+    pub fn run() -> ExitCode {
+        let started = Instant::now();
+        let args = match parse_args(std::env::args_os().skip(1)) {
+            Ok(args) => args,
+            Err(message) => {
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("spike-appkit must run on the main thread");
+            return ExitCode::from(1);
+        };
+        let doc = match CsvDocument::open(&args.path) {
+            Ok(doc) => Rc::new(doc),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::from(1);
+            }
+        };
+        let total_columns = doc.total_columns();
+        let state = Rc::new(SharedState {
+            started,
+            doc,
+            exit_after_first_rows: args.exit_after_first_rows,
+            recorded: Cell::new(false),
+            timed_out: Cell::new(false),
+            mtm,
+        });
+
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+        let (window, scroll_view, table_view) = create_table_window(mtm, total_columns);
         let handler = SpikeTableHandler::new(Rc::clone(&state), window.clone(), mtm);
         // SAFETY: `handler` lives across the entire `app.run()` call on the main thread.
         unsafe {
@@ -352,7 +368,7 @@ mod macos {
         window.center();
         window.makeKeyAndOrderFront(None);
         window.orderFrontRegardless();
-        app.activateIgnoringOtherApps(true);
+        app.activate();
 
         if state.exit_after_first_rows {
             // SAFETY: `handler` owns the target selector `onTimeout:` and stays alive for `app.run()`.

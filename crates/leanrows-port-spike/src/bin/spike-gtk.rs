@@ -215,20 +215,18 @@ mod linux {
             build_window(app, &state_activate);
         });
 
-        let status = app.run_with_args(&[] as &[&str]);
+        let status = app.run_with_args::<&str>(&[]);
         if state.exit_code.get() != 0 {
             return ExitCode::from(state.exit_code.get());
         }
-        status
+        status.into()
     }
 
-    fn build_window(app: &gtk4::Application, state: &Rc<MeasurementState>) {
-        let row_count_u32 = u32::try_from(state.doc.row_count()).unwrap_or(u32::MAX);
-        let last_row_index = row_count_u32.saturating_sub(1);
-        let model = VirtualCsvModel::new(row_count_u32);
-        let selection = gtk4::NoSelection::new(Some(model));
-        let column_view = gtk4::ColumnView::new(Some(selection));
-
+    fn append_csv_columns(
+        column_view: &gtk4::ColumnView,
+        state: &Rc<MeasurementState>,
+        last_row_index: u32,
+    ) {
         for col_idx in 0..state.doc.total_columns() {
             let title = if col_idx == 0 {
                 String::from("Row")
@@ -277,6 +275,15 @@ mod linux {
             let column = gtk4::ColumnViewColumn::new(Some(&title), Some(factory));
             column_view.append_column(&column);
         }
+    }
+
+    fn build_window(app: &gtk4::Application, state: &Rc<MeasurementState>) {
+        let row_count_u32 = u32::try_from(state.doc.row_count()).unwrap_or(u32::MAX);
+        let last_row_index = row_count_u32.saturating_sub(1);
+        let model = VirtualCsvModel::new(row_count_u32);
+        let selection = gtk4::NoSelection::new(Some(model));
+        let column_view = gtk4::ColumnView::new(Some(selection));
+        append_csv_columns(&column_view, state, last_row_index);
 
         let scrolled = gtk4::ScrolledWindow::builder()
             .child(&column_view)
