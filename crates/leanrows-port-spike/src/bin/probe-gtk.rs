@@ -49,6 +49,12 @@ mod linux {
         }
     }
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum StartupEnvMode {
+        Inherited,
+        InAppCairoNoGl,
+    }
+
     struct ProbeArgs {
         baseline: BaselineKind,
         path: Option<PathBuf>,
@@ -61,7 +67,7 @@ mod linux {
         icon_theme: Option<String>,
         gtk_theme: Option<String>,
         disable_animations: bool,
-        in_app_cairo_nogl: bool,
+        startup_mode: StartupEnvMode,
     }
 
     mod imp_row {
@@ -233,7 +239,7 @@ mod linux {
             icon_theme: None,
             gtk_theme: None,
             disable_animations: false,
-            in_app_cairo_nogl: false,
+            startup_mode: StartupEnvMode::Inherited,
         };
 
         while let Some(arg) = iter.next() {
@@ -260,7 +266,7 @@ mod linux {
         } else if arg == "--disable-animations" {
             parsed.disable_animations = true;
         } else if arg == "--in-app-cairo-nogl" {
-            parsed.in_app_cairo_nogl = true;
+            parsed.startup_mode = StartupEnvMode::InAppCairoNoGl;
         } else if arg == "--baseline" {
             let val = next_str(iter, "--baseline")?;
             parsed.baseline = match val.as_str() {
@@ -327,7 +333,7 @@ mod linux {
             }
         };
 
-        if args.in_app_cairo_nogl {
+        if args.startup_mode == StartupEnvMode::InAppCairoNoGl {
             apply_in_app_cairo_nogl();
         }
 
