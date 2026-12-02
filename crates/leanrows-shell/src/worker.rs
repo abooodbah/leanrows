@@ -3931,4 +3931,86 @@ mod tests {
         assert!(error_message.contains("free disk space"));
         Ok(())
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_two_process_live_marker_blocks_recovery_until_child_is_killed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead as _, BufReader, Read as _};
+        use std::process::{Child, Command, Stdio};
+
+        if let Some(child_scratch) = std::env::var_os("LEANROWS_UNIX_QUERY_CHILD_SCRATCH") {
+            let child_path = PathBuf::from(child_scratch);
+            let _worker =
+                Worker::start_for_query_test(Arc::new(|| {}), &child_path, 64 * 1_024 * 1_024)?;
+            let mut stdout = io::stdout();
+            stdout.write_all(b"LEANROWS_CHILD_READY\n")?;
+            stdout.flush()?;
+            let mut sink = Vec::new();
+            let _ = io::stdin().read_to_end(&mut sink);
+            return Ok(());
+        }
+
+        struct ChildGuard(Option<Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        let scratch = TempDirectory::new()?;
+        let exe = std::env::current_exe()?;
+        let mut child = Command::new(exe)
+            .arg("--exact")
+            .arg(
+                "worker::tests::unix_two_process_live_marker_blocks_recovery_until_child_is_killed",
+            )
+            .arg("--nocapture")
+            .env("LEANROWS_UNIX_QUERY_CHILD_SCRATCH", scratch.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing child stdout"))?;
+        let mut child_guard = ChildGuard(Some(child));
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                return Err(
+                    io::Error::other("query lock child exited before signaling readiness").into(),
+                );
+            }
+            if line.trim() == "LEANROWS_CHILD_READY" {
+                break;
+            }
+        }
+
+        assert_eq!(active_marker_paths(scratch.path())?.len(), 1);
+        let protected_scratch = create_valid_stale_query_file(scratch.path())?;
+        let second = query_worker(&scratch, 64 * 1_024 * 1_024)?;
+        assert!(protected_scratch.exists());
+        assert_eq!(active_marker_paths(scratch.path())?.len(), 2);
+        drop(second);
+
+        if let Some(mut running_child) = child_guard.0.take() {
+            let _ = running_child.kill();
+            let _ = running_child.wait();
+        }
+        assert_eq!(active_marker_paths(scratch.path())?.len(), 1);
+
+        let recovery = query_worker(&scratch, 64 * 1_024 * 1_024)?;
+        assert!(!protected_scratch.exists());
+        assert_eq!(active_marker_paths(scratch.path())?.len(), 1);
+        drop(recovery);
+        assert!(active_marker_paths(scratch.path())?.is_empty());
+        Ok(())
+    }
 }
