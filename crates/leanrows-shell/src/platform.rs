@@ -53,3 +53,16 @@ pub fn portable_platform() -> Arc<dyn PlatformHooks> {
     static PORTABLE: OnceLock<Arc<dyn PlatformHooks>> = OnceLock::new();
     Arc::clone(PORTABLE.get_or_init(|| Arc::new(PortablePlatform)))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::portable_platform;
+
+    #[test]
+    fn unix_portable_platform_reports_bounded_free_disk_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let free = portable_platform().free_disk_bytes(&std::env::temp_dir())?;
+        assert!(free > 0 && free < u64::MAX, "unexpected free bytes: {free}");
+        Ok(())
+    }
+}
