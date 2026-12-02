@@ -445,6 +445,161 @@ fn stale_recovery_skips_a_folder_it_cannot_delete() -> Result<(), Box<dyn Error>
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_sort_recovery_spares_live_process_and_removes_killed_process() -> Result<(), Box<dyn Error>>
+{
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::{Child, Command, Stdio};
+
+    struct ChildGuard(Option<Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    if let Some(child_scratch) = std::env::var_os("LEANROWS_UNIX_SORT_CHILD_DIR") {
+        let dir = PathBuf::from(child_scratch);
+        let resources = SortResources::new(16 * 1024 * 1024, 1024 * 1024);
+        let _session = SortSession::new(
+            Fixture(b"b\na\n".to_vec()),
+            config(SortMode::Text, SortDirection::Ascending, 0),
+            resources,
+            &dir,
+        )?;
+        let mut stdout = io::stdout();
+        stdout.write_all(b"LEANROWS_CHILD_READY\n")?;
+        stdout.flush()?;
+        let mut sink = Vec::new();
+        let _ = io::stdin().read_to_end(&mut sink);
+        return Ok(());
+    }
+
+    let scratch = Scratch::new()?;
+    let crashed = scratch.0.join("leanrows-sort-v1-999999-0");
+    fs::create_dir(&crashed)?;
+    fs::write(crashed.join("owner.lock"), b"")?;
+    fs::write(crashed.join("runs-0.bin"), b"stale-run")?;
+    let nested = crashed.join("nested");
+    fs::create_dir(&nested)?;
+    fs::write(nested.join("part.bin"), b"part")?;
+
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("unix_sort_recovery_spares_live_process_and_removes_killed_process")
+        .arg("--nocapture")
+        .env("LEANROWS_UNIX_SORT_CHILD_DIR", &scratch.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing sort child stdout"))?;
+    let mut child_guard = ChildGuard(Some(child));
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(
+                io::Error::other("sort lock child exited before signaling readiness").into(),
+            );
+        }
+        if line.trim() == "LEANROWS_CHILD_READY" {
+            break;
+        }
+    }
+
+    let mut dirs_before = fs::read_dir(&scratch.0)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    dirs_before.sort();
+    assert_eq!(dirs_before.len(), 2);
+
+    assert_eq!(leanrows_core::recover_stale_sort_files(&scratch.0)?, 1);
+    assert!(!crashed.exists(), "crashed unlocked folder must be removed");
+
+    let live_dirs = fs::read_dir(&scratch.0)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    assert_eq!(live_dirs.len(), 1, "live process sort owner must remain");
+    assert_eq!(leanrows_core::recover_stale_sort_files(&scratch.0)?, 0);
+
+    if let Some(mut running_child) = child_guard.0.take() {
+        let _ = running_child.kill();
+        let _ = running_child.wait();
+    }
+    assert!(live_dirs[0].exists());
+    assert_eq!(leanrows_core::recover_stale_sort_files(&scratch.0)?, 1);
+    assert!(!live_dirs[0].exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_sort_recovery_skips_staging_unrelated_and_unlocked_folders() -> Result<(), Box<dyn Error>> {
+    let scratch = Scratch::new()?;
+    let resources = SortResources::new(16 * 1024 * 1024, 1024 * 1024);
+    let live = SortSession::new(
+        Fixture(b"b\na\n".to_vec()),
+        config(SortMode::Text, SortDirection::Ascending, 0),
+        resources,
+        &scratch.0,
+    )?;
+
+    let unrelated = scratch.0.join("keep-other");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("data.txt"), b"keep")?;
+
+    let staging = scratch.0.join(".leanrows-sort-creating-999-0");
+    fs::create_dir(&staging)?;
+    fs::write(staging.join("owner.lock"), b"")?;
+
+    let missing_lock = scratch.0.join("leanrows-sort-v1-missing-lock");
+    fs::create_dir(&missing_lock)?;
+    fs::write(missing_lock.join("runs-0.bin"), b"keep")?;
+
+    let stale = scratch.0.join("leanrows-sort-v1-999998-0");
+    fs::create_dir(&stale)?;
+    fs::write(stale.join("owner.lock"), b"")?;
+    fs::write(stale.join("runs-0.bin"), b"stale")?;
+
+    assert_eq!(leanrows_core::recover_stale_sort_files(&scratch.0)?, 1);
+    assert!(!stale.exists());
+    assert!(unrelated.exists());
+    assert!(staging.exists());
+    assert!(missing_lock.exists());
+
+    let mut remaining = fs::read_dir(&scratch.0)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("leanrows-sort-v1-"))
+                && path.join("owner.lock").exists()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(remaining.len(), 1);
+    let live_dir = remaining.pop().ok_or("missing live sort dir")?;
+    assert!(live_dir.exists());
+
+    drop(live);
+    assert!(!live_dir.exists());
+    assert_eq!(leanrows_core::recover_stale_sort_files(&scratch.0)?, 0);
+    let not_a_dir = scratch.0.join("plain-file");
+    fs::write(&not_a_dir, b"x")?;
+    assert!(leanrows_core::recover_stale_sort_files(&not_a_dir).is_err());
+    Ok(())
+}
+
 fn run_to_completion(
     input: &[u8],
     config: SortConfig,

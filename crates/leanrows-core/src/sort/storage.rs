@@ -225,6 +225,16 @@ fn ordinary_directory(path: &Path) -> bool {
     }
     true
 }
+#[cfg(unix)]
+fn try_lock_to_io_error(error: std::fs::TryLockError) -> std::io::Error {
+    match error {
+        std::fs::TryLockError::WouldBlock => {
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "sort owner lock is busy")
+        }
+        std::fs::TryLockError::Error(error) => error,
+    }
+}
+
 impl Owner {
     pub fn create(
         directory: &Path,
@@ -234,23 +244,41 @@ impl Owner {
             return Err(SortError::InvalidScratch);
         }
         for _ in 0..64 {
-            let name = format!(
-                "leanrows-sort-v1-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = directory.join(name);
-            match fs::create_dir(&path) {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let name = format!("leanrows-sort-v1-{pid}-{sequence}");
+            let path = directory.join(&name);
+            #[cfg(unix)]
+            let stage_path = directory.join(format!(".leanrows-sort-creating-{pid}-{sequence}"));
+            #[cfg(not(unix))]
+            let stage_path = path.clone();
+
+            match fs::create_dir(&stage_path) {
                 Ok(()) => {
-                    let lock = exclusive_options()
-                        .create_new(true)
-                        .open(path.join("owner.lock"))?;
-                    return Ok(Arc::new(Self {
-                        path,
-                        lock: Some(lock),
-                        resources: resources.clone(),
-                        retained_bytes: AtomicU64::new(0),
-                    }));
+                    let result = (|| -> Result<File, SortError> {
+                        let lock = exclusive_options()
+                            .create_new(true)
+                            .open(stage_path.join("owner.lock"))?;
+                        #[cfg(unix)]
+                        lock.try_lock().map_err(try_lock_to_io_error)?;
+                        #[cfg(unix)]
+                        fs::rename(&stage_path, &path)?;
+                        Ok(lock)
+                    })();
+                    match result {
+                        Ok(lock) => {
+                            return Ok(Arc::new(Self {
+                                path,
+                                lock: Some(lock),
+                                resources: resources.clone(),
+                                retained_bytes: AtomicU64::new(0),
+                            }));
+                        }
+                        Err(error) => {
+                            let _ = fs::remove_dir_all(&stage_path);
+                            return Err(error);
+                        }
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
@@ -276,7 +304,7 @@ pub fn recover_stale_sort_files(directory: &Path) -> Result<u64, SortError> {
     if !ordinary_directory(directory) {
         return Err(SortError::InvalidScratch);
     }
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
     let mut removed = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -292,13 +320,21 @@ pub fn recover_stale_sort_files(directory: &Path) -> Result<u64, SortError> {
         let Ok(lock) = exclusive_options().open(path.join("owner.lock")) else {
             continue;
         };
-        // Windows sharing prevents opening an active owner; do not unlink its lock.
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            // Keep holding the advisory flock until stale files and `owner.lock`
+            // are removed so another recovering process cannot race here.
+            if lock.try_lock().is_ok() && remove_stale_owner(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             drop(lock);
         }
         #[cfg(windows)]
         {
+            // Windows sharing prevents deleting an open share-denied handle.
             drop(lock);
             // Another program may still hold a file in it; a later recovery
             // retries it.
@@ -312,7 +348,7 @@ pub fn recover_stale_sort_files(directory: &Path) -> Result<u64, SortError> {
 /// Removes a stale owner folder, keeping its lock file until everything else
 /// is gone, so a folder that cannot be fully removed is still recognised and
 /// retried by the next recovery.
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn remove_stale_owner(path: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
