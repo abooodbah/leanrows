@@ -404,4 +404,51 @@ mod tests {
             DisplayCell::from_nul_terminated_utf16(vec![65, 0, 66, 0].into_boxed_slice()).is_none()
         );
     }
+
+    #[test]
+    fn utf8_cell_transfer_and_lookup_keep_a_single_cache_copy() {
+        let encoded: Box<str> = Box::from("alpha\u{2026}");
+        let original_pointer = encoded.as_ptr();
+        let cell = DisplayCell::from_utf8(encoded);
+        assert!(cell.is_some());
+        assert_eq!(
+            cell.as_ref().and_then(DisplayCell::as_utf8),
+            Some("alpha\u{2026}")
+        );
+        assert_eq!(
+            cell.as_ref()
+                .and_then(DisplayCell::as_utf8)
+                .map(str::as_ptr),
+            Some(original_pointer)
+        );
+        assert_eq!(
+            cell.as_ref().map(DisplayCell::to_utf8),
+            Some(std::borrow::Cow::Borrowed("alpha\u{2026}"))
+        );
+        assert!(DisplayCell::from_utf8(Box::from("a\0b")).is_none());
+
+        let sanitized = DisplayCell::new_utf8("row\0value");
+        assert_eq!(sanitized.as_utf8(), Some("rowvalue"));
+
+        let utf16_cell = DisplayCell::new("gamma");
+        assert_eq!(utf16_cell.as_utf8(), None);
+        assert_eq!(utf16_cell.to_utf8().as_ref(), "gamma");
+
+        let cache = ImmutableRowCache::new(vec![CachedRow::new(
+            3,
+            vec![DisplayCell::new_utf8("4"), DisplayCell::new_utf8("beta")],
+        )]);
+        assert_eq!(cache.cell_utf8(3, 0), Some("4"));
+        assert_eq!(cache.cell_utf8(3, 1), Some("beta"));
+        assert_eq!(
+            cache.cell_to_utf8(3, 1),
+            Some(std::borrow::Cow::Borrowed("beta"))
+        );
+        let name = cache
+            .accessible_name(3)
+            .map(AccessibleName::as_utf16)
+            .unwrap_or_default();
+        let decoded_name = String::from_utf16_lossy(&name[..name.len().saturating_sub(1)]);
+        assert_eq!(decoded_name, "Row 4; Column 1: 4; Column 2: beta");
+    }
 }
