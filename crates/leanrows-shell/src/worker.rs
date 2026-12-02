@@ -42,7 +42,9 @@ const QUERY_RECOVERY_LOCK: &str = ".recovery.lock";
 const QUERY_ACTIVE_MARKER_PREFIX: &str = ".active-v1-";
 const QUERY_ACTIVE_MARKER_SUFFIX: &str = ".lock";
 const QUERY_MARKER_CREATE_ATTEMPTS: usize = 64;
+#[cfg_attr(not(windows), allow(dead_code))]
 const QUERY_STARTUP_LOCK_ATTEMPTS: usize = 1_000;
+#[cfg_attr(not(windows), allow(dead_code))]
 const QUERY_STARTUP_LOCK_RETRY: Duration = Duration::from_millis(5);
 static NEXT_QUERY_ACTIVE_MARKER: AtomicU64 = AtomicU64::new(1);
 
@@ -2804,6 +2806,7 @@ mod tests {
         Ok(paths)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn active_marker_paths(directory: &Path) -> io::Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(directory)? {
@@ -2836,6 +2839,7 @@ mod tests {
         Ok(owned_path)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn marker_name(hex_digit: char) -> String {
         format!(
             "{QUERY_ACTIVE_MARKER_PREFIX}{}{QUERY_ACTIVE_MARKER_SUFFIX}",
