@@ -43,9 +43,9 @@ const QUERY_RECOVERY_LOCK: &str = ".recovery.lock";
 const QUERY_ACTIVE_MARKER_PREFIX: &str = ".active-v1-";
 const QUERY_ACTIVE_MARKER_SUFFIX: &str = ".lock";
 const QUERY_MARKER_CREATE_ATTEMPTS: usize = 64;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 const QUERY_STARTUP_LOCK_ATTEMPTS: usize = 1_000;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 const QUERY_STARTUP_LOCK_RETRY: Duration = Duration::from_millis(5);
 static NEXT_QUERY_ACTIVE_MARKER: AtomicU64 = AtomicU64::new(1);
 
@@ -1638,10 +1638,20 @@ impl QueryActiveMarker {
 
 impl Drop for QueryActiveMarker {
     fn drop(&mut self) {
-        // Closing the share-denied handle first makes the marker classifiable
-        // as stale. Cleanup remains confined to this exact, generated child.
-        drop(self.handle.take());
-        let _ = remove_owned_active_marker(&self.directory, &self.path);
+        #[cfg(windows)]
+        {
+            // Closing the share-denied handle first makes the marker classifiable
+            // as stale. Cleanup remains confined to this exact, generated child.
+            drop(self.handle.take());
+            let _ = remove_owned_active_marker(&self.directory, &self.path);
+        }
+        #[cfg(not(windows))]
+        {
+            // Unlink the marker while still holding the advisory flock so
+            // recovering startups never see an unlocked orphan window.
+            let _ = remove_owned_active_marker(&self.directory, &self.path);
+            drop(self.handle.take());
+        }
     }
 }
 
@@ -1825,7 +1835,47 @@ fn acquire_query_startup_lock(directory: &Path) -> io::Result<File> {
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn try_lock_to_io_error(error: std::fs::TryLockError) -> io::Error {
+    match error {
+        std::fs::TryLockError::WouldBlock => {
+            io::Error::new(io::ErrorKind::WouldBlock, "query lock is held")
+        }
+        std::fs::TryLockError::Error(error) => error,
+    }
+}
+
+#[cfg(unix)]
+fn acquire_query_startup_lock(directory: &Path) -> io::Result<File> {
+    let path = directory.join(QUERY_RECOVERY_LOCK);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    for attempt in 0..QUERY_STARTUP_LOCK_ATTEMPTS {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if attempt + 1 == QUERY_STARTUP_LOCK_ATTEMPTS {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "timed out serializing LeanRows query-cache startup",
+                    ));
+                }
+                thread::sleep(QUERY_STARTUP_LOCK_RETRY);
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "timed out serializing LeanRows query-cache startup",
+    ))
+}
+
+#[cfg(not(any(windows, unix)))]
 fn acquire_query_startup_lock(directory: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -1847,7 +1897,18 @@ fn create_active_marker_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn create_active_marker_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.try_lock().map_err(try_lock_to_io_error)?;
+    Ok(file)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn create_active_marker_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -1872,7 +1933,40 @@ fn is_windows_sharing_violation(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(32 | 33))
 }
 
+#[cfg(any(windows, unix))]
+enum ActiveMarkerState {
+    Idle(File),
+    Live,
+    Vanished,
+}
+
 #[cfg(windows)]
+fn open_active_marker_if_idle(path: &Path) -> io::Result<ActiveMarkerState> {
+    match open_active_marker_exclusive(path) {
+        Ok(handle) => Ok(ActiveMarkerState::Idle(handle)),
+        Err(error) if is_windows_sharing_violation(&error) => Ok(ActiveMarkerState::Live),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ActiveMarkerState::Vanished),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn open_active_marker_if_idle(path: &Path) -> io::Result<ActiveMarkerState> {
+    let handle = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ActiveMarkerState::Vanished);
+        }
+        Err(error) => return Err(error),
+    };
+    match handle.try_lock() {
+        Ok(()) => Ok(ActiveMarkerState::Idle(handle)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(ActiveMarkerState::Live),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(any(windows, unix))]
 fn retire_stale_active_markers(directory: &Path) -> io::Result<bool> {
     let mut live_marker_exists = false;
     for entry in fs::read_dir(directory)? {
@@ -1896,31 +1990,39 @@ fn retire_stale_active_markers(directory: &Path) -> io::Result<bool> {
             live_marker_exists = true;
             continue;
         }
-        match open_active_marker_exclusive(&path) {
-            Ok(handle) => {
+        match open_active_marker_if_idle(&path)? {
+            ActiveMarkerState::Idle(handle) => {
                 if !handle.metadata()?.is_file() {
                     live_marker_exists = true;
                     continue;
                 }
-                drop(handle);
-                remove_owned_active_marker(directory, &path)?;
+                #[cfg(windows)]
+                {
+                    drop(handle);
+                    remove_owned_active_marker(directory, &path)?;
+                }
+                #[cfg(unix)]
+                {
+                    // Remove the stale marker while still holding its advisory flock.
+                    remove_owned_active_marker(directory, &path)?;
+                    drop(handle);
+                }
             }
-            Err(error) if is_windows_sharing_violation(&error) => {
+            ActiveMarkerState::Live => {
                 live_marker_exists = true;
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            ActiveMarkerState::Vanished => {}
         }
     }
     Ok(live_marker_exists)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn retire_stale_active_markers(directory: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(directory)? {
         if is_query_active_marker_name(&entry?.file_name()) {
-            // The native release is Windows-only. Portable builds fail closed
-            // by skipping recovery whenever an active-marker candidate exists.
+            // Other targets fail closed by skipping recovery whenever an
+            // active-marker candidate exists.
             return Ok(true);
         }
     }
@@ -2695,7 +2797,7 @@ mod tests {
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    #[cfg_attr(not(windows), allow(unused_imports))]
+    #[cfg_attr(not(any(windows, unix)), allow(unused_imports))]
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
     use std::time::{Duration, Instant};
 
@@ -2704,7 +2806,7 @@ mod tests {
         QuerySession, QuerySessionConfig,
     };
 
-    #[cfg_attr(not(windows), allow(unused_imports))]
+    #[cfg_attr(not(any(windows, unix)), allow(unused_imports))]
     use super::{
         QUERY_ACTIVE_MARKER_PREFIX, QUERY_ACTIVE_MARKER_SUFFIX, QUERY_CACHE_DIRECTORY,
         QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
@@ -2911,7 +3013,7 @@ mod tests {
         Ok(paths)
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     fn active_marker_paths(directory: &Path) -> io::Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(directory)? {
@@ -2944,7 +3046,7 @@ mod tests {
         Ok(owned_path)
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     fn marker_name(hex_digit: char) -> String {
         format!(
             "{QUERY_ACTIVE_MARKER_PREFIX}{}{QUERY_ACTIVE_MARKER_SUFFIX}",
@@ -3545,7 +3647,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn leader_exit_with_follower_alive_never_allows_third_worker_recovery()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3574,7 +3676,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn crash_stale_marker_is_retired_before_no_live_worker_recovery()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3592,7 +3694,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn concurrent_startups_serialize_and_all_retain_unique_live_markers()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3661,7 +3763,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn active_marker_cleanup_is_confined_and_unsafe_candidates_block_recovery()
     -> Result<(), Box<dyn std::error::Error>> {
