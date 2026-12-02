@@ -11,5 +11,8 @@ publish = false
 [dependencies]
 leanrows-core = { path = "../leanrows-core" }
 
+[target.'cfg(unix)'.dependencies]
+leanrows-linux-bootstrap = { path = "../leanrows-linux-bootstrap" }
+
 [lints]
 workspace = true

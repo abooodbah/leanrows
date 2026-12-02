@@ -45,7 +45,12 @@ pub trait PlatformHooks: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PortablePlatform;
 
-impl PlatformHooks for PortablePlatform {}
+impl PlatformHooks for PortablePlatform {
+    #[cfg(unix)]
+    fn free_disk_bytes(&self, directory: &Path) -> io::Result<u64> {
+        leanrows_linux_bootstrap::free_disk_bytes(directory)
+    }
+}
 
 /// Returns a shared instance of [`PortablePlatform`].
 #[must_use]
