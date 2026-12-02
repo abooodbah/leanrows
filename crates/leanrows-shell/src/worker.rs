@@ -3688,4 +3688,50 @@ mod tests {
         assert!(error_message.contains("free") || error_message.contains("needs"));
         Ok(())
     }
+
+    #[test]
+    fn unix_and_windows_scratch_directory_rules_match_platform_contract()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let xdg_root = std::env::temp_dir().join("leanrows-xdg-cache-test");
+        let home_root = std::env::temp_dir().join("leanrows-home-test");
+
+        assert_eq!(
+            unix_query_scratch_dir(Some(xdg_root.as_os_str()), Some(home_root.as_os_str()),)?,
+            xdg_root.join("leanrows").join(QUERY_CACHE_DIRECTORY)
+        );
+        assert_eq!(
+            unix_query_scratch_dir(None, Some(home_root.as_os_str()))?,
+            home_root
+                .join(".cache")
+                .join("leanrows")
+                .join(QUERY_CACHE_DIRECTORY)
+        );
+        assert_eq!(
+            unix_query_scratch_dir(Some(std::ffi::OsStr::new("")), Some(home_root.as_os_str()),)?,
+            home_root
+                .join(".cache")
+                .join("leanrows")
+                .join(QUERY_CACHE_DIRECTORY)
+        );
+
+        let unset_err = unix_query_scratch_dir(None, None)
+            .err()
+            .ok_or("expected error when XDG_CACHE_HOME and HOME are unset")?;
+        assert_eq!(unset_err.kind(), io::ErrorKind::NotFound);
+
+        let empty_home_err = unix_query_scratch_dir(
+            Some(std::ffi::OsStr::new("")),
+            Some(std::ffi::OsStr::new("")),
+        )
+        .err()
+        .ok_or("expected error when XDG_CACHE_HOME and HOME are empty")?;
+        assert_eq!(empty_home_err.kind(), io::ErrorKind::NotFound);
+
+        let local_app_data = PathBuf::from(r"C:\Users\Tester\AppData\Local");
+        assert_eq!(
+            windows_query_scratch_dir(Some(local_app_data.as_os_str()))?,
+            local_app_data.join("LeanRows").join(QUERY_CACHE_DIRECTORY)
+        );
+        Ok(())
+    }
 }

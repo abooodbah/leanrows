@@ -534,4 +534,36 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn sort_scratch_directory_rules_cover_xdg_home_and_windows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let xdg_root = std::env::temp_dir().join("leanrows-sort-xdg-test");
+        let home_root = std::env::temp_dir().join("leanrows-sort-home-test");
+
+        assert_eq!(
+            unix_sort_scratch_dir(Some(xdg_root.as_os_str()), Some(home_root.as_os_str()),)?,
+            xdg_root.join("leanrows").join("sort-cache")
+        );
+        assert_eq!(
+            unix_sort_scratch_dir(None, Some(home_root.as_os_str()))?,
+            home_root.join(".cache").join("leanrows").join("sort-cache")
+        );
+        assert_eq!(
+            unix_sort_scratch_dir(Some(std::ffi::OsStr::new("")), Some(home_root.as_os_str()),)?,
+            home_root.join(".cache").join("leanrows").join("sort-cache")
+        );
+
+        let unset_err = unix_sort_scratch_dir(None, None)
+            .err()
+            .ok_or("expected error when XDG_CACHE_HOME and HOME are unset")?;
+        assert_eq!(unset_err.kind(), io::ErrorKind::NotFound);
+
+        let local_app_data = PathBuf::from(r"C:\Users\Tester\AppData\Local");
+        assert_eq!(
+            windows_sort_scratch_dir(Some(local_app_data.as_os_str())),
+            local_app_data.join("LeanRows").join("sort-cache")
+        );
+        Ok(())
+    }
 }
