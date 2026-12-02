@@ -2552,6 +2552,7 @@ mod tests {
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    #[cfg_attr(not(windows), allow(unused_imports))]
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
     use std::time::{Duration, Instant};
 
@@ -2560,6 +2561,7 @@ mod tests {
         QuerySession, QuerySessionConfig,
     };
 
+    #[cfg_attr(not(windows), allow(unused_imports))]
     use super::{
         QUERY_ACTIVE_MARKER_PREFIX, QUERY_ACTIVE_MARKER_SUFFIX, QueryDirection, Worker,
         WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState, WorkerResult, WorkerSheets,

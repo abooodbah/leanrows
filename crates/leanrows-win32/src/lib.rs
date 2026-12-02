@@ -6,11 +6,15 @@
 //! the private `native` module, whose module-level lint exception is deliberate
 //! and narrow.
 
+#[cfg_attr(not(windows), allow(dead_code))]
 mod accessibility;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod columns;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod document_engine;
 pub mod localization;
 mod mailbox;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod model;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -21,8 +25,10 @@ mod native_stub;
 mod scroll;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shortcuts;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod sort_coordinator;
 pub mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod worker;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod zoom;

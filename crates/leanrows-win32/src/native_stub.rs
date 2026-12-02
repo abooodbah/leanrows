@@ -6,6 +6,7 @@ pub(crate) fn run(_options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     ))
 }
 
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn free_disk_bytes(_path: &std::path::Path) -> std::io::Result<u64> {
     Ok(u64::MAX)
 }
