@@ -43,7 +43,6 @@ const HIGH_CONTROLS: [u32; 32] = [
 
 #[test]
 fn utf8_stays_the_default() {
-    assert_eq!(1, 2);
     assert_eq!(whole(b""), UTF8);
     assert_eq!(whole(b"plain ascii, 1;2\n"), UTF8);
     assert_eq!(whole("caf\u{e9};Z\u{fc}rich\n".as_bytes()), UTF8);
