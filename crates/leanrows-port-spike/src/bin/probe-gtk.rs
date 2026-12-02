@@ -1086,31 +1086,7 @@ mod linux {
             .interaction_ok
             .get()
             .map_or_else(String::new, |ok| format!(",\"interaction_ok\":{ok}"));
-        let post_scroll_json = match (state.scroll_ms.get(), state.post_scroll_mem.get()) {
-            (Some(ms), Some(smem)) => {
-                let hadj_json = state.h_adj_stats.get().map_or_else(String::new, |stats| {
-                    format!(
-                        ",\"h_adj_value\":{:.2},\"h_adj_upper\":{:.2},\"h_adj_page_size\":{:.2}",
-                        stats.value, stats.upper, stats.page_size
-                    )
-                });
-                let max_row = grid_metrics.as_ref().map_or_else(
-                    || u64::from(state.max_bound_row.get()),
-                    |gm| gm.max_painted_row,
-                );
-                format!(
-                    ",\"scroll_ms\":{ms:.3},\"post_scroll_pss_bytes\":{},\"post_scroll_rss_bytes\":{},\"post_scroll_uss_bytes\":{},\"post_scroll_private_clean_bytes\":{},\"post_scroll_private_dirty_bytes\":{},\"post_scroll_shared_bytes\":{},\"scroll_max_bound_row\":{}{hadj_json}",
-                    smem.pss_bytes,
-                    smem.rss_bytes,
-                    smem.uss_bytes(),
-                    smem.private_clean_bytes,
-                    smem.private_dirty_bytes,
-                    smem.shared_bytes(),
-                    max_row,
-                )
-            }
-            _ => String::new(),
-        };
+        let post_scroll_json = format_post_scroll_json(state, grid_metrics.as_ref());
         println!(
             "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"gdk_debug_env\":\"{}\",\"renderer_actual\":\"{}\",\"bootstrap_mode\":\"{}\",\"bootstrap_signal\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}{}{}{}}}",
             state.baseline.as_str(),
@@ -1137,5 +1113,34 @@ mod linux {
             post_scroll_json,
         );
         let _ = std::io::stdout().flush();
+    }
+
+    fn format_post_scroll_json(
+        state: &MeasurementState,
+        grid_metrics: Option<&leanrows_port_spike::grid_widget::GridRenderMetrics>,
+    ) -> String {
+        let (Some(ms), Some(smem)) = (state.scroll_ms.get(), state.post_scroll_mem.get()) else {
+            return String::new();
+        };
+        let hadj_json = state.h_adj_stats.get().map_or_else(String::new, |stats| {
+            format!(
+                ",\"h_adj_value\":{:.2},\"h_adj_upper\":{:.2},\"h_adj_page_size\":{:.2}",
+                stats.value, stats.upper, stats.page_size
+            )
+        });
+        let max_row = grid_metrics.map_or_else(
+            || u64::from(state.max_bound_row.get()),
+            |gm| gm.max_painted_row,
+        );
+        format!(
+            ",\"scroll_ms\":{ms:.3},\"post_scroll_pss_bytes\":{},\"post_scroll_rss_bytes\":{},\"post_scroll_uss_bytes\":{},\"post_scroll_private_clean_bytes\":{},\"post_scroll_private_dirty_bytes\":{},\"post_scroll_shared_bytes\":{},\"scroll_max_bound_row\":{}{hadj_json}",
+            smem.pss_bytes,
+            smem.rss_bytes,
+            smem.uss_bytes(),
+            smem.private_clean_bytes,
+            smem.private_dirty_bytes,
+            smem.shared_bytes(),
+            max_row,
+        )
     }
 }

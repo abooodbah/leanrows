@@ -1,7 +1,6 @@
 //! Custom 2D-virtualized GTK 4 grid widget using `gtk4::Snapshot` and one reused
 //! `pango::Layout` (`O(1)` live widgets and `O(1)` accessibility node).
 
-use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
