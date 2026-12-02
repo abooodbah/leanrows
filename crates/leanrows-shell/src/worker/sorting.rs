@@ -188,7 +188,20 @@ fn check_space_for(
     progress: DocumentProgress,
     directory: &Path,
 ) -> Result<(), String> {
-    let resources = runtime.coordinator.resources();
+    check_space_for_platform(
+        &runtime.coordinator.resources(),
+        runtime.platform.as_ref(),
+        progress,
+        directory,
+    )
+}
+
+fn check_space_for_platform(
+    resources: &leanrows_core::SortResources,
+    platform: &dyn PlatformHooks,
+    progress: DocumentProgress,
+    directory: &Path,
+) -> Result<(), String> {
     check_sort_space(
         expected_rows(
             progress.row_count(),
@@ -202,10 +215,7 @@ fn check_space_for(
         resources.disk_limit(),
         // If the platform cannot report free space, the sort still runs and
         // fails cleanly should the drive fill.
-        runtime
-            .platform
-            .free_disk_bytes(directory)
-            .unwrap_or(u64::MAX),
+        platform.free_disk_bytes(directory).unwrap_or(u64::MAX),
     )
 }
 
@@ -634,6 +644,51 @@ mod tests {
             fake_xdg.path().join("leanrows").join("sort-cache")
         );
         assert!(xdg_sort.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn sort_space_check_uses_injected_platform_free_disk_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct InjectedSpacePlatform(std::sync::atomic::AtomicU64);
+
+        impl PlatformHooks for InjectedSpacePlatform {
+            fn free_disk_bytes(&self, _directory: &Path) -> io::Result<u64> {
+                Ok(self.0.load(Ordering::Acquire))
+            }
+        }
+
+        let fixture = crate::worker::tests::TempFixture::file("csv", b"b,2\na,1\n")?;
+        let token = CancellationToken::new();
+        let (engine, _) = DocumentEngine::open_sheet_with_options(
+            fixture.path(),
+            OpenChoices::default(),
+            CellEncoding::Utf8,
+            portable_platform(),
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        let progress = engine.progress();
+        let resources = leanrows_core::SortResources::new(64 * 1024 * 1024, QUOTA);
+        let needed = progress.row_count() * SORT_SCRATCH_BYTES_PER_ROW + SORT_FREE_SPACE_MARGIN;
+
+        let short = InjectedSpacePlatform(AtomicU64::new(needed - 1));
+        let refused =
+            check_space_for_platform(&resources, &short, progress, std::env::temp_dir().as_path());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|m| m.contains("free disk space")),
+            "{refused:?}"
+        );
+
+        let exact = InjectedSpacePlatform(AtomicU64::new(needed));
+        assert_eq!(
+            check_space_for_platform(&resources, &exact, progress, std::env::temp_dir().as_path()),
+            Ok(())
+        );
         Ok(())
     }
 }
