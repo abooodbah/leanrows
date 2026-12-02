@@ -35,7 +35,7 @@ fn prepare_windows_sort_directory_from(
     Ok(directory)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn prepare_unix_sort_directory_from(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -592,6 +592,48 @@ mod tests {
             windows_sort_scratch_dir(Some(local_app_data.as_os_str())),
             local_app_data.join("LeanRows").join("sort-cache")
         );
+        assert_eq!(
+            windows_sort_scratch_dir(None),
+            std::env::temp_dir().join("LeanRows").join("sort-cache")
+        );
+        assert_eq!(
+            windows_sort_scratch_dir(Some(std::ffi::OsStr::new(""))),
+            std::env::temp_dir().join("LeanRows").join("sort-cache")
+        );
+        #[cfg(windows)]
+        if let Some(live_local_app_data) = std::env::var_os("LOCALAPPDATA")
+            && !live_local_app_data.is_empty()
+        {
+            assert_eq!(
+                default_sort_directory()?,
+                PathBuf::from(live_local_app_data)
+                    .join("LeanRows")
+                    .join("sort-cache")
+            );
+        }
+
+        let fake_home = crate::worker::tests::TempDirectory::new()?;
+        let home_sort = prepare_unix_sort_directory_from(None, Some(fake_home.path().as_os_str()))?;
+        assert_eq!(
+            home_sort,
+            fake_home
+                .path()
+                .join(".cache")
+                .join("leanrows")
+                .join("sort-cache")
+        );
+        assert!(home_sort.is_dir());
+
+        let fake_xdg = crate::worker::tests::TempDirectory::new()?;
+        let xdg_sort = prepare_unix_sort_directory_from(
+            Some(fake_xdg.path().as_os_str()),
+            Some(fake_home.path().as_os_str()),
+        )?;
+        assert_eq!(
+            xdg_sort,
+            fake_xdg.path().join("leanrows").join("sort-cache")
+        );
+        assert!(xdg_sort.is_dir());
         Ok(())
     }
 }

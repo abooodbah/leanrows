@@ -1690,7 +1690,7 @@ fn unix_sort_scratch_dir(
     unix_application_scratch_dir(xdg_cache_home, home).map(|dir| dir.join(SORT_CACHE_DIRECTORY))
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn ensure_unix_application_scratch(application: &Path) -> io::Result<()> {
     if let Some(cache_root) = application.parent() {
         fs::create_dir_all(cache_root)?;
@@ -1698,7 +1698,7 @@ fn ensure_unix_application_scratch(application: &Path) -> io::Result<()> {
     ensure_plain_directory(application)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn prepare_unix_query_scratch_from(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -2694,7 +2694,8 @@ mod tests {
         QUERY_ACTIVE_MARKER_PREFIX, QUERY_ACTIVE_MARKER_SUFFIX, QUERY_CACHE_DIRECTORY,
         QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
         WorkerResult, WorkerSheets, is_query_active_marker_name, prepare_query_scratch,
-        remove_owned_active_marker, unix_query_scratch_dir, windows_query_scratch_dir,
+        prepare_unix_query_scratch_from, remove_owned_active_marker, unix_query_scratch_dir,
+        windows_query_scratch_dir,
     };
     use crate::document_engine::{
         EncodingOrigin, OpenChoices, SeparatorOrigin, UiColumnKind, UiColumnLayout,
@@ -2731,10 +2732,10 @@ mod tests {
         }
     }
 
-    struct TempDirectory(PathBuf);
+    pub(super) struct TempDirectory(PathBuf);
 
     impl TempDirectory {
-        fn new() -> io::Result<Self> {
+        pub(super) fn new() -> io::Result<Self> {
             let base = fs::canonicalize(std::env::temp_dir())?;
             for _ in 0..64 {
                 let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -2754,7 +2755,7 @@ mod tests {
             ))
         }
 
-        fn path(&self) -> &Path {
+        pub(super) fn path(&self) -> &Path {
             &self.0
         }
     }
@@ -3821,6 +3822,46 @@ mod tests {
             windows_query_scratch_dir(Some(local_app_data.as_os_str()))?,
             local_app_data.join("LeanRows").join(QUERY_CACHE_DIRECTORY)
         );
+        let missing_win = windows_query_scratch_dir(None)
+            .err()
+            .ok_or("expected error when LOCALAPPDATA is unset")?;
+        assert_eq!(missing_win.kind(), io::ErrorKind::NotFound);
+        let empty_win = windows_query_scratch_dir(Some(std::ffi::OsStr::new("")))
+            .err()
+            .ok_or("expected error when LOCALAPPDATA is empty")?;
+        assert_eq!(empty_win.kind(), io::ErrorKind::NotFound);
+        #[cfg(windows)]
+        if let Some(live_local_app_data) = std::env::var_os("LOCALAPPDATA")
+            && !live_local_app_data.is_empty()
+        {
+            assert_eq!(
+                windows_query_scratch_dir(Some(live_local_app_data.as_os_str()))?,
+                PathBuf::from(live_local_app_data)
+                    .join("LeanRows")
+                    .join(QUERY_CACHE_DIRECTORY)
+            );
+        }
+
+        let fake_home = TempDirectory::new()?;
+        let home_setup = prepare_unix_query_scratch_from(None, Some(fake_home.path().as_os_str()))?;
+        let expected_home_query = fs::canonicalize(fake_home.path())?
+            .join(".cache")
+            .join("leanrows")
+            .join(QUERY_CACHE_DIRECTORY);
+        assert_eq!(home_setup.directory, expected_home_query);
+        assert!(home_setup.directory.is_dir());
+        drop(home_setup);
+
+        let fake_xdg = TempDirectory::new()?;
+        let xdg_setup = prepare_unix_query_scratch_from(
+            Some(fake_xdg.path().as_os_str()),
+            Some(fake_home.path().as_os_str()),
+        )?;
+        let expected_xdg_query = fs::canonicalize(fake_xdg.path())?
+            .join("leanrows")
+            .join(QUERY_CACHE_DIRECTORY);
+        assert_eq!(xdg_setup.directory, expected_xdg_query);
+        assert!(xdg_setup.directory.is_dir());
         Ok(())
     }
 }
