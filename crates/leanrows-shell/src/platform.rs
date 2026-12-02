@@ -41,6 +41,20 @@ pub trait PlatformHooks: Send + Sync {
     }
 }
 
+#[cfg(any(unix, test))]
+pub(crate) fn ensure_local_volume_with<F>(path: &Path, probe: F) -> Result<(), DocumentEngineError>
+where
+    F: FnOnce(&Path) -> io::Result<()>,
+{
+    match probe(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            Err(DocumentEngineError::RemotePathUnsupported)
+        }
+        Err(_) => Err(DocumentEngineError::VolumeQueryFailed),
+    }
+}
+
 /// Default portable platform hooks without OS-specific FFI.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PortablePlatform;
@@ -49,6 +63,11 @@ impl PlatformHooks for PortablePlatform {
     #[cfg(unix)]
     fn free_disk_bytes(&self, directory: &Path) -> io::Result<u64> {
         leanrows_linux_bootstrap::free_disk_bytes(directory)
+    }
+
+    #[cfg(unix)]
+    fn ensure_local_volume(&self, path: &Path) -> Result<(), DocumentEngineError> {
+        ensure_local_volume_with(path, leanrows_linux_bootstrap::ensure_local_volume)
     }
 }
 
@@ -68,10 +87,7 @@ mod tests {
 
     #[test]
     fn volume_error_mapping_translates_remote_mount_and_query_failures() {
-        assert_eq!(
-            super::ensure_local_volume_with(Path::new("any"), |_| Ok(())),
-            Ok(())
-        );
+        assert!(super::ensure_local_volume_with(Path::new("any"), |_| Ok(())).is_ok());
         assert!(matches!(
             super::ensure_local_volume_with(Path::new("any"), |_| {
                 Err(io::Error::new(io::ErrorKind::Unsupported, "remote mount"))

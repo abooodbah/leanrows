@@ -26,6 +26,208 @@ pub fn free_disk_bytes(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// Validates that `path` resides on a local filesystem on Unix targets.
+///
+/// Missing leaf names walk ancestor directories so missing paths inside a
+/// local directory pass volume checks and fail later during file inspection,
+/// while paths inside remote mounts are refused upfront.
+///
+/// # Errors
+/// Returns [`io::ErrorKind::Unsupported`] when `path` sits on a network or
+/// non-local mount (or off Unix targets), [`io::ErrorKind::InvalidInput`] for
+/// interior NUL bytes, or the underlying `statfs` error.
+pub fn ensure_local_volume(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        unix_ensure_local_volume(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Unix statfs locality check is unavailable on this target",
+        ))
+    }
+}
+
+/// Returns whether a Linux kernel `statfs::f_type` magic number identifies a
+/// network or cluster filesystem.
+#[must_use]
+pub const fn is_linux_network_fs_type(fs_type: u64) -> bool {
+    matches!(
+        fs_type,
+        0x6969          // NFS_SUPER_MAGIC
+        | 0x517B        // SMB_SUPER_MAGIC
+        | 0xFE53_4D42   // SMB2_SUPER_MAGIC
+        | 0xFF53_4D42   // CIFS_MAGIC_NUMBER
+        | 0x7375_7245   // CODA_SUPER_MAGIC
+        | 0x564C        // NCP_SUPER_MAGIC
+        | 0x5346_414F   // AFS_SUPER_MAGIC
+        | 0x6B41_4653   // OPENAFS_SUPER_MAGIC
+        | 0x00C3_6400   // CEPH_SUPER_MAGIC
+        | 0x0BD0_0BD0   // LUSTRE_SUPER_MAGIC
+        | 0x4750_4653   // GPFS_SUPER_MAGIC
+        | 0x2003_0528   // ORANGEFS_SUPER_MAGIC
+        | 0xAAD7_AAEA // PANFS_SUPER_MAGIC
+    )
+}
+
+/// Classifies a Linux `statfs::f_type` value into local (`Ok`) or remote
+/// (`Err(Unsupported)`).
+///
+/// # Errors
+/// Returns [`io::ErrorKind::Unsupported`] for network filesystem magic values.
+pub fn classify_linux_fs_type(fs_type: u64) -> io::Result<()> {
+    if is_linux_network_fs_type(fs_type) {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "network filesystems are unsupported on Linux",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Classifies BSD/macOS `statfs::f_flags` against `MNT_LOCAL`.
+///
+/// # Errors
+/// Returns [`io::ErrorKind::Unsupported`] when `mnt_local_flag` is absent.
+pub fn classify_bsd_mount_flags(flags: u64, mnt_local_flag: u64) -> io::Result<()> {
+    if flags & mnt_local_flag == 0 {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "non-local or network mounts are unsupported on Unix",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn unix_ensure_local_volume(path: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStrExt;
+
+    let _ = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains an interior NUL byte",
+        )
+    })?;
+
+    let mut probe = path;
+    let mut tried_dot = false;
+    loop {
+        let c_path = CString::new(probe.as_os_str().as_bytes()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains an interior NUL byte",
+            )
+        })?;
+        let mut stats = MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `c_path` is NUL-terminated and `stats` points to writable
+        // `libc::statfs` storage for the synchronous syscall.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::statfs(c_path.as_ptr(), stats.as_mut_ptr()) };
+        if rc == 0 {
+            // SAFETY: `libc::statfs` returned `0`, leaving `stats` initialized.
+            #[allow(unsafe_code)]
+            let stats = unsafe { stats.assume_init() };
+            return check_statfs_local(&stats);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+        if let Some(parent) = probe.parent() {
+            if !parent.as_os_str().is_empty() {
+                probe = parent;
+                continue;
+            }
+            if !tried_dot {
+                tried_dot = true;
+                probe = Path::new(".");
+                continue;
+            }
+        }
+        return Err(error);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+trait FsTypeBits {
+    fn into_u64(self) -> u64;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(dead_code)]
+impl FsTypeBits for i32 {
+    fn into_u64(self) -> u64 {
+        u64::from(self.cast_unsigned())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(dead_code)]
+impl FsTypeBits for i64 {
+    fn into_u64(self) -> u64 {
+        self.cast_unsigned()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(dead_code)]
+impl FsTypeBits for u32 {
+    fn into_u64(self) -> u64 {
+        u64::from(self)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(dead_code)]
+impl FsTypeBits for u64 {
+    fn into_u64(self) -> u64 {
+        self
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn check_statfs_local(stats: &libc::statfs) -> io::Result<()> {
+    classify_linux_fs_type(FsTypeBits::into_u64(stats.f_type))
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "openbsd"))]
+fn check_statfs_local(stats: &libc::statfs) -> io::Result<()> {
+    classify_bsd_mount_flags(
+        u64::from(stats.f_flags),
+        u64::from(libc::MNT_LOCAL.cast_unsigned()),
+    )
+}
+
+#[cfg(target_os = "freebsd")]
+fn check_statfs_local(stats: &libc::statfs) -> io::Result<()> {
+    classify_bsd_mount_flags(stats.f_flags, libc::MNT_LOCAL)
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+    ))
+))]
+fn check_statfs_local(_stats: &libc::statfs) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem locality check is unavailable on this Unix target",
+    ))
+}
+
 #[cfg(any(unix, test))]
 const fn available_bytes(bavail: u64, frsize: u64, bsize: u64) -> u64 {
     let unit = if frsize > 0 { frsize } else { bsize };
@@ -111,6 +313,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use std::io;
 
+        const MNT_LOCAL_FLAG: u64 = 0x0000_1000;
+
         for remote_magic in [
             0x6969_u64,      // NFS_SUPER_MAGIC
             0x517B_u64,      // SMB_SUPER_MAGIC
@@ -143,7 +347,6 @@ mod tests {
             super::classify_linux_fs_type(local_magic)?;
         }
 
-        const MNT_LOCAL_FLAG: u64 = 0x0000_1000;
         super::classify_bsd_mount_flags(MNT_LOCAL_FLAG, MNT_LOCAL_FLAG)?;
         let remote_bsd = super::classify_bsd_mount_flags(0, MNT_LOCAL_FLAG)
             .err()

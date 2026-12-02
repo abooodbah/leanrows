@@ -198,12 +198,6 @@ impl DocumentQuerySource {
     }
 
     fn verify_strong_source(&self) -> io::Result<SourceFingerprint> {
-        let handle_fingerprint = self.source.fingerprint()?;
-        self.reject_change(
-            self.source_snapshot.compare(handle_fingerprint),
-            handle_fingerprint.size(),
-        )?;
-
         let entry_metadata = fs::symlink_metadata(&self.path)?;
         if !entry_metadata.is_file() || metadata_is_reparse(&entry_metadata) {
             self.integrity_failed.set(true);
@@ -243,11 +237,20 @@ impl DocumentQuerySource {
             self.reject_change(change, actual_size)?;
         }
 
+        // Check path identity before handle revision so POSIX rename(2) ctime
+        // bumps on the unlinked inode never mask IdentityChanged.
         let path_fingerprint = FileSource::fingerprint_path(&self.path)?;
         self.reject_change(
             self.source_snapshot.compare(path_fingerprint),
             path_fingerprint.size(),
         )?;
+
+        let handle_fingerprint = self.source.fingerprint()?;
+        self.reject_change(
+            self.source_snapshot.compare(handle_fingerprint),
+            handle_fingerprint.size(),
+        )?;
+
         Ok(handle_fingerprint)
     }
 
@@ -1128,21 +1131,6 @@ impl DocumentEngine {
             return Err(DocumentEngineError::SourceIntegrityLost);
         }
 
-        let handle_fingerprint = match SourceFingerprint::capture(&self.source) {
-            Ok(fingerprint) => fingerprint,
-            Err(source) => {
-                self.integrity_failed.set(true);
-                return Err(DocumentEngineError::Io {
-                    operation: "revalidate opened file fingerprint",
-                    source,
-                });
-            }
-        };
-        self.reject_change(
-            self.source_snapshot.compare(handle_fingerprint),
-            handle_fingerprint.size(),
-        )?;
-
         let entry_metadata = match fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(source) => {
@@ -1156,10 +1144,13 @@ impl DocumentEngine {
         if !entry_metadata.is_file() || metadata_is_reparse(&entry_metadata) {
             return self.reject_change(SourceChange::IdentityChanged, entry_metadata.len());
         }
+
         if let Some(expected) = self.handle_snapshot {
             self.verify_handle_snapshot(expected, strong_path_check)?;
         }
 
+        // Check path identity before handle revision so POSIX rename(2) ctime
+        // updates on an unlinked inode never mask IdentityChanged.
         let path_fingerprint = match FileSource::fingerprint_path(&self.path) {
             Ok(fingerprint) => fingerprint,
             Err(source) => {
@@ -1173,6 +1164,21 @@ impl DocumentEngine {
         self.reject_change(
             self.source_snapshot.compare(path_fingerprint),
             path_fingerprint.size(),
+        )?;
+
+        let handle_fingerprint = match SourceFingerprint::capture(&self.source) {
+            Ok(fingerprint) => fingerprint,
+            Err(source) => {
+                self.integrity_failed.set(true);
+                return Err(DocumentEngineError::Io {
+                    operation: "revalidate opened file fingerprint",
+                    source,
+                });
+            }
+        };
+        self.reject_change(
+            self.source_snapshot.compare(handle_fingerprint),
+            handle_fingerprint.size(),
         )?;
 
         Ok(())
