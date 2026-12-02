@@ -330,11 +330,26 @@ impl Worker {
         scratch_directory: &Path,
         scratch_quota_bytes: u64,
     ) -> io::Result<Self> {
+        Self::start_for_query_test_with_platform(
+            wake_ui,
+            scratch_directory,
+            scratch_quota_bytes,
+            portable_platform(),
+        )
+    }
+
+    #[cfg(test)]
+    fn start_for_query_test_with_platform(
+        wake_ui: Arc<dyn Fn() + Send + Sync>,
+        scratch_directory: &Path,
+        scratch_quota_bytes: u64,
+        platform: Arc<dyn PlatformHooks>,
+    ) -> io::Result<Self> {
         let scratch = prepare_query_scratch(scratch_directory.to_path_buf())?;
         Self::start_with_query_scratch(
             wake_ui,
             CellEncoding::Utf16,
-            portable_platform(),
+            platform,
             scratch,
             scratch_quota_bytes,
         )
@@ -2704,10 +2719,10 @@ mod tests {
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-    struct TempFixture(PathBuf);
+    pub(super) struct TempFixture(PathBuf);
 
     impl TempFixture {
-        fn file(extension: &str, bytes: &[u8]) -> io::Result<Self> {
+        pub(super) fn file(extension: &str, bytes: &[u8]) -> io::Result<Self> {
             let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
                 "leanrows-worker-{}-{sequence}.{extension}",
@@ -2721,7 +2736,7 @@ mod tests {
             Ok(Self(path))
         }
 
-        fn path(&self) -> &Path {
+        pub(super) fn path(&self) -> &Path {
             &self.0
         }
     }
@@ -3862,6 +3877,58 @@ mod tests {
             .join(QUERY_CACHE_DIRECTORY);
         assert_eq!(xdg_setup.directory, expected_xdg_query);
         assert!(xdg_setup.directory.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn worker_refuses_sort_when_injected_free_space_exceeds_budget_margin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct ShortSpacePlatform;
+
+        impl crate::platform::PlatformHooks for ShortSpacePlatform {
+            fn free_disk_bytes(&self, _directory: &Path) -> io::Result<u64> {
+                Ok(64 * 1_024 * 1_024)
+            }
+        }
+
+        let scratch = TempDirectory::new()?;
+        let fixture = TempFixture::file("csv", b"b,2\na,1\n")?;
+        let worker = Worker::start_for_query_test_with_platform(
+            Arc::new(|| {}),
+            scratch.path(),
+            64 * 1_024 * 1_024,
+            Arc::new(ShortSpacePlatform),
+        )?;
+        let _serial = worker.submit_path(fixture.path().to_path_buf());
+        let _ = wait_complete(&worker, Duration::from_secs(5))?;
+
+        let sort_serial = worker.request_sort(Some(leanrows_core::SortRequest {
+            column: 1,
+            mode: leanrows_core::SortMode::Text,
+            direction: leanrows_core::SortDirection::Ascending,
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sort_event = loop {
+            if let Some(event) = worker.poll()
+                && event.sort.as_ref().is_some_and(|state| {
+                    state.serial == sort_serial
+                        && state.phase == leanrows_core::SortPhase::Cancelled
+                        && state.error.is_some()
+                })
+            {
+                break event;
+            }
+            if Instant::now() > deadline {
+                return Err("sort space refusal timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let error_message = sort_event
+            .sort
+            .and_then(|state| state.error)
+            .unwrap_or_default();
+        assert!(error_message.contains("free disk space"));
         Ok(())
     }
 }
