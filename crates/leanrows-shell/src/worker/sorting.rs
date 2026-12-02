@@ -14,11 +14,39 @@ pub(super) fn default_sort_directory() -> io::Result<PathBuf> {
     if let Some(directory) = DIRECTORY.get() {
         return Ok(directory.clone());
     }
-    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    let directory = base.join("LeanRows").join("sort-cache");
+    #[cfg(windows)]
+    let directory =
+        prepare_windows_sort_directory_from(std::env::var_os("LOCALAPPDATA").as_deref())?;
+    #[cfg(not(windows))]
+    let directory = prepare_unix_sort_directory_from(
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )?;
+    Ok(DIRECTORY.get_or_init(|| directory).clone())
+}
+
+#[cfg(windows)]
+fn prepare_windows_sort_directory_from(
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    let directory = windows_sort_scratch_dir(local_app_data);
     fs::create_dir_all(&directory)?;
     leanrows_core::recover_stale_sort_files(&directory).map_err(io::Error::other)?;
-    Ok(DIRECTORY.get_or_init(|| directory).clone())
+    Ok(directory)
+}
+
+#[cfg(not(windows))]
+fn prepare_unix_sort_directory_from(
+    xdg_cache_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    let directory = unix_sort_scratch_dir(xdg_cache_home, home)?;
+    if let Some(application) = directory.parent() {
+        ensure_unix_application_scratch(application)?;
+    }
+    ensure_plain_directory(&directory)?;
+    leanrows_core::recover_stale_sort_files(&directory).map_err(io::Error::other)?;
+    Ok(directory)
 }
 pub(super) fn start_sort(
     runtime: &WorkerRuntime,
