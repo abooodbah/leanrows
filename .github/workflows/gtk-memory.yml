@@ -1,0 +1,265 @@
+name: Linux GTK 4 memory analysis
+
+on:
+  push:
+    branches:
+      - port-spike-memory
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gtk-memory-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-memory-analysis:
+    name: Linux GTK 4 memory discovery (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, profiling tools, and Vulkan software driver
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev xvfb dbus-x11 time dpkg-dev \
+            heaptrack valgrind binutils vulkan-tools mesa-vulkan-drivers
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+          cargo +1.97.1 --version
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Check formatting, unit tests, and strict Clippy
+        run: |
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 test -p leanrows-core-probe -p leanrows-port-spike --all-targets --locked
+          cargo +1.97.1 clippy -p leanrows-core-probe -p leanrows-port-spike --no-deps --all-targets --locked -- -D warnings
+
+      - name: Build release and profiling binaries
+        run: |
+          cargo +1.97.1 build --release --locked -p leanrows-core-probe --bin probe-core
+          cargo +1.97.1 build --release --locked -p leanrows-port-spike --bin spike-gtk --bin probe-gtk
+          RUSTFLAGS="-C debuginfo=2" cargo +1.97.1 build --release --locked \
+            --target-dir "$RUNNER_TEMP/prof-target" \
+            -p leanrows-port-spike --bin spike-gtk --bin probe-gtk
+          ldd ./target/release/probe-core | tee "$RUNNER_TEMP/probe-core-ldd.txt"
+
+      - name: Collect library versions, debug flags, fonts, and themes
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/probe-core-ldd.txt" "$RUNNER_TEMP/out/"
+          dpkg-query -W -f='${Package}\t${Version}\t${Source}\n' \
+            libgtk-4-1 libgtk-4-dev libglib2.0-0t64 libpango-1.0-0 libharfbuzz0b \
+            libfontconfig1 libcairo2 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 \
+            mesa-vulkan-drivers libllvm* libgallium* 2>/dev/null | sort -u | tee "$RUNNER_TEMP/out/packages.txt" || true
+          {
+            echo "=== GTK_DEBUG=help ==="
+            GTK_DEBUG=help xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/probe-gtk --baseline empty-window --exit-after-first-rows 2>&1 || true
+            echo "=== GDK_DEBUG=help ==="
+            GDK_DEBUG=help xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/probe-gtk --baseline empty-window --exit-after-first-rows 2>&1 || true
+            echo "=== GSK_DEBUG=help ==="
+            GSK_DEBUG=help xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/probe-gtk --baseline empty-window --exit-after-first-rows 2>&1 || true
+            echo "=== vulkaninfo ==="
+            xvfb-run -a -s "-screen 0 1280x800x24" vulkaninfo --summary 2>&1 || true
+            echo "=== fontconfig & icons ==="
+            echo "fc-list count: $(fc-list | wc -l)"
+            fc-list | head -n 40
+            ls -la /usr/share/icons
+            gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || true
+          } > "$RUNNER_TEMP/out/env-and-help.txt"
+
+      - name: Fetch and extract GTK 4 and Mesa source files for citations
+        run: |
+          mkdir -p "$RUNNER_TEMP/apt-src" "$RUNNER_TEMP/out/src"
+          cd "$RUNNER_TEMP/apt-src"
+          apt-get source --download-only gtk4 mesa
+          dpkg-source -x gtk4_*.dsc gtk4-src
+          dpkg-source -x mesa_*.dsc mesa-src
+          cat <<'PY' > "$RUNNER_TEMP/extract_src.py"
+          import os, glob, re
+
+          out_dir = os.environ["RUNNER_TEMP"] + "/out/src"
+          gtk_root = os.environ["RUNNER_TEMP"] + "/apt-src/gtk4-src"
+          mesa_root = os.environ["RUNNER_TEMP"] + "/apt-src/mesa-src"
+
+          with open(os.path.join(out_dir, "source-inventory.txt"), "w") as inv:
+              for label, root in (("gtk4", gtk_root), ("mesa", mesa_root)):
+                  inv.write(f"=== {label} ===\n")
+                  for dirpath, _, files in os.walk(root):
+                      if any(k in dirpath for k in ("gsk", "a11y", "llvmpipe")):
+                          for fn in sorted(files):
+                              if fn.endswith((".c", ".h")):
+                                  inv.write(os.path.join(dirpath, fn) + "\n")
+
+          # Extract exact numbered source sections we analyze
+          targets = [
+              ("gtk4_gskrenderer.c", os.path.join(gtk_root, "gsk/gskrenderer.c")),
+              ("gtk4_gtkcolumnview.c", os.path.join(gtk_root, "gtk/gtkcolumnview.c")),
+              ("gtk4_gtklistview.c", os.path.join(gtk_root, "gtk/gtklistview.c")),
+              ("gtk4_gtklistitemmanager.c", os.path.join(gtk_root, "gtk/gtklistitemmanager.c")),
+              ("gtk4_gtksettings.c", os.path.join(gtk_root, "gtk/gtksettings.c")),
+              ("gtk4_gtkcssprovider.c", os.path.join(gtk_root, "gtk/gtkcssprovider.c")),
+              ("gtk4_gtkicontheme.c", os.path.join(gtk_root, "gtk/gtkicontheme.c")),
+              ("gtk4_gtkatspicontext.c", os.path.join(gtk_root, "gtk/a11y/gtkatspicontext.c")),
+              ("gtk4_gtkatspiroot.c", os.path.join(gtk_root, "gtk/a11y/gtkatspiroot.c")),
+              ("gtk4_gskdebug.c", os.path.join(gtk_root, "gsk/gskdebug.c")),
+              ("mesa_lp_screen.c", os.path.join(mesa_root, "src/gallium/drivers/llvmpipe/lp_screen.c")),
+              ("mesa_lp_rast.c", os.path.join(mesa_root, "src/gallium/drivers/llvmpipe/lp_rast.c")),
+              ("mesa_lp_jit.c", os.path.join(mesa_root, "src/gallium/drivers/llvmpipe/lp_jit.c")),
+          ]
+          # Also add all gsk/ngl and gsk/gpu atlas/glyph/cache/driver C files
+          for pat in ("gsk/ngl/*glyph*", "gsk/ngl/*icon*", "gsk/ngl/*texture*", "gsk/ngl/*driver*", "gsk/gpu/*cache*", "gsk/gpu/*glyph*", "gsk/gpu/*atlas*", "gsk/gpu/*renderer*", "gsk/gl/*glyph*", "gsk/gl/*driver*", "gdk/*debug*", "gdk/gdkdisplay.c"):
+              for p in sorted(glob.glob(os.path.join(gtk_root, pat))):
+                  if p.endswith(".c") or p.endswith(".h"):
+                      targets.append(("gtk4_" + os.path.relpath(p, gtk_root).replace("/", "_"), p))
+
+          for out_name, path in targets:
+              if not os.path.exists(path):
+                  continue
+              with open(path, "r", encoding="utf-8", errors="replace") as f:
+                  lines = f.readlines()
+              with open(os.path.join(out_dir, out_name), "w", encoding="utf-8") as out:
+                  for i, ln in enumerate(lines, 1):
+                      out.write(f"{i:5d}: {ln}")
+          PY
+          python3 "$RUNNER_TEMP/extract_src.py"
+
+      - name: Generate 10M CSV fixture
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/write_fixture.py"
+          import hashlib, sys
+          n = int(sys.argv[1])
+          out_path = sys.argv[2]
+          h = hashlib.sha256()
+          with open(out_path, "wb", buffering=1 << 20) as out:
+              rows = []
+              for row in range(n):
+                  rows.append(b"%09d,row-%09d\r\n" % ((row * 97 + 13) % n, row))
+                  if len(rows) == 100000:
+                      chunk = b"".join(rows)
+                      out.write(chunk)
+                      h.update(chunk)
+                      rows = []
+              if rows:
+                  chunk = b"".join(rows)
+                  out.write(chunk)
+                  h.update(chunk)
+          print(f"{out_path}: rows={n} sha256={h.hexdigest()}")
+          PY
+          python3 "$RUNNER_TEMP/write_fixture.py" 10000000 "$RUNNER_TEMP/shuffled-10000000.csv" | tee "$RUNNER_TEMP/sha10m.txt"
+          grep -Fq "sha256=168e3fc81f46574614aa8b69f32b5a2717e6c002bb33c622cbebce2f4c5c484e" "$RUNNER_TEMP/sha10m.txt"
+
+      - name: Run discovery probes, Vulkan check, smaps, heaptrack, massif, and malloc_info
+        run: |
+          cat <<'PY' > "$RUNNER_TEMP/discover.py"
+          import json, os, subprocess, sys
+
+          out_dir = os.path.join(os.environ["RUNNER_TEMP"], "out")
+          csv10m = os.path.join(os.environ["RUNNER_TEMP"], "shuffled-10000000.csv")
+          smoke = "tests/fixtures/document-smoke.csv"
+          prof_probe = os.path.join(os.environ["RUNNER_TEMP"], "prof-target/release/probe-gtk")
+          rel_probe = "./target/release/probe-gtk"
+          rel_core = "./target/release/probe-core"
+
+          def run_cmd(cmd, env_extra=None, timeout=90):
+              env = os.environ.copy()
+              if env_extra:
+                  for k, v in env_extra.items():
+                      if v is None:
+                          env.pop(k, None)
+                      else:
+                          env[k] = v
+              return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+
+          # 1. Core-only smaps dump
+          p = run_cmd([rel_core, csv10m, "--dump-smaps", os.path.join(out_dir, "smaps_core_10m.json")])
+          print("CORE_10M:", p.returncode, p.stdout.strip(), p.stderr.strip())
+
+          # 2. Test renderers on probe-gtk --baseline spike (10M + smaps + malloc_info + trim)
+          for rname, renv in [("default", None), ("ngl", "ngl"), ("gl", "gl"), ("vulkan", "vulkan"), ("cairo", "cairo")]:
+              cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+                  "dbus-run-session", "--",
+                  rel_probe, "--baseline", "spike", csv10m, "--exit-after-first-rows",
+                  "--dump-smaps", os.path.join(out_dir, f"smaps_spike_{rname}.json"),
+                  "--malloc-info", os.path.join(out_dir, f"malloc_info_{rname}.xml"),
+                  "--trim-after-first-paint",
+              ]
+              p = run_cmd(cmd, {"GSK_RENDERER": renv})
+              print(f"PROBE_{rname}:", p.returncode, p.stdout.strip(), p.stderr.strip())
+
+          # 3. GDK_DEBUG and GSK_DEBUG reporting runs
+          for dbg_name, extra in [
+              ("gsk_cache_default", {"GSK_RENDERER": None, "GSK_DEBUG": "cache"}),
+              ("gsk_cache_cairo", {"GSK_RENDERER": "cairo", "GSK_DEBUG": "cache"}),
+              ("gdk_gl", {"GSK_RENDERER": None, "GDK_DEBUG": "gl"}),
+          ]:
+              cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+                  "dbus-run-session", "--",
+                  rel_probe, "--baseline", "spike", csv10m, "--exit-after-first-rows",
+              ]
+              p = run_cmd(cmd, extra)
+              with open(os.path.join(out_dir, f"debug_{dbg_name}.txt"), "w") as f:
+                  f.write("RC=" + str(p.returncode) + "\nSTDOUT:\n" + p.stdout + "\nSTDERR:\n" + p.stderr)
+
+          # 4. heaptrack on profiling spike binary (10M, default & cairo)
+          import glob as globmod
+          for label, renv, fpath in [("default_10m", None, csv10m), ("cairo_10m", "cairo", csv10m)]:
+              ht_base = os.path.join(out_dir, f"heaptrack_{label}")
+              cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+                  "dbus-run-session", "--",
+                  "heaptrack", "-o", ht_base,
+                  prof_probe, "--baseline", "spike", fpath, "--exit-after-first-rows", "--timeout-secs", "90",
+              ]
+              p = run_cmd(cmd, {"GSK_RENDERER": renv}, timeout=120)
+              print(f"HEAPTRACK_{label}:", p.returncode, p.stdout.strip(), p.stderr.strip())
+              for candidate in sorted(globmod.glob(ht_base + ".*")):
+                  if candidate.endswith(".txt"):
+                      continue
+                  hp = run_cmd(["heaptrack_print", "-T", "-p", "-a", "-l", "-n", "40", candidate], timeout=60)
+                  with open(os.path.join(out_dir, f"heaptrack_{label}.txt"), "w") as f:
+                      f.write(hp.stdout + "\nSTDERR:\n" + hp.stderr)
+
+          # 5. Valgrind massif on smoke CSV (default & cairo; plus --pages-as-heap=yes on default & cairo)
+          for label, renv, pages_heap in [
+              ("default_smoke", None, "no"),
+              ("cairo_smoke", "cairo", "no"),
+              ("default_smoke_pages", None, "yes"),
+              ("cairo_smoke_pages", "cairo", "yes"),
+          ]:
+              ms_out = os.path.join(out_dir, f"massif_{label}.out")
+              cmd = [
+                  "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+                  "dbus-run-session", "--",
+                  "valgrind", "--tool=massif", "--stacks=yes", f"--pages-as-heap={pages_heap}", f"--massif-out-file={ms_out}",
+                  prof_probe, "--baseline", "spike", smoke, "--exit-after-first-rows", "--timeout-secs", "120",
+              ]
+              p = run_cmd(cmd, {"GSK_RENDERER": renv}, timeout=180)
+              print(f"MASSIF_{label}:", p.returncode, p.stdout.strip(), p.stderr.strip())
+              if os.path.exists(ms_out):
+                  mp = run_cmd(["ms_print", ms_out], timeout=60)
+                  with open(os.path.join(out_dir, f"massif_{label}.txt"), "w") as f:
+                      f.write(mp.stdout + "\nSTDERR:\n" + mp.stderr)
+          PY
+          python3 "$RUNNER_TEMP/discover.py" | tee "$RUNNER_TEMP/out/discover-summary.txt"
+
+      - name: Upload discovery artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gtk-memory-discovery
+          path: ${{ runner.temp }}/out
+          retention-days: 7

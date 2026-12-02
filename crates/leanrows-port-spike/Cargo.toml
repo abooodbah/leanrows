@@ -14,11 +14,17 @@ path = "src/bin/spike-gtk.rs"
 name = "spike-appkit"
 path = "src/bin/spike-appkit.rs"
 
+[[bin]]
+name = "probe-gtk"
+path = "src/bin/probe-gtk.rs"
+
 [dependencies]
 leanrows-core = { path = "../leanrows-core" }
+leanrows-core-probe = { path = "../leanrows-core-probe" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk4 = { version = "0.11.5", features = ["v4_12"] }
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.8.0"

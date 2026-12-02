@@ -1,0 +1,666 @@
+//! Instrumented GTK 4 memory analysis probe covering baselines (b)-(d), `/proc/self/smaps`,
+//! `malloc_trim(0)`, `malloc_info(0, ...)`, and GTK settings knobs.
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("probe-gtk is supported only on Linux");
+    std::process::ExitCode::from(1)
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::run()
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::cell::{Cell, RefCell};
+    use std::ffi::CString;
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::{Path, PathBuf};
+    use std::process::ExitCode;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use gtk4::gio;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use leanrows_core_probe::smaps::{
+        RollupMemory, breakdown_to_json, json_escape, read_smaps_breakdown, read_smaps_rollup,
+    };
+    use leanrows_port_spike::CsvDocument;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum BaselineKind {
+        EmptyWindow,
+        EmptyColumnView,
+        Spike,
+    }
+
+    impl BaselineKind {
+        const fn as_str(self) -> &'static str {
+            match self {
+                Self::EmptyWindow => "empty-window",
+                Self::EmptyColumnView => "empty-column-view",
+                Self::Spike => "spike",
+            }
+        }
+    }
+
+    struct ProbeArgs {
+        baseline: BaselineKind,
+        path: Option<PathBuf>,
+        columns: usize,
+        timeout_secs: u64,
+        exit_after_first_rows: bool,
+        dump_smaps: Option<PathBuf>,
+        trim_after_first_paint: bool,
+        malloc_info: Option<PathBuf>,
+        icon_theme: Option<String>,
+        gtk_theme: Option<String>,
+        disable_animations: bool,
+    }
+
+    mod imp_row {
+        use std::cell::Cell;
+
+        use gtk4::glib;
+        use gtk4::subclass::prelude::*;
+
+        #[derive(Default)]
+        pub struct CsvRowObject {
+            pub row_index: Cell<u32>,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for CsvRowObject {
+            const NAME: &'static str = "LeanRowsProbeCsvRow";
+            type Type = super::CsvRowObject;
+            type ParentType = glib::Object;
+        }
+
+        impl ObjectImpl for CsvRowObject {}
+    }
+
+    glib::wrapper! {
+        pub struct CsvRowObject(ObjectSubclass<imp_row::CsvRowObject>);
+    }
+
+    impl CsvRowObject {
+        #[must_use]
+        pub fn new(row_index: u32) -> Self {
+            let obj: Self = glib::Object::new();
+            obj.imp().row_index.set(row_index);
+            obj
+        }
+
+        #[must_use]
+        pub fn row_index(&self) -> u32 {
+            self.imp().row_index.get()
+        }
+    }
+
+    mod imp_model {
+        use std::cell::Cell;
+
+        use gtk4::gio;
+        use gtk4::glib;
+        use gtk4::prelude::*;
+        use gtk4::subclass::prelude::*;
+
+        #[derive(Default)]
+        pub struct VirtualCsvModel {
+            pub count: Cell<u32>,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for VirtualCsvModel {
+            const NAME: &'static str = "LeanRowsProbeVirtualModel";
+            type Type = super::VirtualCsvModel;
+            type ParentType = glib::Object;
+            type Interfaces = (gio::ListModel,);
+        }
+
+        impl ObjectImpl for VirtualCsvModel {}
+
+        impl ListModelImpl for VirtualCsvModel {
+            fn item_type(&self) -> glib::Type {
+                super::CsvRowObject::static_type()
+            }
+
+            fn n_items(&self) -> u32 {
+                self.count.get()
+            }
+
+            fn item(&self, position: u32) -> Option<glib::Object> {
+                if position >= self.count.get() {
+                    return None;
+                }
+                Some(super::CsvRowObject::new(position).upcast())
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct VirtualCsvModel(ObjectSubclass<imp_model::VirtualCsvModel>)
+            @implements gio::ListModel;
+    }
+
+    impl VirtualCsvModel {
+        #[must_use]
+        pub fn new(row_count: u32) -> Self {
+            let model: Self = glib::Object::new();
+            model.imp().count.set(row_count);
+            model
+        }
+    }
+
+    struct MeasurementState {
+        started: Instant,
+        baseline: BaselineKind,
+        doc: Option<Rc<CsvDocument>>,
+        empty_columns: usize,
+        timeout_secs: u64,
+        exit_after_first_rows: bool,
+        dump_smaps: Option<PathBuf>,
+        trim_after_first_paint: bool,
+        malloc_info: Option<PathBuf>,
+        saw_bound_row: Cell<bool>,
+        bound_calls: Cell<u64>,
+        recorded: Cell<bool>,
+        first_rows_ms: Cell<f64>,
+        first_mem: Cell<RollupMemory>,
+        post_trim_mem: Cell<Option<RollupMemory>>,
+        trim_result: Cell<Option<i32>>,
+        exit_code: Cell<u8>,
+        renderer_name: RefCell<String>,
+    }
+
+    #[allow(unsafe_code)]
+    fn call_malloc_trim() -> i32 {
+        // SAFETY: `malloc_trim(0)` is safe to invoke on glibc to return freed top/chunk
+        // heap pages back to the kernel.
+        unsafe { libc::malloc_trim(0) }
+    }
+
+    #[allow(unsafe_code)]
+    fn write_malloc_info(path: &Path) -> Result<(), String> {
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| String::from("malloc_info path contains interior NUL"))?;
+        let c_mode = CString::new("w").map_err(|_| String::from("invalid fopen mode"))?;
+        // SAFETY: `c_path` and `c_mode` are valid NUL-terminated strings; we check for
+        // NULL and always pass a valid `FILE*` to `malloc_info` and `fclose`.
+        unsafe {
+            let fp = libc::fopen(c_path.as_ptr(), c_mode.as_ptr());
+            if fp.is_null() {
+                return Err(format!("fopen failed for {}", path.display()));
+            }
+            let rc = libc::malloc_info(0, fp);
+            let close_rc = libc::fclose(fp);
+            if rc != 0 {
+                return Err(format!("malloc_info failed with code {rc}"));
+            }
+            if close_rc != 0 {
+                return Err(format!("fclose failed with code {close_rc}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<ProbeArgs, String> {
+        let mut iter = args.into_iter();
+        let mut parsed = ProbeArgs {
+            baseline: BaselineKind::Spike,
+            path: None,
+            columns: 0,
+            timeout_secs: 20,
+            exit_after_first_rows: false,
+            dump_smaps: None,
+            trim_after_first_paint: false,
+            malloc_info: None,
+            icon_theme: None,
+            gtk_theme: None,
+            disable_animations: false,
+        };
+
+        while let Some(arg) = iter.next() {
+            apply_arg(&arg, &mut iter, &mut parsed)?;
+        }
+
+        if parsed.baseline == BaselineKind::Spike && parsed.path.is_none() {
+            return Err(String::from(
+                "usage: probe-gtk [--baseline empty-window|empty-column-view|spike] [FILE] [options]",
+            ));
+        }
+        Ok(parsed)
+    }
+
+    fn apply_arg(
+        arg: &std::ffi::OsStr,
+        iter: &mut impl Iterator<Item = std::ffi::OsString>,
+        parsed: &mut ProbeArgs,
+    ) -> Result<(), String> {
+        if arg == "--exit-after-first-rows" {
+            parsed.exit_after_first_rows = true;
+        } else if arg == "--trim-after-first-paint" {
+            parsed.trim_after_first_paint = true;
+        } else if arg == "--disable-animations" {
+            parsed.disable_animations = true;
+        } else if arg == "--baseline" {
+            let val = next_str(iter, "--baseline")?;
+            parsed.baseline = match val.as_str() {
+                "empty-window" => BaselineKind::EmptyWindow,
+                "empty-column-view" => BaselineKind::EmptyColumnView,
+                "spike" => BaselineKind::Spike,
+                _ => return Err(format!("unknown baseline: {val}")),
+            };
+        } else if arg == "--columns" {
+            let val = next_str(iter, "--columns")?;
+            parsed.columns = val
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --columns value: {val}"))?;
+        } else if arg == "--timeout-secs" {
+            let val = next_str(iter, "--timeout-secs")?;
+            parsed.timeout_secs = val
+                .parse::<u64>()
+                .map_err(|_| format!("invalid --timeout-secs value: {val}"))?;
+        } else if arg == "--dump-smaps" {
+            parsed.dump_smaps = Some(next_path(iter, "--dump-smaps")?);
+        } else if arg == "--malloc-info" {
+            parsed.malloc_info = Some(next_path(iter, "--malloc-info")?);
+        } else if arg == "--icon-theme" {
+            parsed.icon_theme = Some(next_str(iter, "--icon-theme")?);
+        } else if arg == "--gtk-theme" {
+            parsed.gtk_theme = Some(next_str(iter, "--gtk-theme")?);
+        } else if arg.to_str().is_some_and(|s| s.starts_with("--")) {
+            return Err(format!("unknown option: {}", arg.to_string_lossy()));
+        } else if parsed.path.is_some() {
+            return Err(String::from("expected at most one CSV file path"));
+        } else {
+            parsed.path = Some(PathBuf::from(arg));
+        }
+        Ok(())
+    }
+
+    fn next_str(
+        iter: &mut impl Iterator<Item = std::ffi::OsString>,
+        flag: &str,
+    ) -> Result<String, String> {
+        let val = iter
+            .next()
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        val.into_string()
+            .map_err(|_| format!("{flag} value must be valid UTF-8"))
+    }
+
+    fn next_path(
+        iter: &mut impl Iterator<Item = std::ffi::OsString>,
+        flag: &str,
+    ) -> Result<PathBuf, String> {
+        iter.next()
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{flag} requires a path"))
+    }
+
+    pub fn run() -> ExitCode {
+        let started = Instant::now();
+        let args = match parse_args(std::env::args_os().skip(1)) {
+            Ok(args) => args,
+            Err(message) => {
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+        };
+
+        let doc = if args.baseline == BaselineKind::Spike {
+            let Some(path) = &args.path else {
+                eprintln!("missing CSV file path for spike baseline");
+                return ExitCode::from(2);
+            };
+            match CsvDocument::open(path) {
+                Ok(doc) => Some(Rc::new(doc)),
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            None
+        };
+
+        let state = Rc::new(MeasurementState {
+            started,
+            baseline: args.baseline,
+            doc,
+            empty_columns: args.columns,
+            timeout_secs: args.timeout_secs,
+            exit_after_first_rows: args.exit_after_first_rows,
+            dump_smaps: args.dump_smaps,
+            trim_after_first_paint: args.trim_after_first_paint,
+            malloc_info: args.malloc_info,
+            saw_bound_row: Cell::new(false),
+            bound_calls: Cell::new(0),
+            recorded: Cell::new(false),
+            first_rows_ms: Cell::new(0.0),
+            first_mem: Cell::new(RollupMemory::default()),
+            post_trim_mem: Cell::new(None),
+            trim_result: Cell::new(None),
+            exit_code: Cell::new(0),
+            renderer_name: RefCell::new(String::from("unknown")),
+        });
+
+        let app = gtk4::Application::builder()
+            .application_id("io.github.abooodbah.LeanRowsPortSpikeProbe")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+
+        let icon_theme = args.icon_theme;
+        let gtk_theme = args.gtk_theme;
+        let disable_animations = args.disable_animations;
+        app.connect_startup(move |_| {
+            apply_gtk_settings(
+                icon_theme.as_deref(),
+                gtk_theme.as_deref(),
+                disable_animations,
+            );
+        });
+
+        let state_activate = Rc::clone(&state);
+        app.connect_activate(move |app| {
+            build_window(app, &state_activate);
+        });
+
+        let status = app.run_with_args::<&str>(&[]);
+        if state.exit_code.get() != 0 {
+            return ExitCode::from(state.exit_code.get());
+        }
+        status.into()
+    }
+
+    fn apply_gtk_settings(
+        icon_theme: Option<&str>,
+        gtk_theme: Option<&str>,
+        disable_animations: bool,
+    ) {
+        let Some(settings) = gtk4::Settings::default() else {
+            return;
+        };
+        if let Some(theme) = icon_theme {
+            settings.set_gtk_icon_theme_name(Some(theme));
+        }
+        if let Some(theme) = gtk_theme {
+            settings.set_gtk_theme_name(Some(theme));
+        }
+        if disable_animations {
+            settings.set_gtk_enable_animations(false);
+        }
+    }
+
+    fn append_csv_columns(
+        column_view: &gtk4::ColumnView,
+        doc: &Rc<CsvDocument>,
+        state: &Rc<MeasurementState>,
+    ) {
+        for col_idx in 0..doc.total_columns() {
+            let title = if col_idx == 0 {
+                String::from("Row")
+            } else {
+                format!("Column {col_idx}")
+            };
+            let factory = gtk4::SignalListItemFactory::new();
+            factory.connect_setup(|_, obj| {
+                let Some(list_item) = obj.downcast_ref::<gtk4::ListItem>() else {
+                    return;
+                };
+                let label = gtk4::Label::new(None);
+                label.set_xalign(0.0);
+                label.set_single_line_mode(true);
+                list_item.set_child(Some(&label));
+            });
+
+            let state_bind = Rc::clone(state);
+            let doc_bind = Rc::clone(doc);
+            factory.connect_bind(move |_, obj| {
+                let Some(list_item) = obj.downcast_ref::<gtk4::ListItem>() else {
+                    return;
+                };
+                let Some(label) = list_item.child().and_downcast::<gtk4::Label>() else {
+                    return;
+                };
+                let Some(row_obj) = list_item.item().and_downcast::<CsvRowObject>() else {
+                    return;
+                };
+                let text = doc_bind.cell_text(u64::from(row_obj.row_index()), col_idx);
+                label.set_text(&text);
+
+                state_bind.saw_bound_row.set(true);
+                state_bind
+                    .bound_calls
+                    .set(state_bind.bound_calls.get().saturating_add(1));
+            });
+
+            let column = gtk4::ColumnViewColumn::new(Some(&title), Some(factory));
+            column_view.append_column(&column);
+        }
+    }
+
+    fn append_empty_columns(column_view: &gtk4::ColumnView, count: usize) {
+        for col_idx in 0..count {
+            let title = if col_idx == 0 {
+                String::from("Row")
+            } else {
+                format!("Column {col_idx}")
+            };
+            let factory = gtk4::SignalListItemFactory::new();
+            let column = gtk4::ColumnViewColumn::new(Some(&title), Some(factory));
+            column_view.append_column(&column);
+        }
+    }
+
+    fn build_window(app: &gtk4::Application, state: &Rc<MeasurementState>) {
+        let window_builder = gtk4::ApplicationWindow::builder()
+            .application(app)
+            .title("LeanRows GTK Memory Probe")
+            .default_width(1000)
+            .default_height(700);
+
+        let window = match state.baseline {
+            BaselineKind::EmptyWindow => window_builder.build(),
+            BaselineKind::EmptyColumnView => {
+                let column_view = gtk4::ColumnView::new(None::<gtk4::NoSelection>);
+                append_empty_columns(&column_view, state.empty_columns);
+                let scrolled = gtk4::ScrolledWindow::builder()
+                    .child(&column_view)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
+                window_builder.child(&scrolled).build()
+            }
+            BaselineKind::Spike => {
+                let Some(doc) = state.doc.as_ref() else {
+                    state.exit_code.set(1);
+                    app.quit();
+                    return;
+                };
+                let row_count_u32 = u32::try_from(doc.row_count()).unwrap_or(u32::MAX);
+                let model = VirtualCsvModel::new(row_count_u32);
+                let selection = gtk4::NoSelection::new(Some(model));
+                let column_view = gtk4::ColumnView::new(Some(selection));
+                append_csv_columns(&column_view, doc, state);
+                let scrolled = gtk4::ScrolledWindow::builder()
+                    .child(&column_view)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
+                window_builder.child(&scrolled).build()
+            }
+        };
+
+        hook_frame_clock(&window, app, state);
+        if state.exit_after_first_rows {
+            schedule_timeout(app, state);
+        }
+        window.present();
+    }
+
+    fn hook_frame_clock(
+        window: &gtk4::ApplicationWindow,
+        app: &gtk4::Application,
+        state: &Rc<MeasurementState>,
+    ) {
+        let state_map = Rc::clone(state);
+        let app_map = app.clone();
+        let window_map = window.clone();
+
+        window.connect_map(move |win| {
+            if let Some(renderer) = window_map.renderer() {
+                renderer
+                    .type_()
+                    .name()
+                    .clone_into(&mut state_map.renderer_name.borrow_mut());
+            }
+            let Some(clock) = win.frame_clock() else {
+                eprintln!("frame clock unavailable after map");
+                state_map.exit_code.set(1);
+                app_map.quit();
+                return;
+            };
+            let state_paint = Rc::clone(&state_map);
+            let app_paint = app_map.clone();
+            clock.connect_after_paint(move |_| {
+                on_after_paint(&state_paint, &app_paint);
+            });
+        });
+    }
+
+    fn schedule_timeout(app: &gtk4::Application, state: &Rc<MeasurementState>) {
+        let state_timeout = Rc::clone(state);
+        let app_timeout = app.clone();
+        let secs = state.timeout_secs;
+        glib::timeout_add_local_once(Duration::from_secs(secs), move || {
+            if !state_timeout.recorded.get() {
+                eprintln!("probe-gtk timed out after {secs}s waiting for first paint");
+                state_timeout.exit_code.set(1);
+                app_timeout.quit();
+            }
+        });
+    }
+
+    fn on_after_paint(state: &Rc<MeasurementState>, app: &gtk4::Application) {
+        if state.recorded.get() {
+            return;
+        }
+        let needs_row_bind = state.doc.as_ref().is_some_and(|d| d.row_count() > 0);
+        if needs_row_bind && !state.saw_bound_row.get() {
+            return;
+        }
+
+        let first_ms = state.started.elapsed().as_secs_f64() * 1_000.0;
+        let mem = match read_smaps_rollup() {
+            Ok(mem) => mem,
+            Err(error) => {
+                eprintln!("{error}");
+                state.exit_code.set(1);
+                app.quit();
+                return;
+            }
+        };
+        state.recorded.set(true);
+        state.first_rows_ms.set(first_ms);
+        state.first_mem.set(mem);
+
+        if let Err(error) = capture_diagnostics(state, mem) {
+            eprintln!("{error}");
+            state.exit_code.set(1);
+            app.quit();
+            return;
+        }
+
+        if state.exit_after_first_rows {
+            print_summary(state);
+            app.quit();
+        }
+    }
+
+    fn capture_diagnostics(state: &MeasurementState, pre_mem: RollupMemory) -> Result<(), String> {
+        if let Some(dump_path) = &state.dump_smaps {
+            let breakdown = read_smaps_breakdown("probe-gtk")?;
+            let json = breakdown_to_json(pre_mem, &breakdown);
+            std::fs::write(dump_path, json)
+                .map_err(|error| format!("failed to write smaps json: {error}"))?;
+        }
+        if let Some(malloc_path) = &state.malloc_info {
+            write_malloc_info(malloc_path)?;
+        }
+
+        if state.trim_after_first_paint {
+            let trimmed = call_malloc_trim();
+            state.trim_result.set(Some(trimmed));
+            let after_mem = read_smaps_rollup()?;
+            state.post_trim_mem.set(Some(after_mem));
+
+            if let Some(dump_path) = &state.dump_smaps {
+                let after_path = append_suffix(dump_path, ".after_trim.json");
+                let breakdown = read_smaps_breakdown("probe-gtk")?;
+                let json = breakdown_to_json(after_mem, &breakdown);
+                std::fs::write(&after_path, json)
+                    .map_err(|error| format!("failed to write post-trim smaps json: {error}"))?;
+            }
+            if let Some(malloc_path) = &state.malloc_info {
+                let after_path = append_suffix(malloc_path, ".after_trim.xml");
+                write_malloc_info(&after_path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        PathBuf::from(os)
+    }
+
+    fn print_summary(state: &MeasurementState) {
+        let gsk_env = std::env::var("GSK_RENDERER").unwrap_or_else(|_| String::from("default"));
+        let gsk_actual = state.renderer_name.borrow();
+        let mem = state.first_mem.get();
+        let (row_count, cols, scan_ms) = match &state.doc {
+            Some(doc) => (doc.row_count(), doc.total_columns(), doc.scan_ms()),
+            None => (0, state.empty_columns, 0.0),
+        };
+        let post_trim_json = match (state.trim_result.get(), state.post_trim_mem.get()) {
+            (Some(rc), Some(after)) => format!(
+                ",\"malloc_trim_rc\":{rc},\"post_trim_pss_bytes\":{},\"post_trim_rss_bytes\":{},\"post_trim_private_clean_bytes\":{},\"post_trim_private_dirty_bytes\":{},\"post_trim_shared_bytes\":{},\"post_trim_uss_bytes\":{}",
+                after.pss_bytes,
+                after.rss_bytes,
+                after.private_clean_bytes,
+                after.private_dirty_bytes,
+                after.shared_bytes(),
+                after.uss_bytes(),
+            ),
+            _ => String::new(),
+        };
+        println!(
+            "{{\"baseline\":\"{}\",\"renderer_env\":\"{}\",\"renderer_actual\":\"{}\",\"row_count\":{},\"columns\":{},\"scan_ms\":{:.3},\"first_rows_ms\":{:.3},\"pss_bytes\":{},\"rss_bytes\":{},\"private_clean_bytes\":{},\"private_dirty_bytes\":{},\"shared_bytes\":{},\"uss_bytes\":{},\"anonymous_bytes\":{},\"bound_calls\":{}{}}}",
+            state.baseline.as_str(),
+            json_escape(&gsk_env),
+            json_escape(&gsk_actual),
+            row_count,
+            cols,
+            scan_ms,
+            state.first_rows_ms.get(),
+            mem.pss_bytes,
+            mem.rss_bytes,
+            mem.private_clean_bytes,
+            mem.private_dirty_bytes,
+            mem.shared_bytes(),
+            mem.uss_bytes(),
+            mem.anonymous_bytes,
+            state.bound_calls.get(),
+            post_trim_json,
+        );
+        let _ = std::io::stdout().flush();
+    }
+}

@@ -432,11 +432,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "leanrows-core-probe"
+version = "0.8.0"
+dependencies = [
+ "leanrows-core",
+]
+
+[[package]]
 name = "leanrows-port-spike"
 version = "0.8.0"
 dependencies = [
  "gtk4",
  "leanrows-core",
+ "leanrows-core-probe",
+ "libc",
  "mach2",
  "objc2",
  "objc2-app-kit",
