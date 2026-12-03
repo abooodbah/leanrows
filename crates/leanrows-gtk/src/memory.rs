@@ -25,7 +25,8 @@ pub fn current_pss_bytes() -> Result<u64, String> {
 }
 
 /// Whether a `/proc/<pid>/maps` text maps librsvg or a gdk-pixbuf SVG
-/// loader, the libraries a system SVG icon pulls in.
+/// loader, the libraries a system SVG icon pulls in: any mapped file whose
+/// name contains `svg`.
 #[must_use]
 pub fn svg_loader_in_maps(maps: &str) -> bool {
     maps.lines().any(|line| {
@@ -33,7 +34,7 @@ pub fn svg_loader_in_maps(maps: &str) -> bool {
             return false;
         };
         let file = path.rsplit('/').next().unwrap_or(path);
-        file.starts_with("librsvg") || (path.contains("/gdk-pixbuf-2.0/") && file.contains("svg"))
+        file.contains("svg")
     })
 }
 
@@ -51,8 +52,10 @@ pub fn svg_loader_mapped() -> Result<bool, String> {
 mod tests {
     use super::{pss_bytes_from_rollup, svg_loader_in_maps};
 
-    /// Lines of `/proc/<pid>/maps` from the GTK window under mutter on the
-    /// ubuntu-24.04 runner, with the SVG loader installed.
+    /// `/proc/<pid>/maps` lines. The library paths are the ones the GTK
+    /// window mapped under mutter on the ubuntu-24.04 runner with the SVG
+    /// loader installed; the addresses and inodes are examples, and the CSV
+    /// path is made up to put `svg` in a directory name.
     const SVG_LOADER: &str = "\
 7f2b5c000000-7f2b5c004000 r--p 00000000 08:01 4120 /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so
 7f2b5c200000-7f2b5c290000 r--p 00000000 08:01 4133 /usr/lib/x86_64-linux-gnu/librsvg-2.so.2.50.0
@@ -62,6 +65,7 @@ mod tests {
 7f2b5d100000-7f2b5d1b8000 rw-s 00000000 00:01 77 /memfd:gdk-wayland (deleted)
 7f2b5d200000-7f2b5d201000 rw-p 00000000 00:00 0
 7f2b5d300000-7f2b5d400000 r--p 00000000 08:01 3400 /usr/lib/x86_64-linux-gnu/libxml2.so.2.9.14
+7f2b5d500000-7f2b5d600000 r--p 00000000 08:01 5120 /home/runner/svg-exports/table.csv
 ";
 
     #[test]
@@ -72,6 +76,7 @@ mod tests {
         }
     }
 
+    /// A file in a directory named for SVG is not a loader.
     #[test]
     fn gdk_pixbuf_itself_and_other_mappings_are_not_an_svg_loader() {
         assert!(!svg_loader_in_maps(NO_SVG_LOADER));
