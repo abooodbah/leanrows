@@ -198,12 +198,6 @@ impl DocumentQuerySource {
     }
 
     fn verify_strong_source(&self) -> io::Result<SourceFingerprint> {
-        let handle_fingerprint = self.source.fingerprint()?;
-        self.reject_change(
-            self.source_snapshot.compare(handle_fingerprint),
-            handle_fingerprint.size(),
-        )?;
-
         let entry_metadata = fs::symlink_metadata(&self.path)?;
         if !entry_metadata.is_file() || metadata_is_reparse(&entry_metadata) {
             self.integrity_failed.set(true);
@@ -243,11 +237,20 @@ impl DocumentQuerySource {
             self.reject_change(change, actual_size)?;
         }
 
+        // Check path identity before handle revision so POSIX rename(2) ctime
+        // bumps on the unlinked inode never mask IdentityChanged.
         let path_fingerprint = FileSource::fingerprint_path(&self.path)?;
         self.reject_change(
             self.source_snapshot.compare(path_fingerprint),
             path_fingerprint.size(),
         )?;
+
+        let handle_fingerprint = self.source.fingerprint()?;
+        self.reject_change(
+            self.source_snapshot.compare(handle_fingerprint),
+            handle_fingerprint.size(),
+        )?;
+
         Ok(handle_fingerprint)
     }
 
@@ -1128,21 +1131,6 @@ impl DocumentEngine {
             return Err(DocumentEngineError::SourceIntegrityLost);
         }
 
-        let handle_fingerprint = match SourceFingerprint::capture(&self.source) {
-            Ok(fingerprint) => fingerprint,
-            Err(source) => {
-                self.integrity_failed.set(true);
-                return Err(DocumentEngineError::Io {
-                    operation: "revalidate opened file fingerprint",
-                    source,
-                });
-            }
-        };
-        self.reject_change(
-            self.source_snapshot.compare(handle_fingerprint),
-            handle_fingerprint.size(),
-        )?;
-
         let entry_metadata = match fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(source) => {
@@ -1156,10 +1144,13 @@ impl DocumentEngine {
         if !entry_metadata.is_file() || metadata_is_reparse(&entry_metadata) {
             return self.reject_change(SourceChange::IdentityChanged, entry_metadata.len());
         }
+
         if let Some(expected) = self.handle_snapshot {
             self.verify_handle_snapshot(expected, strong_path_check)?;
         }
 
+        // Check path identity before handle revision so POSIX rename(2) ctime
+        // updates on an unlinked inode never mask IdentityChanged.
         let path_fingerprint = match FileSource::fingerprint_path(&self.path) {
             Ok(fingerprint) => fingerprint,
             Err(source) => {
@@ -1173,6 +1164,21 @@ impl DocumentEngine {
         self.reject_change(
             self.source_snapshot.compare(path_fingerprint),
             path_fingerprint.size(),
+        )?;
+
+        let handle_fingerprint = match SourceFingerprint::capture(&self.source) {
+            Ok(fingerprint) => fingerprint,
+            Err(source) => {
+                self.integrity_failed.set(true);
+                return Err(DocumentEngineError::Io {
+                    operation: "revalidate opened file fingerprint",
+                    source,
+                });
+            }
+        };
+        self.reject_change(
+            self.source_snapshot.compare(handle_fingerprint),
+            handle_fingerprint.size(),
         )?;
 
         Ok(())
@@ -3203,6 +3209,167 @@ mod tests {
         let unchanged = engine.snapshot(0, &token, token.snapshot())?;
         assert_eq!(cell_text(&unchanged, 0, 1)?, "original");
         assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_retained_snapshot_detects_in_place_append_truncate_and_rewrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let token = CancellationToken::new();
+
+        let append_fixture = TempFixture::file("log", b"original\nsecond\n")?;
+        let (append_engine, first) = open(&append_fixture)?;
+        assert_eq!(cell_text(&first, 0, 1)?, "original");
+        let mut append_writer = OpenOptions::new()
+            .append(true)
+            .open(append_fixture.path())?;
+        append_writer.write_all(b"third\n")?;
+        append_writer.flush()?;
+        drop(append_writer);
+        assert!(matches!(
+            append_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::Grew,
+                expected_size: 16,
+                actual_size: 22,
+            })
+        ));
+        assert!(matches!(
+            append_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+
+        let truncate_fixture = TempFixture::file("log", b"original\nsecond\n")?;
+        let (truncate_engine, _) = open(&truncate_fixture)?;
+        let truncate_writer = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(truncate_fixture.path())?;
+        drop(truncate_writer);
+        assert!(matches!(
+            truncate_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::Shrank,
+                expected_size: 16,
+                actual_size: 0,
+            })
+        ));
+        assert!(matches!(
+            truncate_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+
+        let rewrite_fixture = TempFixture::file("log", b"original\nsecond\n")?;
+        let (rewrite_engine, _) = open(&rewrite_fixture)?;
+        let mut rewrite_writer = OpenOptions::new()
+            .write(true)
+            .open(rewrite_fixture.path())?;
+        rewrite_writer.write_all(b"modified\nsecond\n")?;
+        rewrite_writer.flush()?;
+        rewrite_writer
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))?;
+        drop(rewrite_writer);
+        assert!(matches!(
+            rewrite_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::RevisionChanged,
+                expected_size: 16,
+                actual_size: 16,
+            })
+        ));
+        assert!(matches!(
+            rewrite_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+
+        let scan_bytes = b"row\n".repeat(20_000);
+        let scan_fixture = TempFixture::file("log", &scan_bytes)?;
+        let (mut scan_engine, _) = open(&scan_fixture)?;
+        let mut scan_append = OpenOptions::new().append(true).open(scan_fixture.path())?;
+        scan_append.write_all(b"extra\n")?;
+        scan_append.flush()?;
+        drop(scan_append);
+        assert!(matches!(
+            scan_engine.scan_step(&token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::Grew,
+                ..
+            })
+        ));
+        assert!(matches!(
+            scan_engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_atomic_replacement_is_detected_by_file_identity_and_poisoned()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original = TempFixture::file("log", b"old-one\nold-two\n")?;
+        let replacement = TempFixture::file("log", b"new-one\nnew-two\n")?;
+        let token = CancellationToken::new();
+        let (engine, first) = DocumentEngine::open_sheet_with_options(
+            original.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf16,
+            crate::platform::portable_platform(),
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        assert_eq!(cell_text(&first, 0, 1)?, "old-one");
+
+        // The rename changes the replaced inode's ctime only once the coarse
+        // kernel clock has ticked past the time the fixture was written.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::rename(replacement.path(), original.path())?;
+
+        assert!(matches!(
+            engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceChanged {
+                change: leanrows_core::SourceChange::IdentityChanged,
+                ..
+            })
+        ));
+        assert!(matches!(
+            engine.snapshot(0, &token, token.snapshot()),
+            Err(DocumentEngineError::SourceIntegrityLost)
+        ));
+        Ok(())
+    }
+
+    /// Find and sort read through a cloned handle. Their strong check names an
+    /// atomic replacement as an identity change, not as a revision of the
+    /// unlinked file whose ctime the rename moved.
+    #[cfg(unix)]
+    #[test]
+    fn unix_query_source_names_atomic_replacement_an_identity_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original = TempFixture::file("log", b"old-one\nold-two\n")?;
+        let replacement = TempFixture::file("log", b"new-one\nnew-two\n")?;
+        let token = CancellationToken::new();
+        let (engine, _) = DocumentEngine::open_sheet_with_options(
+            original.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf16,
+            crate::platform::portable_platform(),
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        let (source, _) = engine.query_plan()?.into_parts();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::rename(replacement.path(), original.path())?;
+
+        let error = source
+            .verify_strong_source()
+            .err()
+            .ok_or("the replaced path was accepted")?;
+        assert!(error.to_string().contains("IdentityChanged"), "{error}");
         Ok(())
     }
 

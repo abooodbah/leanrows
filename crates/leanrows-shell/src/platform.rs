@@ -41,6 +41,20 @@ pub trait PlatformHooks: Send + Sync {
     }
 }
 
+#[cfg(any(unix, test))]
+pub(crate) fn ensure_local_volume_with<F>(path: &Path, probe: F) -> Result<(), DocumentEngineError>
+where
+    F: FnOnce(&Path) -> io::Result<()>,
+{
+    match probe(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            Err(DocumentEngineError::RemotePathUnsupported)
+        }
+        Err(_) => Err(DocumentEngineError::VolumeQueryFailed),
+    }
+}
+
 /// Default portable platform hooks without OS-specific FFI.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PortablePlatform;
@@ -49,6 +63,11 @@ impl PlatformHooks for PortablePlatform {
     #[cfg(unix)]
     fn free_disk_bytes(&self, directory: &Path) -> io::Result<u64> {
         leanrows_linux_bootstrap::free_disk_bytes(directory)
+    }
+
+    #[cfg(unix)]
+    fn ensure_local_volume(&self, path: &Path) -> Result<(), DocumentEngineError> {
+        ensure_local_volume_with(path, leanrows_linux_bootstrap::ensure_local_volume)
     }
 }
 
@@ -59,15 +78,58 @@ pub fn portable_platform() -> Arc<dyn PlatformHooks> {
     Arc::clone(PORTABLE.get_or_init(|| Arc::new(PortablePlatform)))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::portable_platform;
+    use std::io;
+    use std::path::Path;
+
+    use crate::document_engine::DocumentEngineError;
 
     #[test]
-    fn unix_portable_platform_reports_bounded_free_disk_bytes()
+    fn volume_error_mapping_translates_remote_mount_and_query_failures() {
+        assert!(super::ensure_local_volume_with(Path::new("any"), |_| Ok(())).is_ok());
+        assert!(matches!(
+            super::ensure_local_volume_with(Path::new("any"), |_| {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "remote mount"))
+            }),
+            Err(DocumentEngineError::RemotePathUnsupported)
+        ));
+        assert!(matches!(
+            super::ensure_local_volume_with(Path::new("any"), |_| {
+                Err(io::Error::other("statfs failed"))
+            }),
+            Err(DocumentEngineError::VolumeQueryFailed)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_portable_platform_reports_bounded_free_disk_bytes_and_validates_temp_volume()
     -> Result<(), Box<dyn std::error::Error>> {
-        let free = portable_platform().free_disk_bytes(&std::env::temp_dir())?;
+        let platform = super::portable_platform();
+        let temp = std::env::temp_dir();
+        let free = platform.free_disk_bytes(&temp)?;
         assert!(free > 0 && free < u64::MAX, "unexpected free bytes: {free}");
+        platform.ensure_local_volume(&temp)?;
+        platform.ensure_local_volume(&temp.join("nonexistent-leaf.csv"))?;
+        Ok(())
+    }
+
+    /// The portable hooks ask `statfs` on Unix instead of accepting every
+    /// path: a path below a regular file fails with `ENOTDIR`, not `ENOENT`.
+    #[cfg(unix)]
+    #[test]
+    fn unix_portable_platform_reports_a_failed_statfs_as_a_volume_query_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file =
+            std::env::temp_dir().join(format!("leanrows-volume-probe-{}.csv", std::process::id()));
+        std::fs::write(&file, b"a\n")?;
+        let result = super::portable_platform().ensure_local_volume(&file.join("below.csv"));
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            matches!(result, Err(DocumentEngineError::VolumeQueryFailed)),
+            "{result:?}"
+        );
         Ok(())
     }
 }
