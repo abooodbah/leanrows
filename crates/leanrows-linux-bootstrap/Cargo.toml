@@ -11,6 +11,12 @@ publish = false
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# One thread, as in `main` before GTK starts, so the environment may be written.
+[[test]]
+name = "pre_gtk_env"
+path = "tests/pre_gtk_env.rs"
+harness = false
+
 [lints.rust]
 unsafe_code = "deny"
 

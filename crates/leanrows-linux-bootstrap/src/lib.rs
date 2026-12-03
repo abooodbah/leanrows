@@ -5,6 +5,9 @@
 use std::io;
 use std::path::Path;
 
+mod heap;
+mod renderer;
+
 /// Queries filesystem bytes available to unprivileged callers (`f_bavail`)
 /// on Unix targets using `libc::statvfs`.
 ///
