@@ -433,10 +433,12 @@ fn header_clicks_and_menu_entries_sort_and_go_to_row_finds_the_file_row() -> Res
     app.until("Go to row 3 under the sort", |line| {
         count(line, "active_row") == 3
     })?;
+    // The rows around it fill in as well.
+    app.until("the rows above row 3", |line| cell(line, 0, 1) == "a")?;
     // Copy takes the selected row as the grid shows it.
     let copied = app.run("key <Control>c", "key")?;
     assert!(
-        text(&copied, "status").starts_with("Copied 1 row"),
+        text(&copied, "status").starts_with("Copied 1 cached row(s)"),
         "{copied}"
     );
     assert_eq!(clipboard()?, "3\tm\t9007199254740993");
