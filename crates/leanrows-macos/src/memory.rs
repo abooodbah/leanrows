@@ -57,3 +57,27 @@ pub fn trim_heap() -> usize {
         malloc_zone_pressure_relief(std::ptr::null_mut(), 0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{phys_footprint, trim_heap};
+
+    /// Touching 64 MiB must raise the footprint by most of it, so the word
+    /// read is `phys_footprint` and not a neighbouring field.
+    #[test]
+    fn the_footprint_grows_with_touched_memory() -> Result<(), String> {
+        const BLOCK: usize = 64 << 20;
+        let before = phys_footprint().ok_or("task_info refused")?;
+        let block = std::hint::black_box(vec![1_u8; BLOCK]);
+        let during = phys_footprint().ok_or("task_info refused")?;
+        drop(block);
+        let _ = trim_heap();
+        let grew = during.saturating_sub(before);
+        if grew < (BLOCK as u64) * 3 / 4 {
+            return Err(format!(
+                "touching {BLOCK} bytes raised the footprint by {grew} ({before} to {during})"
+            ));
+        }
+        Ok(())
+    }
+}
