@@ -144,10 +144,11 @@ try {
         if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
             throw "LeanRows did not finish indexing in $TimeoutSeconds s. Last status: $status"
         }
+        # A detected separator or encoding comes first: "Separator: ... | Ready | ...".
         $status = @([LeanRowsCapture]::StaticTexts($window) |
-            Where-Object { $_ -match '^Ready \|.*\| 100%' -or $_ -match '\| \d+ rows \|' }) | Select-Object -First 1
+            Where-Object { $_ -match '\| \d+ rows \|' }) | Select-Object -First 1
         if ($null -eq $status) { $status = '' }
-        if ($status -match '^Ready \|.*\| 100%') {
+        if ($status -match '(^|\| )Ready \|.*\| 100%$') {
             $readyMs = [long]$watch.ElapsedMilliseconds
             break
         }
@@ -177,6 +178,9 @@ try {
     $bitmap.Dispose()
     $image.Save($output, [System.Drawing.Imaging.ImageFormat]::Png)
     $size = "$($image.Width)x$($image.Height)"
+    if ($image.Width -ne $Width -or $image.Height -ne $Height) {
+        throw "The capture is $size, not ${Width}x${Height}. Is the screen large enough?"
+    }
     $image.Dispose()
 
     $record = [ordered]@{

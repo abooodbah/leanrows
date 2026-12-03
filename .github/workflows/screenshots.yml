@@ -60,6 +60,10 @@ jobs:
           python ./docs/images/screenshot-source/make-samples.py "$env:RUNNER_TEMP/samples"
           if ($LASTEXITCODE -ne 0) { throw 'Sample generation failed.' }
 
+      - name: Set the screen to 1920x1080
+        shell: pwsh
+        run: ./docs/images/screenshot-source/set-resolution.ps1
+
       - name: Measure the 20 million row file three times
         shell: pwsh
         run: |
