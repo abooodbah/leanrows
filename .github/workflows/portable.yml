@@ -170,6 +170,16 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_find -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Sort, hidden columns, separator, encoding and sheets
+        if: success() || failure()
+        run: |
+          # xclip is already installed by the Find step when it ran; install
+          # it again so this step also runs alone.
+          sudo apt-get install -y --no-install-recommends xclip
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_sort -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Bundled icons match their drawing script
         if: success() || failure()
         run: python3 crates/leanrows-gtk/icons/draw_icons.py --check
