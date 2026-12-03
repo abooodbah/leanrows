@@ -133,6 +133,16 @@ impl Shell {
                 }
             });
         }
+        // Focus that leaves the box ends a composition there, even when the
+        // input method keeps its preedit, so the shortcuts come back.
+        let focus = gtk4::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.composing.set(false);
+            }
+        });
+        chrome.find.add_controller(focus);
         for (button, direction) in [
             (&chrome.find_previous, QueryDirection::Previous),
             (&chrome.find_next, QueryDirection::Next),
