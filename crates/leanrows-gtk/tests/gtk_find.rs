@@ -645,6 +645,24 @@ fn real_keys_reach_the_find_box_the_grid_and_an_input_method() -> Result<(), Str
     );
     assert_eq!(count(&committed, "active_row"), 500);
 
+    // GTK's own input method keeps F3 while it composes. An input method
+    // that passes it on leaves it to the window, which also waits: the box
+    // holds "needle", so an F3 that searched would move off row 500.
+    app.run("find-text needle", "find-text")?;
+    let composing = app.run("preedit あ", "preedit")?;
+    assert!(flag(&composing, "composing"), "{composing}");
+    let before = text(&composing, "status");
+    press("F3")?;
+    app.stays("the row and status while composing", |line| {
+        count(line, "active_row") == 500 && text(line, "status") == before
+    })?;
+    let ended = app.run("preedit ", "preedit")?;
+    assert!(!flag(&ended, "composing"), "{ended}");
+    press("F3")?;
+    app.until("F3 after the composition", |line| {
+        count(line, "active_row") != 500
+    })?;
+
     // Ctrl+G, a typed row, Enter.
     press("ctrl+g")?;
     app.until("Ctrl+G", |line| {

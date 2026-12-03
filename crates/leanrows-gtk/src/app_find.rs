@@ -415,6 +415,14 @@ impl Shell {
                 chrome.find.emit_activate();
                 self.print_find_report(verb);
             }
+            // The box's text widget reports a composition, as an input
+            // method that leaves the next key to the window would.
+            "preedit" => {
+                if let Some(text) = chrome.find.delegate().and_downcast::<gtk4::Text>() {
+                    text.emit_by_name::<()>("preedit-changed", &[&argument]);
+                }
+                self.print_find_report(verb);
+            }
             "goto" => {
                 self.run_command(Command::GoTo);
                 if let Some(goto) = self.goto.borrow().clone() {
