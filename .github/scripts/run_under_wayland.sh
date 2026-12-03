@@ -41,7 +41,7 @@ esac
 compositor_pid=$!
 trap 'kill "$compositor_pid" 2>/dev/null || true' EXIT
 
-for _ in $(seq 1 100); do
+for _ in $(seq 1 300); do
   [ -S "$XDG_RUNTIME_DIR/$socket" ] && break
   if ! kill -0 "$compositor_pid" 2>/dev/null; then
     break
