@@ -32,7 +32,28 @@ const fn key(trigger: &'static str, keys: &'static str, command: Command) -> Acc
 /// Every file and tab shortcut. Shift+Tab reaches GTK as `ISO_Left_Tab`.
 /// Ctrl+1 to Ctrl+8 share one row of the shared list, so their key names
 /// are empty here.
-pub const ACCELERATORS: [Accelerator; 16] = [key("", "", Command::Open); 16];
+pub const ACCELERATORS: [Accelerator; 16] = [
+    key("<Control>o", "Ctrl+O", Command::Open),
+    key("<Control>w", "Ctrl+W", Command::CloseTab),
+    key("<Control>F4", "Ctrl+F4", Command::CloseTab),
+    key("<Control>Tab", "Ctrl+Tab", Command::NextTab),
+    key("<Control>Page_Down", "Ctrl+Page Down", Command::NextTab),
+    key(
+        "<Control><Shift>ISO_Left_Tab",
+        "Ctrl+Shift+Tab",
+        Command::PreviousTab,
+    ),
+    key("<Control>Page_Up", "Ctrl+Page Up", Command::PreviousTab),
+    key("<Control>1", "", Command::Tab(1)),
+    key("<Control>2", "", Command::Tab(2)),
+    key("<Control>3", "", Command::Tab(3)),
+    key("<Control>4", "", Command::Tab(4)),
+    key("<Control>5", "", Command::Tab(5)),
+    key("<Control>6", "", Command::Tab(6)),
+    key("<Control>7", "", Command::Tab(7)),
+    key("<Control>8", "", Command::Tab(8)),
+    key("<Control>9", "Ctrl+9", Command::Tab(9)),
+];
 
 #[cfg(test)]
 mod tests {

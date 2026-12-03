@@ -22,6 +22,11 @@ pub enum Mode {
     /// ends or gives a line, print the grid's accessible state and PSS after
     /// a heap trim, and exit. A screen reader client runs in between.
     AccessibilityTest,
+    /// Open the window with no file and take commands on standard input:
+    /// open, drop, close and switch tabs, use the Open dialog, and print the
+    /// chrome's state as a `leanrows.gtk-tabs` JSON line. Exits when
+    /// standard input ends.
+    TabsTest,
 }
 
 /// A parsed command line.
@@ -38,11 +43,11 @@ pub struct Arguments {
 pub struct UsageError;
 
 /// The usage text printed for a command line the shell cannot read.
-pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test] [--] [FILE...]";
+pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test | --tabs-test] [--] [FILE...]";
 
 /// Reads the arguments after the program name. Files may follow `--` when
 /// their names start with `--`. The smoke and measure modes take exactly one
-/// file; the handover test takes none.
+/// file; the handover and tabs tests take none.
 ///
 /// # Errors
 /// Returns [`UsageError`] for an unknown option, two modes, or the wrong
@@ -71,6 +76,7 @@ pub fn parse_arguments(
             Some("--measure-test") => Mode::Measure,
             Some("--handover-test") => Mode::HandoverTest,
             Some("--accessibility-test") => Mode::AccessibilityTest,
+            Some("--tabs-test") => Mode::TabsTest,
             Some(text) if text.starts_with("--") => return Err(UsageError),
             _ => {
                 parsed.paths.push(PathBuf::from(argument));
@@ -83,7 +89,7 @@ pub fn parse_arguments(
     let files_fit = match parsed.mode {
         Mode::Window => true,
         Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest => parsed.paths.len() == 1,
-        Mode::HandoverTest => parsed.paths.is_empty(),
+        Mode::HandoverTest | Mode::TabsTest => parsed.paths.is_empty(),
     };
     if modes > 1 || !files_fit {
         return Err(UsageError);
@@ -156,6 +162,11 @@ mod tests {
             Ok(Mode::AccessibilityTest)
         );
         assert_eq!(parse(&["--accessibility-test"]), Err(UsageError));
+        assert_eq!(
+            parse(&["--tabs-test"]).map(|parsed| parsed.mode),
+            Ok(Mode::TabsTest)
+        );
+        assert_eq!(parse(&["--tabs-test", "a.csv"]), Err(UsageError));
         assert_eq!(
             parse(&["--accessibility-test", "a.csv", "b.csv"]),
             Err(UsageError)

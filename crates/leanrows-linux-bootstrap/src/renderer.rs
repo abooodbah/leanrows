@@ -4,6 +4,14 @@
 //! for hardware drawing with `--gpu` or sets `GSK_RENDERER` or `GDK_DEBUG`
 //! themselves. There is no automatic mode: on WSL it took the virtual `vgem`
 //! render node for a GPU and used about 200 MiB.
+//!
+//! On X11 the Cairo default also sets `GSK_DEBUG=full-redraw`, unless the
+//! user set `GSK_DEBUG`. Without it, a frame that redraws only the grid
+//! (the toolbar, tabs and status strip around it unchanged) left an MIT-SHM
+//! segment mapped for the life of the window under Xvfb, 2.5 MiB of PSS;
+//! with it, no segment is mapped and each frame repaints the whole window.
+//! Release builds of GTK 4.14.0 to 4.22.0 (the tags checked) read the flag;
+//! 4.10 to 4.13 read it only in builds with debugging on.
 
 use std::ffi::OsStr;
 #[cfg(any(target_os = "linux", test))]
@@ -92,12 +100,13 @@ pub struct RendererDecision {
 }
 
 /// Chooses the renderer and, for [`RendererMode::CairoNoGl`], writes
-/// `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable,vulkan-disable`.
+/// `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable,vulkan-disable`, and on
+/// X11 also `GSK_DEBUG=full-redraw`.
 ///
 /// Call it first in `main`, before GTK, `GLib` or any other thread starts.
 /// The environment is written only while the process has exactly one thread;
 /// otherwise `applied` is false and nothing is written. A value the user set
-/// for either variable is never overwritten.
+/// for any of these variables is never overwritten.
 #[must_use]
 pub fn configure_pre_gtk_env(policy: RendererPolicy) -> RendererDecision {
     #[cfg(target_os = "linux")]
@@ -105,7 +114,7 @@ pub fn configure_pre_gtk_env(policy: RendererPolicy) -> RendererDecision {
         let mut decision =
             plan_decision(policy, Path::new("/dev/dri"), |key| std::env::var_os(key));
         if decision.mode == RendererMode::CairoNoGl && process_is_single_threaded() {
-            write_cairo_env();
+            write_cairo_env(decision.x11_full_redraw);
             decision.applied = true;
         }
         decision
@@ -120,6 +129,24 @@ pub fn configure_pre_gtk_env(policy: RendererPolicy) -> RendererDecision {
             applied: false,
             x11_full_redraw: false,
         }
+    }
+}
+
+/// Whether GTK will open an X11 display, as far as the environment tells
+/// before GTK starts: the first `GDK_BACKEND` entry is `x11`, or
+/// `GDK_BACKEND` is unset, empty or `*` and `WAYLAND_DISPLAY` is unset or
+/// empty.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn opens_x11<F>(get_env: &F) -> bool
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let backend = get_env("GDK_BACKEND").unwrap_or_default();
+    let backend = backend.to_string_lossy();
+    let first = backend.split(',').next().unwrap_or_default();
+    match first {
+        "" | "*" => get_env("WAYLAND_DISPLAY").is_none_or(|value| value.is_empty()),
+        other => other == "x11",
     }
 }
 
@@ -143,11 +170,13 @@ where
             RendererPolicy::Gpu => RendererMode::GtkDefault,
         }
     };
+    let x11_full_redraw =
+        mode == RendererMode::CairoNoGl && !user_set("GSK_DEBUG") && opens_x11(&get_env);
     RendererDecision {
         mode,
         render_node_present: has_render_node(dri_dir),
         applied: false,
-        x11_full_redraw: false,
+        x11_full_redraw,
     }
 }
 
@@ -171,7 +200,7 @@ fn process_is_single_threaded() -> bool {
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn write_cairo_env() {
+fn write_cairo_env(x11_full_redraw: bool) {
     // SAFETY: `configure_pre_gtk_env` calls this only after
     // `process_is_single_threaded` saw exactly one thread, so no other thread
     // can read or write the environment at the same time. Only this thread
@@ -179,6 +208,9 @@ fn write_cairo_env() {
     unsafe {
         std::env::set_var("GSK_RENDERER", "cairo");
         std::env::set_var("GDK_DEBUG", "gl-disable,vulkan-disable");
+        if x11_full_redraw {
+            std::env::set_var("GSK_DEBUG", "full-redraw");
+        }
     }
 }
 

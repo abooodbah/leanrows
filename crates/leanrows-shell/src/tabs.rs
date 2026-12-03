@@ -62,15 +62,17 @@ pub fn labels(paths: &[Option<&Path>]) -> Vec<String> {
         .collect()
 }
 
-// The order rules, on a strip of tab ids. The Windows shell keeps its tabs
-// in a list of ids and calls these; `TabSet` below calls them too.
+// The order rules, on a strip of tab ids: the rules the Windows shell
+// follows for its tabs. `TabSet` below calls them.
 
 /// Where a new tab goes in `order`: right after the `active` tab, or at
 /// the end when the active tab is not in the strip.
 #[must_use]
 pub fn insert_position<Id: PartialEq>(order: &[Id], active: &Id) -> usize {
-    let _ = (order, active);
-    unimplemented!()
+    order
+        .iter()
+        .position(|id| id == active)
+        .map_or(order.len(), |index| index + 1)
 }
 
 /// The tab that shows when the active tab at `position` closes: its right
@@ -78,23 +80,38 @@ pub fn insert_position<Id: PartialEq>(order: &[Id], active: &Id) -> usize {
 /// the only tab.
 #[must_use]
 pub fn neighbour_on_close<Id: Copy>(order: &[Id], position: usize) -> Option<Id> {
-    let _ = (order, position);
-    unimplemented!()
+    order
+        .get(position + 1)
+        .or_else(|| position.checked_sub(1).and_then(|left| order.get(left)))
+        .copied()
 }
 
 /// The tab Ctrl+Tab (`forward`) or Ctrl+Shift+Tab shows, wrapping at the
 /// ends; `None` with fewer than two tabs.
 #[must_use]
 pub fn switch_target<Id: Copy + PartialEq>(order: &[Id], active: &Id, forward: bool) -> Option<Id> {
-    let _ = (order, active, forward);
-    unimplemented!()
+    let count = order.len();
+    if count < 2 {
+        return None;
+    }
+    let position = order.iter().position(|id| id == active)?;
+    let next = if forward {
+        (position + 1) % count
+    } else {
+        (position + count - 1) % count
+    };
+    order.get(next).copied()
 }
 
 /// The tab Ctrl+`number` picks: 1 to 8 by position, 9 the last tab.
 #[must_use]
 pub fn numbered_tab<Id: Copy>(order: &[Id], number: u8) -> Option<Id> {
-    let _ = (order, number);
-    unimplemented!()
+    let position = match number {
+        1..=8 => usize::from(number - 1),
+        9 => order.len().checked_sub(1)?,
+        _ => return None,
+    };
+    order.get(position).copied()
 }
 
 /// A tab's identity; it stays the same while the tab moves in the strip.

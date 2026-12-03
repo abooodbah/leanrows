@@ -53,8 +53,21 @@ pub fn svg_loader_mapped() -> Result<bool, String> {
 /// an MIT-SHM image the X server shares with the client shows.
 #[must_use]
 pub fn sysv_shm_pss_bytes_in_smaps(smaps: &str) -> u64 {
-    let _ = smaps;
-    unimplemented!()
+    let mut in_sysv = false;
+    let mut total_kb: u64 = 0;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let first = fields.next().unwrap_or_default();
+        if first.contains('-') {
+            in_sysv = fields.nth(4).is_some_and(|path| path.starts_with("/SYSV"));
+        } else if in_sysv && first == "Pss:" {
+            total_kb += fields
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+        }
+    }
+    total_kb * 1024
 }
 
 /// This process's System V shared memory PSS in bytes.

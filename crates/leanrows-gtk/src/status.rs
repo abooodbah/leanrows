@@ -2,13 +2,40 @@
 //! the phase, the rows found, the bytes read and the percent, or the reason
 //! a file could not be read.
 
-use leanrows_shell::worker::WorkerEvent;
+use leanrows_shell::chrome::progress_percent;
+use leanrows_shell::localization::{fill, strings, translate_message};
+use leanrows_shell::worker::{WorkerEvent, WorkerPhase, WorkerResult};
 
 /// The status line for `event`.
 #[must_use]
 pub fn event_status(event: &WorkerEvent) -> String {
-    let _ = event;
-    unimplemented!()
+    let text = strings();
+    if let WorkerResult::Failed { message } = &event.result {
+        return fill(
+            text.status_read_failed,
+            &[("error", &translate_message(message))],
+        );
+    }
+    let progress = event.progress;
+    let phase = match event.phase {
+        WorkerPhase::ViewportReady => text.phase_rows_ready,
+        WorkerPhase::Scanning => text.phase_indexing,
+        WorkerPhase::Complete => text.status_ready,
+        WorkerPhase::Failed => text.phase_failed,
+    };
+    fill(
+        text.status_rows,
+        &[
+            ("phase", &phase),
+            ("rows", &progress.available_rows),
+            ("scanned", &progress.scanned_bytes),
+            ("total", &progress.source_bytes),
+            (
+                "percent",
+                &progress_percent(progress.scanned_bytes, progress.source_bytes),
+            ),
+        ],
+    )
 }
 
 #[cfg(test)]

@@ -22,6 +22,8 @@ pub mod viewport;
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
+mod chrome;
+#[cfg(target_os = "linux")]
 mod grid_accessible;
 #[cfg(target_os = "linux")]
 mod grid_widget;
