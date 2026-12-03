@@ -54,8 +54,9 @@ impl ShellChecks {
     }
 }
 
-/// Whether the event carries a first row the smoke can attest: the same rule
-/// as the Windows shell.
+/// Whether the event carries a first row the smoke can attest: the Windows
+/// shell's rule. Its two checks that cells 0 and 1 of row 0 exist are left
+/// out: with UTF-8 cells, a row 0 with a data cell already has both.
 #[must_use]
 pub fn event_is_usable(event: &WorkerEvent) -> bool {
     let WorkerResult::Ready { size } = &event.result else {
@@ -73,8 +74,6 @@ pub fn event_is_usable(event: &WorkerEvent) -> bool {
         && event.cache_first_row == 0
         && event.cached_rows > 0
         && event.progress.available_rows > 0
-        && event.cache.cell_utf8(0, 0).is_some()
-        && event.cache.cell_utf8(0, 1).is_some()
         && columns.is_valid()
         && retained_data_cells > 0
         && retained_data_cells <= usize::from(columns.data_columns())
