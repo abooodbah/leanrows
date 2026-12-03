@@ -569,6 +569,7 @@ fn the_open_dialog_shows_data_files_first_and_opens_only_once() -> Result<(), St
         "{filters}"
     );
     assert_eq!(text(&filters, "current"), "Data and log files", "{filters}");
+    assert_eq!(text(&filters, "default"), "Data and log files", "{filters}");
     let mut supported: Vec<String> = SUPPORTED_EXTENSIONS
         .iter()
         .map(|extension| format!("sample.{extension}"))

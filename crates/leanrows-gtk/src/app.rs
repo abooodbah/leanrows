@@ -572,24 +572,7 @@ impl Shell {
         let Some(window) = self.window.borrow().clone() else {
             return;
         };
-        let text = strings();
-        let data = gtk4::FileFilter::new();
-        data.set_name(Some(text.open_dialog_data_files));
-        for extension in SUPPORTED_EXTENSIONS {
-            data.add_suffix(extension);
-        }
-        let all = gtk4::FileFilter::new();
-        all.set_name(Some(text.open_dialog_all_files));
-        all.add_pattern("*");
-        let filters = gio::ListStore::new::<gtk4::FileFilter>();
-        filters.append(&data);
-        filters.append(&all);
-        let dialog = gtk4::FileDialog::builder()
-            .title(text.open_dialog_title)
-            .modal(true)
-            .filters(&filters)
-            .default_filter(&data)
-            .build();
+        let dialog = open_dialog();
         let cancel = gio::Cancellable::new();
         *self.dialog.borrow_mut() = Some(cancel.clone());
         let weak = Rc::downgrade(self);
@@ -1326,10 +1309,17 @@ impl Shell {
             .filter()
             .map(|filter| name(&filter))
             .unwrap_or_default();
+        // The filter the dialog asks for, which a portal's chooser is
+        // given; GTK's own chooser takes the first filter without one.
+        let default = open_dialog()
+            .default_filter()
+            .map(|filter| name(&filter))
+            .unwrap_or_default();
         println!(
-            "{{\"schema\":\"leanrows.gtk-tabs\",\"version\":1,\"reply\":\"dialog-filters\",\"filters\":{},\"current\":\"{}\",\"data_accepts\":{},\"all_accepts\":{}}}",
+            "{{\"schema\":\"leanrows.gtk-tabs\",\"version\":1,\"reply\":\"dialog-filters\",\"filters\":{},\"current\":\"{}\",\"default\":\"{}\",\"data_accepts\":{},\"all_accepts\":{}}}",
             json_strings(&names),
             escape_json(&current),
+            escape_json(&default),
             json_strings(&accepts(all.first())),
             json_strings(&accepts(all.get(1))),
         );
@@ -1829,6 +1819,28 @@ fn controller<T: IsA<gtk4::EventController> + IsA<glib::Object>>(
 ) -> Option<T> {
     let controllers = widget.observe_controllers();
     (0..controllers.n_items()).find_map(|index| controllers.item(index).and_downcast::<T>())
+}
+
+/// The Open dialog with its two filters, data files first and chosen.
+fn open_dialog() -> gtk4::FileDialog {
+    let text = strings();
+    let data = gtk4::FileFilter::new();
+    data.set_name(Some(text.open_dialog_data_files));
+    for extension in SUPPORTED_EXTENSIONS {
+        data.add_suffix(extension);
+    }
+    let all = gtk4::FileFilter::new();
+    all.set_name(Some(text.open_dialog_all_files));
+    all.add_pattern("*");
+    let filters = gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&data);
+    filters.append(&all);
+    gtk4::FileDialog::builder()
+        .title(text.open_dialog_title)
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&data)
+        .build()
 }
 
 /// Test only: the files of a tab-separated path list, as the Open dialog
