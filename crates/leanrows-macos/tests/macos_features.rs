@@ -14,7 +14,13 @@
 //!    file's row, and the Row column of the marked row says 750000;
 //! 5. opens `tests/fixtures/document-smoke.csv`: it joins the first window as
 //!    a second tab;
-//! 6. closes that tab: one document is left.
+//! 6. closes that tab: one document is left;
+//! 7. in between, after go-to: `VoiceOver`'s name for the selected row is
+//!    the shell's row name, and Cmd+C copies the row as tab-separated text;
+//! 8. presses Cmd+=: the zoom is 110% and the rows are taller;
+//! 9. presses Shift+Cmd+T: the theme after Light is Dark;
+//! 10. presses Cmd+,: the settings window lists every macOS shortcut;
+//! 11. chooses Japanese there: the menus and the find field read Japanese.
 //!
 //! This needs a logged-in macOS session and the fixtures in
 //! `LEANROWS_MACOS_FIXTURES`, so it is ignored by default:
@@ -105,6 +111,24 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("go_to_row_number", "750000")?;
     check("tabs_after_open", "2")?;
     check("documents_after_close", "1")?;
+    let selected = value(line, "accessible_selected").unwrap_or_default();
+    if !selected.starts_with("Row 750000; Column 1: r749999_c0; Column 2: r749999_c1") {
+        return Err(format!("accessible_selected: {selected}"));
+    }
+    let copied = value(line, "copied").unwrap_or_default();
+    if !copied.starts_with("750000\tr749999_c0\tr749999_c1\t") || copied.contains('\n') {
+        return Err(format!("copied: {copied:?}"));
+    }
+    check("zoom_after", "110")?;
+    check("rows_grew", "true")?;
+    check("theme_after", "dark")?;
+    // The macOS list has 33 rows (`shortcuts::SHORTCUTS`); the number is
+    // written out so this file builds before that list exists.
+    check("settings_rows", "33")?;
+    let japanese =
+        leanrows_shell::localization::strings_for(leanrows_shell::localization::Language::Japanese);
+    check("file_menu_title", japanese.group_file)?;
+    check("find_cue", japanese.find_cue)?;
     if output.status.success() {
         Ok(())
     } else {
