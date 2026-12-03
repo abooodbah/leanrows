@@ -89,9 +89,17 @@ mod tests {
 
     #[test]
     fn the_high_contrast_theme_names_turn_it_on() {
-        for name in HIGH_CONTRAST_THEMES {
+        // Spelled out, so dropping a name from the list fails here.
+        for name in [
+            "HighContrast",
+            "HighContrastInverse",
+            "HighConstrastInverse",
+            "Default-hc",
+            "Default-hc-dark",
+        ] {
             assert!(high_contrast(Some(name), None), "{name}");
         }
+        assert_eq!(HIGH_CONTRAST_THEMES.len(), 5);
         assert!(!high_contrast(Some("Adwaita"), None));
         assert!(!high_contrast(Some("Default"), None));
         assert!(!high_contrast(Some("highcontrast"), None));
