@@ -1,5 +1,25 @@
 //! Returning freed heap memory to the system.
 
+/// Asks glibc to return freed heap memory to the system with
+/// `malloc_trim(0)`. Returns whether that call was made: `true` on Linux
+/// with glibc, `false` elsewhere, where this does nothing.
+#[must_use]
+pub fn trim_heap() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: `malloc_trim` is thread-safe in glibc. It releases only free
+        // pages at the top of the heap and in arenas, so no live allocation is
+        // moved or invalidated.
+        #[allow(unsafe_code)]
+        let _ = unsafe { libc::malloc_trim(0) };
+        true
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

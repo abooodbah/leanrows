@@ -1,4 +1,179 @@
 //! The GTK renderer choice, made before GTK opens the display.
+//!
+//! The app draws with Cairo and keeps GL and Vulkan off unless the user asks
+//! for hardware drawing with `--gpu` or sets `GSK_RENDERER` or `GDK_DEBUG`
+//! themselves. There is no automatic mode: on WSL it took the virtual `vgem`
+//! render node for a GPU and used about 200 MiB.
+
+use std::ffi::OsStr;
+#[cfg(any(target_os = "linux", test))]
+use std::ffi::OsString;
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+
+/// The command-line flag that turns hardware drawing on.
+pub const GPU_FLAG: &str = "--gpu";
+
+/// What the application asks for, before the user's environment is read.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RendererPolicy {
+    /// Cairo, with GL and Vulkan off. The default.
+    #[default]
+    ForceCairoNoGl,
+    /// GTK's own choice, which may use the GPU (`--gpu`).
+    Gpu,
+}
+
+impl RendererPolicy {
+    /// Reads the policy from the program's arguments: `--gpu` anywhere
+    /// before a `--` separator selects [`RendererPolicy::Gpu`].
+    #[must_use]
+    pub fn from_args<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        for arg in args {
+            let arg = arg.as_ref();
+            if arg == "--" {
+                break;
+            }
+            if arg == GPU_FLAG {
+                return Self::Gpu;
+            }
+        }
+        Self::ForceCairoNoGl
+    }
+}
+
+/// The renderer GTK will use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RendererMode {
+    /// `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable,vulkan-disable`.
+    CairoNoGl,
+    /// `--gpu`: the environment is left alone and GTK chooses.
+    GtkDefault,
+    /// The user set `GSK_RENDERER` or `GDK_DEBUG`; both are left as they are.
+    UserOverride,
+    /// Not Linux: there is no GTK display to configure.
+    NotApplicable,
+}
+
+impl RendererMode {
+    /// A stable name for diagnostic output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CairoNoGl => "cairo-no-gl",
+            Self::GtkDefault => "gtk-default",
+            Self::UserOverride => "user-override",
+            Self::NotApplicable => "not-applicable",
+        }
+    }
+}
+
+/// What [`configure_pre_gtk_env`] decided and did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RendererDecision {
+    /// The renderer chosen.
+    pub mode: RendererMode,
+    /// Whether a `/dev/dri/renderD*` node exists. Reported for diagnosis
+    /// only; it never changes `mode`.
+    pub render_node_present: bool,
+    /// Whether `GSK_RENDERER` and `GDK_DEBUG` were written. False when `mode`
+    /// needs no write, and when the process already had more than one thread
+    /// (writing the environment then is undefined behaviour).
+    pub applied: bool,
+}
+
+/// Chooses the renderer and, for [`RendererMode::CairoNoGl`], writes
+/// `GSK_RENDERER=cairo` and `GDK_DEBUG=gl-disable,vulkan-disable`.
+///
+/// Call it first in `main`, before GTK, `GLib` or any other thread starts.
+/// The environment is written only while the process has exactly one thread;
+/// otherwise `applied` is false and nothing is written. A value the user set
+/// for either variable is never overwritten.
+#[must_use]
+pub fn configure_pre_gtk_env(policy: RendererPolicy) -> RendererDecision {
+    #[cfg(target_os = "linux")]
+    {
+        let mut decision =
+            plan_decision(policy, Path::new("/dev/dri"), |key| std::env::var_os(key));
+        if decision.mode == RendererMode::CairoNoGl && process_is_single_threaded() {
+            write_cairo_env();
+            decision.applied = true;
+        }
+        decision
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = policy;
+        RendererDecision {
+            mode: RendererMode::NotApplicable,
+            render_node_present: false,
+            applied: false,
+        }
+    }
+}
+
+/// Decides the renderer from the policy and the user's environment. `dri_dir`
+/// is only listed for the diagnostic `render_node_present`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn plan_decision<F>(
+    policy: RendererPolicy,
+    dri_dir: &Path,
+    get_env: F,
+) -> RendererDecision
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let user_set = |key: &str| get_env(key).is_some_and(|value| !value.is_empty());
+    let mode = if user_set("GSK_RENDERER") || user_set("GDK_DEBUG") {
+        RendererMode::UserOverride
+    } else {
+        match policy {
+            RendererPolicy::ForceCairoNoGl => RendererMode::CairoNoGl,
+            RendererPolicy::Gpu => RendererMode::GtkDefault,
+        }
+    };
+    RendererDecision {
+        mode,
+        render_node_present: has_render_node(dri_dir),
+        applied: false,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn has_render_node(dri_dir: &Path) -> bool {
+    std::fs::read_dir(dri_dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("renderD"))
+        })
+    })
+}
+
+/// Whether the process has exactly one thread, from `/proc/self/task`.
+#[cfg(target_os = "linux")]
+fn process_is_single_threaded() -> bool {
+    std::fs::read_dir("/proc/self/task").is_ok_and(|tasks| tasks.count() == 1)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn write_cairo_env() {
+    // SAFETY: `configure_pre_gtk_env` calls this only after
+    // `process_is_single_threaded` saw exactly one thread, so no other thread
+    // can read or write the environment at the same time. Only this thread
+    // could start another, and it does not do so here.
+    unsafe {
+        std::env::set_var("GSK_RENDERER", "cairo");
+        std::env::set_var("GDK_DEBUG", "gl-disable,vulkan-disable");
+    }
+}
 
 #[cfg(test)]
 mod tests {
