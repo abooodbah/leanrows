@@ -208,7 +208,8 @@ mod tests {
 
     use leanrows_shell::document_engine::CellEncoding;
     use leanrows_shell::platform::portable_platform;
-    use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
+    use leanrows_shell::worker::{Worker, WorkerEvent, WorkerPhase, WorkerResult};
+    use leanrows_shell::{CachedRow, DisplayCell, ImmutableRowCache};
 
     use super::{
         ShellChecks, document_smoke_json, escape_json, event_is_usable, evidence_from_event,
@@ -288,6 +289,47 @@ mod tests {
                 ]
             ))
         );
+        Ok(())
+    }
+
+    /// The CSV fixture's last event with one change: it must not be usable.
+    fn broken_csv_event(change: impl FnOnce(&mut WorkerEvent)) -> Result<bool, String> {
+        let mut event = final_event("document-smoke.csv")?;
+        assert!(event_is_usable(&event), "the unchanged event is usable");
+        change(&mut event);
+        Ok(event_is_usable(&event))
+    }
+
+    fn cache_with_row_zero(cells: &[&str]) -> Arc<ImmutableRowCache> {
+        let cells = cells
+            .iter()
+            .map(|cell| DisplayCell::new_utf8(cell))
+            .collect();
+        Arc::new(ImmutableRowCache::new(vec![CachedRow::new(0, cells)]))
+    }
+
+    #[test]
+    fn each_clause_of_the_usable_rule_can_refuse_an_event() -> Result<(), String> {
+        // 37 bytes on disk; the scan read one byte less.
+        assert!(!broken_csv_event(|event| {
+            event.result = WorkerResult::Ready { size: 36 };
+        })?);
+        assert!(!broken_csv_event(|event| event.cache_first_row = 1)?);
+        assert!(!broken_csv_event(|event| event.cached_rows = 0)?);
+        assert!(!broken_csv_event(|event| event.progress.available_rows = 0)?);
+        assert!(!broken_csv_event(|event| event.phase = WorkerPhase::Failed)?);
+        // Row 0 with its number and no data cell.
+        assert!(!broken_csv_event(
+            |event| event.cache = cache_with_row_zero(&["1"])
+        )?);
+        // Row 0 with five data cells in a 4-column layout.
+        assert!(!broken_csv_event(|event| {
+            event.cache = cache_with_row_zero(&["1", "a", "b", "c", "d", "e"]);
+        })?);
+        // Four data cells fit the layout.
+        assert!(broken_csv_event(|event| {
+            event.cache = cache_with_row_zero(&["1", "a", "b", "c", "d"]);
+        })?);
         Ok(())
     }
 
