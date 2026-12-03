@@ -64,8 +64,8 @@ impl DisplayBackend {
 
     /// Whether the trim after the jumps must give back
     /// [`MIN_TRIM_RELEASE_BYTES`]. On Wayland it is printed but not gated:
-    /// under mutter 46.2 and kwin 5.27.11 the 10M-row fixture gives back
-    /// about 0.04 to 0.07 MiB there, on the binary before the bundled icons.
+    /// on the 10M-row fixture mutter 46.2 gave back 0.07 MiB and kwin
+    /// 5.27.11 0.14 MiB, with and without the bundled icons.
     #[must_use]
     pub const fn gates_trim_after_jumps(self) -> bool {
         matches!(self, Self::X11)
