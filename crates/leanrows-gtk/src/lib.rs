@@ -9,10 +9,12 @@
 pub mod args;
 pub mod budget;
 pub mod contrast;
+pub mod find_input;
 pub mod frame;
 pub mod grid_a11y;
 pub mod grid_layout;
 pub mod icons;
+pub mod ink;
 pub mod keys;
 pub mod memory;
 pub mod smoke;

@@ -15,6 +15,7 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use leanrows_shell::ImmutableRowCache;
+use leanrows_shell::zoom::{DEFAULT_ZOOM, normalize_zoom};
 
 use crate::contrast::{ActiveBorder, GridPalette, grid_palette, high_contrast};
 use crate::frame::FrameRecord;
@@ -25,6 +26,7 @@ use crate::grid_accessible::GridRowAccessible;
 use crate::grid_layout::{
     CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows, write_column_header,
 };
+use crate::ink;
 
 const ACTIVE_CELL_BORDER_COLOR: gdk::RGBA = gdk::RGBA::new(0.16, 0.45, 0.85, 1.0);
 
@@ -40,6 +42,8 @@ struct GridState {
     accessible_label: String,
     /// Whether GTK's settings ask for high contrast.
     high_contrast: bool,
+    /// The rows' zoom in percent; only the grid zooms.
+    zoom: u32,
 }
 
 /// The accessible rows the grid has made, once a screen reader asked.
@@ -77,6 +81,7 @@ impl Default for GridState {
             frame: FrameRecord::default(),
             accessible_label: String::new(),
             high_contrast: false,
+            zoom: DEFAULT_ZOOM,
         }
     }
 }
@@ -311,7 +316,9 @@ mod imp {
         pub(super) fn refresh_font_metrics(&self) {
             let obj = self.obj();
             let ctx = obj.pango_context();
-            let metrics = ctx.metrics(None, None);
+            let zoom = self.state.borrow().zoom;
+            let font = super::zoomed_font(&ctx, zoom);
+            let metrics = ctx.metrics(Some(&font), None);
             let scale = f64::from(pango::SCALE).max(1.0);
             #[allow(clippy::cast_possible_truncation)]
             let ascent_px = (f64::from(metrics.ascent()) / scale) as f32;
@@ -323,11 +330,12 @@ mod imp {
             let layout = obj.create_pango_layout(None);
             layout.set_single_paragraph_mode(true);
             layout.set_ellipsize(pango::EllipsizeMode::End);
+            layout.set_font_description(Some(&font));
             state.pango_layout = Some(layout);
             state.font_height_px = (ascent_px.max(0.0) + descent_px.max(0.0)).max(12.0);
             let rows = state.geometry.row_count();
             let cols = state.geometry.col_count();
-            state.geometry = GridGeometry::new(rows, cols, row_height);
+            state.geometry = GridGeometry::with_zoom(rows, cols, row_height, zoom);
         }
 
         pub(super) fn sync_adjustments(&self, width: i32, height: i32) {
@@ -638,7 +646,7 @@ impl GridView {
                 false
             } else {
                 let row_h = geometry.row_height();
-                state.geometry = GridGeometry::new(total_rows, total_cols, row_h);
+                state.geometry = GridGeometry::with_zoom(total_rows, total_cols, row_h, state.zoom);
                 state.active_row = state.active_row.min(total_rows.saturating_sub(1));
                 state.active_col = state.active_col.min(total_cols.saturating_sub(1));
                 true
@@ -873,6 +881,113 @@ impl GridView {
     pub fn shape(&self) -> (u64, usize) {
         let state = self.imp().state.borrow();
         (state.geometry.row_count(), state.geometry.col_count())
+    }
+
+    /// The rows' zoom in percent.
+    #[must_use]
+    pub fn zoom(&self) -> u32 {
+        self.imp().state.borrow().zoom
+    }
+
+    /// Sets the rows' zoom: the grid's font and its column widths. The
+    /// vertical position is in rows and stays; the horizontal one keeps
+    /// its share of the width. Returns whether the zoom changed.
+    pub fn set_zoom(&self, zoom: u32) -> bool {
+        let zoom = normalize_zoom(zoom);
+        let hadj = self.imp().hadjustment.borrow().clone();
+        let share = hadj.as_ref().map_or(0.0, |adj| {
+            let span = adj.upper() - adj.page_size();
+            if span > 0.0 { adj.value() / span } else { 0.0 }
+        });
+        {
+            let mut state = self.imp().state.borrow_mut();
+            if state.zoom == zoom {
+                return false;
+            }
+            state.zoom = zoom;
+        }
+        self.imp().refresh_font_metrics();
+        self.imp().sync_adjustments(self.width(), self.height());
+        if let Some(adj) = hadj {
+            let span = (adj.upper() - adj.page_size()).max(0.0);
+            adj.set_value(share * span);
+        }
+        self.queue_draw();
+        self.sync_accessible_children();
+        true
+    }
+
+    /// The height of a row and of the header band, in pixels.
+    #[must_use]
+    pub fn row_height(&self) -> f32 {
+        self.imp().state.borrow().geometry.row_height()
+    }
+
+    /// The width of column `col`, in pixels.
+    #[must_use]
+    pub fn col_width(&self, col: usize) -> Option<f32> {
+        self.imp()
+            .state
+            .borrow()
+            .geometry
+            .col_bounds(col)
+            .map(|(_, width)| width)
+    }
+
+    /// The cell `(row, col)` in widget pixels, when all of it is in view.
+    #[must_use]
+    pub fn cell_box(&self, row: u64, col: usize) -> Option<ink::Cell> {
+        let v_scroll = self
+            .imp()
+            .vadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let h_scroll = self
+            .imp()
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let width = i32_to_nonneg_f32(self.width());
+        let height = i32_to_nonneg_f32(self.height());
+        let state = self.imp().state.borrow();
+        let rows = state.geometry.visible_rows(v_scroll, height)?;
+        if row < rows.first_row || row > rows.last_row {
+            return None;
+        }
+        let row_h = state.geometry.row_height();
+        #[allow(clippy::cast_precision_loss)]
+        let y = row_h - rows.subrow_offset_px() + (row - rows.first_row) as f32 * row_h;
+        let (col_x, col_w) = state.geometry.col_bounds(col)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let x = col_x - h_scroll.max(0.0) as f32;
+        if x < 0.0 || y < row_h || x + col_w > width || y + row_h > height {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(ink::Cell {
+            x: x.round() as usize,
+            y: y.round() as usize,
+            width: col_w.round() as usize,
+            height: row_h.round() as usize,
+        })
+    }
+
+    /// How many glyphs of the cell's text have no font, laid out as the
+    /// grid lays it out; `None` when the row is not cached.
+    #[must_use]
+    pub fn unknown_glyphs(&self, row: u64, col: usize) -> Option<i32> {
+        let state = self.imp().state.borrow();
+        let text = state.cache.cell_utf8(row, col)?;
+        let (_, col_w) = state.geometry.col_bounds(col)?;
+        let layout = self.create_pango_layout(Some(text));
+        layout.set_single_paragraph_mode(true);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+        layout.set_font_description(Some(&zoomed_font(&self.pango_context(), state.zoom)));
+        #[allow(clippy::cast_possible_truncation)]
+        layout.set_width(((col_w - 2.0 * CELL_PADDING_X).max(1.0) * pango_scale_f32()) as i32);
+        Some(layout.unknown_glyphs_count())
     }
 
     fn update_accessible_for_cell(&self, row: u64, col: usize) {
@@ -1135,6 +1250,22 @@ fn paint_border_box(snapshot: &gtk4::Snapshot, rect: &graphene::Rect, color: &gd
     snapshot.append_color(color, &graphene::Rect::new(x, y + h - border, w, border));
     snapshot.append_color(color, &graphene::Rect::new(x, y, border, h));
     snapshot.append_color(color, &graphene::Rect::new(x + w - border, y, border, h));
+}
+
+/// The widget's font at `zoom` percent.
+fn zoomed_font(ctx: &pango::Context, zoom: u32) -> pango::FontDescription {
+    let mut font = ctx.font_description().unwrap_or_default();
+    if font.size() <= 0 || zoom == DEFAULT_ZOOM {
+        return font;
+    }
+    let size = i64::from(font.size()) * i64::from(zoom) / 100;
+    let size = i32::try_from(size).unwrap_or(i32::MAX).max(1);
+    if font.is_size_absolute() {
+        font.set_absolute_size(f64::from(size));
+    } else {
+        font.set_size(size);
+    }
+    font
 }
 
 #[allow(clippy::cast_precision_loss)]
