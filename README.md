@@ -6,10 +6,11 @@
 
 [![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
 
-![LeanRows with a 20 million row CSV open](docs/images/leanrows-20m-rows.png)
+![LeanRows in the Dark theme with a generated 20 million row CSV open and fully indexed](docs/images/leanrows-20m-rows.png)
 
-**Excel stops at 1,048,576 rows. LeanRows fully indexed a 20,000,001-row, 1.5 GB
-CSV (1,532,454,643 bytes) at a peak working set of 18.4 MB.**
+**Excel stops at 1,048,576 rows. LeanRows 0.8.0 fully indexed a 20,000,001-row,
+1.5 GB CSV (1,511,717,002 bytes) in about 8 seconds, at a peak working set of
+22.0 to 23.0 MiB, on a GitHub Actions Windows runner.**
 
 ```powershell
 winget install abooodbah.LeanRows
@@ -31,7 +32,7 @@ update check in Settings. The Microsoft Store edition has no update check.
 Download the portable ZIP from the
 [latest release](https://github.com/abooodbah/leanrows/releases/latest), extract
 it, and run `leanrows.exe`. Outside that folder, LeanRows writes only its
-theme, zoom and language settings, under `HKCU\Software\LeanRows`, and a scratch folder for
+theme, zoom, language and update check settings, under `HKCU\Software\LeanRows`, and a scratch folder for
 search results, under `%LOCALAPPDATA%\LeanRows`. Column sorting also keeps
 temporary sort data there.
 
@@ -245,7 +246,7 @@ display strings use bounded previews and are marked when truncated.
 
 LeanRows 0.8 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
-tail/follow mode, plug-ins, scripts, and arbitrary JSON documents remain excluded.
+tail/follow mode, plug-ins, scripts, and arbitrary JSON documents.
 
 ## Column sorting
 
@@ -384,7 +385,7 @@ Find compares raw bytes: the query is written in the file's encoding, UTF-8
 or Windows-1252, and matched against the file's bytes. When a Windows-1252
 file has no byte for a character of the query, Find says so and does not
 search. Its optional case-insensitive mode folds ASCII letters only; non-ASCII
-bytes remain exact. Regular expressions are not supported in 0.7.
+bytes remain exact. Regular expressions are not supported in 0.8.
 
 The interface provides five themes, the same as LeanMark: System, Light, Dark,
 Dim, and Dusk. Dim and Dusk are softer dark themes. System follows the active
@@ -494,5 +495,5 @@ If you ran the optional `install.ps1`, uninstall it first, either from
 Installed apps in Windows Settings or with
 `& "$env:LOCALAPPDATA\Programs\LeanRows\uninstall.ps1"`. That removes the
 installed files, the Start menu shortcut, the file associations, and the
-Installed apps entry. It leaves the theme, zoom and language settings and the scratch folder,
+Installed apps entry. It leaves the theme, zoom, language and update check settings and the scratch folder,
 which you can then delete with the two commands above.

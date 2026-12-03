@@ -5,8 +5,9 @@
 follows the layout of the LeanDoc and LeanMark previews.
 
 The product image is the real capture in `docs/images/leanrows-20m-rows.png`
-(20,000,001 rows, 1,532,454,643 bytes, fully indexed). The numbers in the text
-come from the README.
+(20,000,001 rows, 1,511,717,002 bytes, fully indexed), made by the Screenshots
+workflow; see `../screenshot-source/README.md`. The numbers in the text come
+from the README.
 
 ## Render
 
@@ -26,3 +27,7 @@ Microsoft Edge:
 ```
 
 Run it from the repository root, then delete the `fonts/` folder.
+
+The same three font files are in the `@fontsource/ibm-plex-sans` and
+`@fontsource/ibm-plex-serif` npm packages (`files/`), and Chromium renders the
+page the same way at a 1280x640 viewport with device scale factor 1.

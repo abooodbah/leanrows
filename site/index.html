@@ -8,20 +8,20 @@
     <meta name="theme-color" content="#0e0d0b" media="(prefers-color-scheme: dark)">
     <meta
       name="description"
-      content="Open CSV files too big for Excel. LeanRows indexed a 1.5 GB CSV with 20 million rows using 18.4 MB of RAM. Also TSV, JSONL, NDJSON, logs and Excel .xlsx. Read-only, MIT."
+      content="Open CSV files too big for Excel. LeanRows indexed a 1.5 GB CSV with 20 million rows at a peak of 23 MiB of RAM. Also TSV, JSONL, NDJSON, logs and Excel .xlsx. Read-only, MIT."
     >
     <meta property="og:type" content="website">
     <meta property="og:title" content="LeanRows: free large CSV and log file viewer for Windows">
     <meta
       property="og:description"
-      content="Open CSV files too big for Excel. LeanRows indexed a 1.5 GB CSV with 20 million rows using 18.4 MB of RAM. Also TSV, JSONL, NDJSON, logs and Excel .xlsx. Read-only, MIT."
+      content="Open CSV files too big for Excel. LeanRows indexed a 1.5 GB CSV with 20 million rows at a peak of 23 MiB of RAM. Also TSV, JSONL, NDJSON, logs and Excel .xlsx. Read-only, MIT."
     >
     <meta property="og:url" content="https://abooodbah.github.io/leanrows/">
     <meta property="og:image" content="https://abooodbah.github.io/leanrows/assets/social-preview.png">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="1280">
     <meta property="og:image:height" content="640">
-    <meta property="og:image:alt" content="LeanRows, a large CSV viewer for Windows, with a 20 million row CSV open. 1.5 GB, 18.4 MB peak working set.">
+    <meta property="og:image:alt" content="LeanRows, a large CSV viewer for Windows, with a 20 million row CSV open. 1.5 GB, 22 to 23 MiB peak working set.">
     <meta name="twitter:card" content="summary_large_image">
     <link rel="canonical" href="https://abooodbah.github.io/leanrows/">
     <link rel="alternate" type="application/atom+xml" title="LeanRows releases" href="https://github.com/abooodbah/leanrows/releases.atom">
@@ -95,7 +95,7 @@
             <p class="hero-measure">
               Excel stops at 1,048,576 rows. LeanRows fully indexed a
               20,000,001-row, 1.5 GB CSV at a peak working set of
-              <a href="#measured">18.4 MB</a>.
+              <a href="#measured">22 to 23 MiB</a>.
             </p>
             <p class="hero-lead">
               LeanRows opens CSV files too big for Excel and shows the rows you need
@@ -163,17 +163,19 @@
           <div class="capture-heading">
             <div>
               <p class="eyebrow">Measured on a real file</p>
-              <h2 id="measured-title">20 million rows in 18.4 MB of memory.</h2>
+              <h2 id="measured-title">20 million rows in 23 MiB of memory.</h2>
             </div>
             <p>
-              LeanRows opened a generated CSV of 20,000,001 rows and 1,532,454,643
-              bytes (1.5 GB), indexed all of it, and reached a peak working set of
-              18.4 MB. Excel shows at most 1,048,576 rows. The
+              LeanRows 0.8.0 opened a generated CSV of 20,000,001 rows and 1,511,717,002
+              bytes (1.5 GB), indexed all of it in about 8 seconds, and reached a peak
+              working set of 22.0 to 23.0 MiB in four runs on a GitHub Actions
+              <code>windows-latest</code> runner (Windows Server 2025, 4 logical
+              processors). With a 115 KB file open, the same runner showed 21.4 MiB, so
+              nearly all of it is the fixed cost of the process. Excel shows at most
+              1,048,576 rows. The
               <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.2.0.md">0.2.0 release notes</a>
-              record two more runs on a 20,000,001-row, 1,586,666,734-byte CSV
-              indexed to completion: peak working set 18.15 to 18.18 MiB. These are
-              observations on the developer's Windows PC; its hardware is not
-              recorded.
+              record lower figures on the developer's Windows PC, whose hardware is not
+              recorded: 18.15 to 18.18 MiB for a 20,000,001-row, 1,586,666,734-byte CSV.
             </p>
           </div>
 
@@ -189,12 +191,12 @@
                 height="792"
                 fetchpriority="high"
                 decoding="async"
-                alt="LeanRows in Dark appearance with demo_events_20M.csv open, showing the first rows of an event log, with the status bar reading Ready, 20000001 rows, 1532454643 of 1532454643 bytes, 100 percent"
+                alt="LeanRows in the Dark theme with demo_events_20M.csv open, showing the first rows of a generated event log, with the status bar reading Ready, 20000001 rows, 1511717002 of 1511717002 bytes, 100 percent"
               >
             </a>
             <figcaption>
               <strong>Real application capture.</strong>
-              <span>20,000,001 rows &middot; 1,532,454,643 bytes &middot; fully indexed &middot; generated demo data</span>
+              <span>20,000,001 rows &middot; 1,511,717,002 bytes &middot; fully indexed &middot; generated demo data</span>
             </figcaption>
           </figure>
         </div>
@@ -220,22 +222,21 @@
               LeanRows v0.8.0 keeps the virtual owner-data grid below a responsive
               top bar with file context, inline search, and direct actions. Files open
               as tabs in one window, and a later launch hands its file to the window
-              that is already running. System follows the active Windows app theme,
-              while the appearance button cycles through System, Light, and Dark.
+              that is already running. The theme button cycles through System, Light,
+              Dark, Dim, and Dusk; System follows the active Windows app theme.
               Indexing progress uses a flat two-DIP accent rule, and
               Windows high contrast uses system colors. Clicking a column header sorts
               the whole file by that column, and each row keeps its original number.
               An <code>.xlsx</code> workbook
               opens its first visible worksheet, with columns titled A, B, C; Next sheet
               and Previous sheet in the overflow menu switch between worksheets. The
-              image below, taken before workbooks were added, is an exact
-              1180&times;720 capture of the frozen v0.2.0 release
-              executable in Light appearance. It uses only synthetic data from
-              <code>operations-sample.csv</code>, with a second synthetic file open in
-              another tab: all 120 rows across six fields are indexed, and the status reads
-              <code>Ready | 120 rows | 7600 / 7600 bytes | 100%</code>. The binary and
-              fixtures were unchanged, the saved Dark preference was restored, and
-              the application closed cleanly.
+              image below is an exact 1180&times;720 capture of LeanRows built from
+              <code>main</code> in the Light theme on a GitHub Actions Windows runner;
+              the v0.8.0 release build gives the same image. It uses only synthetic
+              data: <code>weather-stations.csv</code> in the first tab and the same
+              readings with semicolons and decimal commas in the second, where the
+              separator is detected and the status reads
+              <code>Separator: semicolon (detected) | Ready | 1441 rows | 115427 / 115427 bytes | 100%</code>.
             </p>
           </div>
 
@@ -251,12 +252,12 @@
                 height="720"
                 loading="lazy"
                 decoding="async"
-                alt="LeanRows v0.2.0 frozen Windows release in Light appearance with two tabs open, showing the fully indexed 120-row synthetic operations-sample.csv across six fields with Ready and 100 percent status"
+                alt="LeanRows in the Light theme with two tabs of synthetic weather data open; the active tab is a semicolon-separated CSV, and the status bar reads Separator: semicolon (detected), Ready, 1441 rows, 100 percent"
               >
             </a>
             <figcaption>
               <strong>Real application capture.</strong>
-              <span>Frozen v0.2.0 x64 build &middot; Light appearance &middot; two tabs &middot; synthetic fixtures &middot; native owner-data grid</span>
+              <span>Built from main, same image as v0.8.0 &middot; Light theme &middot; two tabs &middot; synthetic data &middot; semicolon separator detected</span>
             </figcaption>
           </figure>
         </div>
@@ -314,7 +315,7 @@
           <div class="format-list" role="list">
             <article class="format-row" role="listitem">
               <h3>CSV</h3>
-              <p>Quote-aware logical records and independently bounded tabular fields.</p>
+              <p>Quote-aware logical records and independently bounded tabular fields. Comma, semicolon, tab or pipe separators are detected.</p>
               <span>.csv</span>
             </article>
             <article class="format-row" role="listitem">
@@ -331,6 +332,11 @@
               <h3>Logs &amp; text</h3>
               <p>Line-oriented viewing with bounded previews and visible invalid bytes.</p>
               <span>.log · .txt</span>
+            </article>
+            <article class="format-row" role="listitem">
+              <h3>Excel workbooks</h3>
+              <p>Stored cell values, one worksheet at a time, read only. Formulas are not calculated.</p>
+              <span>.xlsx</span>
             </article>
           </div>
         </div>
@@ -464,6 +470,11 @@
               A new version reaches Chocolatey once its moderators have approved it.
             </p>
             <pre aria-label="Chocolatey install command"><code>choco install leanrows -y</code></pre>
+            <p>
+              With Scoop, LeanRows is in the <code>lean</code> bucket:
+            </p>
+            <pre aria-label="Scoop install commands"><code>scoop bucket add lean https://github.com/abooodbah/scoop-bucket
+scoop install lean/leanrows</code></pre>
           </div>
         </div>
       </section>
@@ -475,11 +486,11 @@
           <div class="faq-list">
             <div class="faq-item">
               <h3>How do I open a CSV file that is too large for Excel?</h3>
-              <p>Excel shows at most 1,048,576 rows. LeanRows reads the file in blocks and keeps only the visible rows in memory, so the row count is not limited by RAM. On the developer's PC it fully indexed a 1.5 GB, 20 million row CSV with an 18.4 MB peak working set. <a href="open-csv-too-large-for-excel/">Other ways to open a CSV that is too large for Excel</a> include Power Query, splitting the file, and DuckDB or Python.</p>
+              <p>Excel shows at most 1,048,576 rows. LeanRows reads the file in blocks and keeps only the visible rows in memory, so the row count is not limited by RAM. On a GitHub Actions Windows runner it fully indexed a 1.5 GB, 20 million row CSV with a peak working set of 22 to 23 MiB. <a href="open-csv-too-large-for-excel/">Other ways to open a CSV that is too large for Excel</a> include Power Query, splitting the file, and DuckDB or Python.</p>
             </div>
             <div class="faq-item">
               <h3>Is LeanRows free?</h3>
-              <p>Yes. It is MIT licensed and free on GitHub, the <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Microsoft Store</a>, Chocolatey, and Scoop.</p>
+              <p>Yes. It is MIT licensed and free on GitHub, the <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Microsoft Store</a>, winget, Chocolatey, and Scoop.</p>
             </div>
             <div class="faq-item">
               <h3>Can it change my file?</h3>
@@ -491,7 +502,7 @@
             </div>
             <div class="faq-item">
               <h3>Do I need to install anything?</h3>
-              <p>No. Extract the portable ZIP and run its single executable (1,319,424 bytes in v0.8.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its appearance and language settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
+              <p>No. Extract the portable ZIP and run its single executable (1,319,424 bytes in v0.8.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
             </div>
             <div class="faq-item">
               <h3>Can I search and jump to a row?</h3>
@@ -576,7 +587,7 @@
             </p>
             <p>
               <strong>Uninstallation.</strong> LeanRows is portable: close it and
-              delete the extracted folder. It also keeps its appearance, language and update check settings
+              delete the extracted folder. It also keeps its theme, zoom, language and update check settings
               under <code>HKCU\Software\LeanRows</code> and a search scratch folder
               under <code>%LOCALAPPDATA%\LeanRows</code>, which you can delete too.
               If you ran the optional installer, remove LeanRows from Installed apps
