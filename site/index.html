@@ -314,7 +314,7 @@
           <div class="format-list" role="list">
             <article class="format-row" role="listitem">
               <h3>CSV</h3>
-              <p>Quote-aware logical records and independently bounded tabular fields.</p>
+              <p>Quote-aware logical records and independently bounded tabular fields. Comma, semicolon, tab or pipe separators are detected.</p>
               <span>.csv</span>
             </article>
             <article class="format-row" role="listitem">
@@ -331,6 +331,11 @@
               <h3>Logs &amp; text</h3>
               <p>Line-oriented viewing with bounded previews and visible invalid bytes.</p>
               <span>.log · .txt</span>
+            </article>
+            <article class="format-row" role="listitem">
+              <h3>Excel workbooks</h3>
+              <p>Stored cell values, one worksheet at a time, read only. Formulas are not calculated.</p>
+              <span>.xlsx</span>
             </article>
           </div>
         </div>
@@ -464,6 +469,11 @@
               A new version reaches Chocolatey once its moderators have approved it.
             </p>
             <pre aria-label="Chocolatey install command"><code>choco install leanrows -y</code></pre>
+            <p>
+              With Scoop, LeanRows is in the <code>lean</code> bucket:
+            </p>
+            <pre aria-label="Scoop install commands"><code>scoop bucket add lean https://github.com/abooodbah/scoop-bucket
+scoop install lean/leanrows</code></pre>
           </div>
         </div>
       </section>
@@ -479,7 +489,7 @@
             </div>
             <div class="faq-item">
               <h3>Is LeanRows free?</h3>
-              <p>Yes. It is MIT licensed and free on GitHub, the <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Microsoft Store</a>, Chocolatey, and Scoop.</p>
+              <p>Yes. It is MIT licensed and free on GitHub, the <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Microsoft Store</a>, winget, Chocolatey, and Scoop.</p>
             </div>
             <div class="faq-item">
               <h3>Can it change my file?</h3>
@@ -491,7 +501,7 @@
             </div>
             <div class="faq-item">
               <h3>Do I need to install anything?</h3>
-              <p>No. Extract the portable ZIP and run its single executable (1,319,424 bytes in v0.8.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its appearance and language settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
+              <p>No. Extract the portable ZIP and run its single executable (1,319,424 bytes in v0.8.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
             </div>
             <div class="faq-item">
               <h3>Can I search and jump to a row?</h3>
@@ -576,7 +586,7 @@
             </p>
             <p>
               <strong>Uninstallation.</strong> LeanRows is portable: close it and
-              delete the extracted folder. It also keeps its appearance, language and update check settings
+              delete the extracted folder. It also keeps its theme, zoom, language and update check settings
               under <code>HKCU\Software\LeanRows</code> and a search scratch folder
               under <code>%LOCALAPPDATA%\LeanRows</code>, which you can delete too.
               If you ran the optional installer, remove LeanRows from Installed apps

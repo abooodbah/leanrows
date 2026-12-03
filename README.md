@@ -31,7 +31,7 @@ update check in Settings. The Microsoft Store edition has no update check.
 Download the portable ZIP from the
 [latest release](https://github.com/abooodbah/leanrows/releases/latest), extract
 it, and run `leanrows.exe`. Outside that folder, LeanRows writes only its
-theme, zoom and language settings, under `HKCU\Software\LeanRows`, and a scratch folder for
+theme, zoom, language and update check settings, under `HKCU\Software\LeanRows`, and a scratch folder for
 search results, under `%LOCALAPPDATA%\LeanRows`. Column sorting also keeps
 temporary sort data there.
 
@@ -245,7 +245,7 @@ display strings use bounded previews and are marked when truncated.
 
 LeanRows 0.8 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
-tail/follow mode, plug-ins, scripts, and arbitrary JSON documents remain excluded.
+tail/follow mode, plug-ins, scripts, and arbitrary JSON documents.
 
 ## Column sorting
 
@@ -384,7 +384,7 @@ Find compares raw bytes: the query is written in the file's encoding, UTF-8
 or Windows-1252, and matched against the file's bytes. When a Windows-1252
 file has no byte for a character of the query, Find says so and does not
 search. Its optional case-insensitive mode folds ASCII letters only; non-ASCII
-bytes remain exact. Regular expressions are not supported in 0.7.
+bytes remain exact. Regular expressions are not supported in 0.8.
 
 The interface provides five themes, the same as LeanMark: System, Light, Dark,
 Dim, and Dusk. Dim and Dusk are softer dark themes. System follows the active
@@ -494,5 +494,5 @@ If you ran the optional `install.ps1`, uninstall it first, either from
 Installed apps in Windows Settings or with
 `& "$env:LOCALAPPDATA\Programs\LeanRows\uninstall.ps1"`. That removes the
 installed files, the Start menu shortcut, the file associations, and the
-Installed apps entry. It leaves the theme, zoom and language settings and the scratch folder,
+Installed apps entry. It leaves the theme, zoom, language and update check settings and the scratch folder,
 which you can then delete with the two commands above.
