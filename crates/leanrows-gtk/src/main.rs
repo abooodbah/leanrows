@@ -1,8 +1,12 @@
-//! `leanrows-gtk`: the window and the grid are not built yet.
-
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    eprintln!("leanrows-gtk: the window and the grid are not built yet");
+    leanrows_gtk::run()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("leanrows-gtk runs only on Linux");
     ExitCode::FAILURE
 }

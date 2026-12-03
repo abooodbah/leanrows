@@ -1,6 +1,22 @@
 //! The GTK 4 window and grid for `LeanRows` on Linux.
 //!
-//! This commit holds only the budget the display tests judge by; the
-//! window and the grid come next.
+//! The modules that do not use GTK (arguments, grid layout, viewport
+//! requests, frame records, the smoke JSON, PSS reading and the budget
+//! rule) build on every target, so their tests run on Windows and macOS
+//! too. The window, the grid widget and the application are Linux only.
 
+pub mod args;
 pub mod budget;
+pub mod frame;
+pub mod grid_layout;
+pub mod memory;
+pub mod smoke;
+pub mod viewport;
+
+#[cfg(target_os = "linux")]
+mod app;
+#[cfg(target_os = "linux")]
+mod grid_widget;
+
+#[cfg(target_os = "linux")]
+pub use app::{APPLICATION_ID, run};

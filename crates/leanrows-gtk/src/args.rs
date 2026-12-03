@@ -1,0 +1,158 @@
+//! The command line of the GTK shell.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// What a launch does.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Mode {
+    /// Open the window, or hand the files to the window that is already open.
+    #[default]
+    Window,
+    /// Open one file, print the `leanrows.document-smoke` JSON line and exit.
+    DocumentSmoke,
+    /// Open one file, print first-row times, memory and scroll times as one
+    /// `leanrows.gtk-measure` JSON line and exit.
+    Measure,
+    /// Wait for one file handed over by a later launch, print a
+    /// `leanrows.gtk-handover` JSON line and exit.
+    HandoverTest,
+}
+
+/// A parsed command line.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Arguments {
+    pub mode: Mode,
+    pub paths: Vec<PathBuf>,
+    /// `--gpu`: let GTK choose its renderer.
+    pub gpu: bool,
+}
+
+/// A command line the shell cannot read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UsageError;
+
+/// The usage text printed for a command line the shell cannot read.
+pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test] [--] [FILE...]";
+
+/// Reads the arguments after the program name. Files may follow `--` when
+/// their names start with `--`. The smoke and measure modes take exactly one
+/// file; the handover test takes none.
+///
+/// # Errors
+/// Returns [`UsageError`] for an unknown option, two modes, or the wrong
+/// number of files for the mode.
+pub fn parse_arguments(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<Arguments, UsageError> {
+    let mut parsed = Arguments::default();
+    let mut modes = 0_u8;
+    let mut options_ended = false;
+    for argument in arguments {
+        if options_ended {
+            parsed.paths.push(PathBuf::from(argument));
+            continue;
+        }
+        let mode = match argument.to_str() {
+            Some("--") => {
+                options_ended = true;
+                continue;
+            }
+            Some("--gpu") => {
+                parsed.gpu = true;
+                continue;
+            }
+            Some("--document-smoke-test") => Mode::DocumentSmoke,
+            Some("--measure-test") => Mode::Measure,
+            Some("--handover-test") => Mode::HandoverTest,
+            Some(text) if text.starts_with("--") => return Err(UsageError),
+            _ => {
+                parsed.paths.push(PathBuf::from(argument));
+                continue;
+            }
+        };
+        parsed.mode = mode;
+        modes += 1;
+    }
+    let files_fit = match parsed.mode {
+        Mode::Window => true,
+        Mode::DocumentSmoke | Mode::Measure => parsed.paths.len() == 1,
+        Mode::HandoverTest => parsed.paths.is_empty(),
+    };
+    if modes > 1 || !files_fit {
+        return Err(UsageError);
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::{Arguments, Mode, UsageError, parse_arguments};
+
+    fn parse(arguments: &[&str]) -> Result<Arguments, UsageError> {
+        parse_arguments(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn a_window_launch_takes_any_number_of_files() {
+        assert_eq!(parse(&[]), Ok(Arguments::default()));
+        assert_eq!(
+            parse(&["a.csv", "b.log"]).map(|parsed| parsed.paths),
+            Ok(vec![PathBuf::from("a.csv"), PathBuf::from("b.log")])
+        );
+        assert_eq!(
+            parse(&["--", "--gpu", "--measure-test"]),
+            Ok(Arguments {
+                paths: vec![PathBuf::from("--gpu"), PathBuf::from("--measure-test")],
+                ..Arguments::default()
+            })
+        );
+    }
+
+    #[test]
+    fn gpu_is_a_flag_beside_any_mode() {
+        assert_eq!(
+            parse(&["--gpu", "rows.csv"]),
+            Ok(Arguments {
+                paths: vec![PathBuf::from("rows.csv")],
+                gpu: true,
+                ..Arguments::default()
+            })
+        );
+        assert!(parse(&["--measure-test", "--gpu", "rows.csv"]).is_ok_and(|parsed| parsed.gpu));
+    }
+
+    #[test]
+    fn the_test_modes_take_their_file_count() {
+        assert_eq!(
+            parse(&["--document-smoke-test", "rows.csv"]).map(|parsed| parsed.mode),
+            Ok(Mode::DocumentSmoke)
+        );
+        assert_eq!(
+            parse(&["--measure-test", "rows.csv"]).map(|parsed| parsed.mode),
+            Ok(Mode::Measure)
+        );
+        assert_eq!(
+            parse(&["--handover-test"]).map(|parsed| parsed.mode),
+            Ok(Mode::HandoverTest)
+        );
+        assert_eq!(parse(&["--document-smoke-test"]), Err(UsageError));
+        assert_eq!(
+            parse(&["--measure-test", "a.csv", "b.csv"]),
+            Err(UsageError)
+        );
+        assert_eq!(parse(&["--handover-test", "a.csv"]), Err(UsageError));
+    }
+
+    #[test]
+    fn unknown_options_and_two_modes_are_refused() {
+        assert_eq!(parse(&["--bogus"]), Err(UsageError));
+        assert_eq!(
+            parse(&["--document-smoke-test", "--measure-test", "rows.csv"]),
+            Err(UsageError)
+        );
+    }
+}
