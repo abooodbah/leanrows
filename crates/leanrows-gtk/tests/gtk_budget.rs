@@ -54,7 +54,15 @@ struct Measurement {
     column_jump_paint_us: u64,
     pss_before_scroll_back_trim: u64,
     pss_after_scroll_back: u64,
+    x11: X11Redraw,
     title_bar: TitleBar,
+}
+
+/// Whether the X11 full-redraw setting was on, and the System V shared
+/// memory left mapped after the jumps.
+struct X11Redraw {
+    full_redraw: bool,
+    sysv_shm_after_jumps: u64,
 }
 
 /// What one run reports about the title bar and the SVG loader.
@@ -162,6 +170,10 @@ fn measure_once(
         column_jump_paint_us: field("column_jump_paint_us")?,
         pss_before_scroll_back_trim: field("pss_before_scroll_back_trim_bytes")?,
         pss_after_scroll_back: field("pss_after_scroll_back_bytes")?,
+        x11: X11Redraw {
+            full_redraw: flag("x11_full_redraw")?,
+            sysv_shm_after_jumps: field("sysv_shm_pss_after_jumps_bytes")?,
+        },
         title_bar: TitleBar {
             client_decorated: flag("client_decorated")?,
             svg_loader_after_first_paint: flag("svg_loader_after_first_paint")?,
@@ -351,6 +363,22 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, disp
             display.compositor
         );
     }
+    // On X11 the window repaints in full, so no MIT-SHM image stays mapped
+    // after the jumps (it held 2.5 MiB of PSS under Xvfb without it).
+    // Wayland never gets the setting.
+    let on_x11 = display.backend == DisplayBackend::X11;
+    assert!(
+        runs.iter().all(|m| m.x11.full_redraw == on_x11),
+        "{name}: GSK_DEBUG=full-redraw should be set exactly on X11 (x11: {on_x11})"
+    );
+    assert!(
+        runs.iter().all(|m| m.x11.sysv_shm_after_jumps == 0),
+        "{name}: System V shared memory is mapped after the jumps: {} bytes of PSS",
+        runs.iter()
+            .map(|m| m.x11.sysv_shm_after_jumps)
+            .max()
+            .unwrap_or(0)
+    );
     // The PSS readings must be taken after a trim that gave memory back.
     assert!(
         trim_released_memory(&pss_first_paint, &pss_after_trim),

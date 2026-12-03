@@ -103,6 +103,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
+use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text, progress_percent};
+use leanrows_shell::tabs::{MAX_OPEN_TABS, is_supported_document_path};
+
 use self::accessibility::{
     AccessibilityBridge, ComApartment, SmokeEvidence, smoke_cache, verify_smoke,
 };
@@ -175,15 +178,9 @@ const MAX_COPY_ROWS: usize = 4_096;
 const MAX_COPY_BYTES: usize = 1_024 * 1_024;
 const MAX_COPY_UTF16_UNITS: usize = MAX_COPY_BYTES / size_of::<u16>();
 const MAX_FIND_UTF16_UNITS: usize = 1_024;
-/// The product name over the welcome screen and in the top bar, the same in
-/// every language.
-const WELCOME_EYEBROW: &str = "LEANROWS";
 const IDLE_FILE_NAME: &str = "LeanRows";
 const WINDOW_CLASS_NAME: PCWSTR = w!("LeanRows.NativeWindow");
 const FIRST_TAB_ID: usize = 1;
-/// Each open file keeps a worker thread, a file handle, and one bounded row
-/// window, so the number of tabs is capped to keep memory bounded.
-const MAX_OPEN_TABS: usize = 32;
 const MAX_CHROME_TEXT_UNITS: usize = 4_096;
 const SHELL_SMOKE_TEXT_UNITS: usize = 64;
 const STATUS_PAINT_TEXT_UNITS: usize = 1_024;
@@ -348,43 +345,6 @@ struct WindowState {
     reclaimed: Arc<AtomicBool>,
 }
 
-/// The empty state the window shows when no rows do.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-enum EmptyKind {
-    #[default]
-    Welcome,
-    Opening,
-    /// A file failed to open; the reason as the worker wrote it.
-    Failed(String),
-    Empty,
-    Indexing,
-}
-
-impl EmptyKind {
-    /// The eyebrow, title and body in the language shown now.
-    fn text(&self) -> [String; 3] {
-        let text = strings();
-        let [eyebrow, title, body] = match self {
-            Self::Welcome => [WELCOME_EYEBROW, text.welcome_caption, text.welcome_body],
-            Self::Opening => [text.opening_eyebrow, text.opening_title, text.opening_body],
-            Self::Failed(reason) => {
-                return [
-                    text.failed_eyebrow.to_owned(),
-                    text.failed_title.to_owned(),
-                    translate_message(reason),
-                ];
-            }
-            Self::Empty => [text.empty_eyebrow, text.empty_title, text.empty_body],
-            Self::Indexing => [
-                text.indexing_eyebrow,
-                text.indexing_title,
-                text.indexing_body,
-            ],
-        };
-        [eyebrow.to_owned(), title.to_owned(), body.to_owned()]
-    }
-}
-
 /// `template` with its `{error}` filled in by `error`, in the language
 /// shown now.
 fn failed(template: &str, error: &dyn std::fmt::Display) -> String {
@@ -537,18 +497,6 @@ struct TabChrome {
     grid_visible: bool,
     progress_visible: bool,
     progress_percent: u64,
-}
-
-/// What one worker event shows in the chrome, for the active tab or for a
-/// tab that is not showing.
-#[derive(Debug, Eq, PartialEq)]
-struct EventChrome {
-    source_bytes: Option<u64>,
-    grid_visible: bool,
-    progress_visible: bool,
-    progress_percent: u64,
-    /// The empty state to show when the grid is hidden.
-    empty_state: Option<EmptyKind>,
 }
 
 impl WindowState {
@@ -7412,7 +7360,7 @@ fn sync_tab_strip(window: HWND) {
         .iter()
         .map(|id| tab_path(state, *id))
         .collect();
-    let labels = tabs::labels(&paths);
+    let labels = leanrows_shell::tabs::labels(&paths);
     let selected = state
         .tab_order
         .iter()
@@ -7595,17 +7543,6 @@ fn handle_drop(window: HWND, raw_drop: usize) {
     }
 }
 
-fn is_supported_document_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "csv" | "tsv" | "jsonl" | "ndjson" | "log" | "txt" | "xlsx"
-            )
-        })
-}
-
 fn set_document_title(window: HWND, path: &Path) -> Result<(), ShellError> {
     let title = document_title(path)?;
     // SAFETY: title is one NUL-terminated UTF-16 value for this live HWND.
@@ -7627,13 +7564,6 @@ fn set_file_identity(
         );
     set_control_text(state.chrome.file_name, &name)?;
     set_control_text(state.chrome.file_meta, &file_meta_text(source_bytes))
-}
-
-fn file_meta_text(source_bytes: Option<u64>) -> String {
-    source_bytes.map_or_else(
-        || strings().file_meta_opening.to_owned(),
-        |bytes| fill(strings().file_meta_bytes, &[("bytes", &bytes)]),
-    )
 }
 
 /// Shows `kind` in the empty state, in the language shown now, and keeps it
@@ -7832,39 +7762,6 @@ fn update_document_chrome(state: &mut WindowState, event: &WorkerEvent) {
         let _ = show_empty_state(state, kind);
     }
     apply_shell_visibility(state);
-}
-
-fn event_chrome(event: &WorkerEvent) -> EventChrome {
-    let source_bytes = match &event.result {
-        WorkerResult::Ready { size } => Some(*size),
-        WorkerResult::Failed { .. } => None,
-    };
-    let (grid_visible, empty_state) = match &event.result {
-        WorkerResult::Failed { message } => (false, Some(EmptyKind::Failed(message.clone()))),
-        WorkerResult::Ready { .. }
-            if event.progress.complete && event.progress.available_rows == 0 =>
-        {
-            (false, Some(EmptyKind::Empty))
-        }
-        WorkerResult::Ready { .. } if event.cached_rows > 0 => (true, None),
-        WorkerResult::Ready { .. } => (false, Some(EmptyKind::Indexing)),
-    };
-    EventChrome {
-        source_bytes,
-        grid_visible,
-        progress_visible: !matches!(event.phase, WorkerPhase::Complete | WorkerPhase::Failed)
-            || event.sort.as_ref().is_some_and(|s| {
-                !matches!(
-                    s.phase,
-                    leanrows_core::SortPhase::Complete | leanrows_core::SortPhase::Cancelled
-                )
-            }),
-        progress_percent: progress_percent(
-            event.progress.scanned_bytes,
-            event.progress.source_bytes,
-        ),
-        empty_state,
-    }
 }
 
 #[allow(
@@ -8415,15 +8312,6 @@ fn query_status(query: &WorkerQueryState, case_sensitive: bool) -> String {
     )
 }
 
-fn progress_percent(scanned_bytes: u64, source_bytes: u64) -> u64 {
-    if source_bytes == 0 {
-        return 100;
-    }
-    u64::try_from(u128::from(scanned_bytes).saturating_mul(100) / u128::from(source_bytes))
-        .unwrap_or(100)
-        .min(100)
-}
-
 fn failure_requires_reload(message: &str) -> bool {
     let folded = message.to_ascii_lowercase();
     folded.contains("source changed")
@@ -8500,13 +8388,13 @@ mod tests {
 
     use super::layout::UiLayout;
     use super::{
-        ActiveFind, EMPTY_TEXT, EmptyKind, LOADING_TEXT, MAX_COPY_ROWS, MAX_COPY_UTF16_UNITS,
+        ActiveFind, EMPTY_TEXT, LOADING_TEXT, MAX_COPY_ROWS, MAX_COPY_UTF16_UNITS,
         MAX_STARTUP_ERROR_UTF16_UNITS, NativeColumns, RevealedMatch, SHELL_SMOKE_TEXT_UNITS,
         append_copy_units, brush_result, build_copy_text, control_style, display_units,
-        document_event_is_usable, document_smoke_evidence, document_title, event_chrome,
-        failure_requires_reload, file_meta_text, find_needle, is_supported_document_path,
-        parse_one_based_row, parse_open_selection, query_match_to_reveal, query_status,
-        sheet_column_letters, startup_error_text, worker_status,
+        document_event_is_usable, document_smoke_evidence, document_title, failure_requires_reload,
+        find_needle, is_supported_document_path, parse_one_based_row, parse_open_selection,
+        query_match_to_reveal, query_status, sheet_column_letters, startup_error_text,
+        worker_status,
     };
     use crate::columns::HiddenColumns;
     use crate::document_engine::{UiColumnKind, UiColumnLayout};
@@ -9168,41 +9056,6 @@ mod tests {
         assert!(columns.grow(UiColumnLayout::preview()).is_err());
         assert_eq!(columns.data_columns, 2);
         Ok(())
-    }
-
-    #[test]
-    fn event_chrome_is_shared_by_active_and_background_tabs() {
-        let ready = ready_event();
-        let chrome = event_chrome(&ready);
-        assert!(chrome.grid_visible && chrome.progress_visible);
-        assert_eq!(chrome.empty_state, None);
-        assert_eq!(chrome.source_bytes, Some(12));
-
-        let mut failed = ready_event();
-        failed.result = WorkerResult::Failed {
-            message: String::from("access was denied"),
-        };
-        failed.phase = WorkerPhase::Failed;
-        let chrome = event_chrome(&failed);
-        assert!(!chrome.grid_visible && !chrome.progress_visible);
-        assert_eq!(
-            chrome.empty_state,
-            Some(EmptyKind::Failed(String::from("access was denied")))
-        );
-
-        let mut empty = ready_event();
-        empty.cached_rows = 0;
-        empty.progress.complete = true;
-        empty.progress.available_rows = 0;
-        empty.phase = WorkerPhase::Complete;
-        assert_eq!(
-            event_chrome(&empty)
-                .empty_state
-                .map(|kind| kind.text()[0].clone()),
-            Some(String::from("EMPTY FILE"))
-        );
-        assert_eq!(file_meta_text(None), "Opening local file...");
-        assert_eq!(file_meta_text(Some(12)), "12 bytes | read-only source");
     }
 
     #[test]

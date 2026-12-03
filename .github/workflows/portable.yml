@@ -118,7 +118,17 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_smoke -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Toolbar, tabs, status strip, empty state and Open dialog
+        if: success() || failure()
+        env:
+          GTK_DEBUG: iconfallback
+        run: |
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_tabs -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Write the large fixtures
+        if: success() || failure()
         run: |
           mkdir -p "$RUNNER_TEMP/fixtures"
           python3 .github/scripts/write_gtk_fixtures.py "$RUNNER_TEMP/fixtures"

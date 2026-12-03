@@ -48,9 +48,41 @@ pub fn svg_loader_mapped() -> Result<bool, String> {
     Ok(svg_loader_in_maps(&maps))
 }
 
+/// The PSS, in bytes, of the System V shared memory segments in a
+/// `/proc/<pid>/smaps` text: the mappings named `/SYSV<key>`, which is how
+/// an MIT-SHM image the X server shares with the client shows.
+#[must_use]
+pub fn sysv_shm_pss_bytes_in_smaps(smaps: &str) -> u64 {
+    let mut in_sysv = false;
+    let mut total_kb: u64 = 0;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let first = fields.next().unwrap_or_default();
+        if first.contains('-') {
+            in_sysv = fields.nth(4).is_some_and(|path| path.starts_with("/SYSV"));
+        } else if in_sysv && first == "Pss:" {
+            total_kb += fields
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+        }
+    }
+    total_kb * 1024
+}
+
+/// This process's System V shared memory PSS in bytes.
+///
+/// # Errors
+/// Returns an error when `/proc/self/smaps` cannot be read.
+pub fn current_sysv_shm_pss_bytes() -> Result<u64, String> {
+    let smaps = std::fs::read_to_string("/proc/self/smaps")
+        .map_err(|error| format!("cannot read /proc/self/smaps: {error}"))?;
+    Ok(sysv_shm_pss_bytes_in_smaps(&smaps))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{pss_bytes_from_rollup, svg_loader_in_maps};
+    use super::{pss_bytes_from_rollup, svg_loader_in_maps, sysv_shm_pss_bytes_in_smaps};
 
     /// `/proc/<pid>/maps` lines. The library paths are the ones the GTK
     /// window mapped under mutter on the ubuntu-24.04 runner with the SVG
@@ -105,6 +137,32 @@ Shared_Clean:      10196 kB
     fn pss_dirty_and_other_pss_lines_are_not_taken_for_pss() {
         let only_dirty = "Rss: 10 kB\nPss_Dirty: 7 kB\n";
         assert_eq!(pss_bytes_from_rollup(only_dirty), None);
+    }
+
+    /// Two `smaps` entries. The first is the MIT-SHM segment the X11 window
+    /// kept after a redraw of the grid alone under Xvfb: its header line is
+    /// the one the ubuntu-24.04 runner printed, Size follows from its
+    /// range, and Rss 5060 kB and Pss 2530 kB are what the runner measured.
+    /// The heap entry's Pss is from the same reading; its address is an
+    /// example.
+    const SMAPS: &str = "\
+7f0a80fff000-7f0a82fff000 rw-s 00000000 00:01 1474599                    /SYSV00000000 (deleted)
+Size:              32768 kB
+Rss:                5060 kB
+Pss:                2530 kB
+5604d2a1e000-5604d2d57000 rw-p 00000000 00:00 0                          [heap]
+Size:               3300 kB
+Rss:                3300 kB
+Pss:                3300 kB
+Pss_Dirty:          3300 kB
+";
+
+    #[test]
+    fn the_sysv_segment_pss_is_read_and_other_mappings_are_not() {
+        assert_eq!(sysv_shm_pss_bytes_in_smaps(SMAPS), 2530 * 1024);
+        let heap_only = SMAPS.lines().skip(4).collect::<Vec<_>>().join("\n");
+        assert_eq!(sysv_shm_pss_bytes_in_smaps(&heap_only), 0);
+        assert_eq!(sysv_shm_pss_bytes_in_smaps(""), 0);
     }
 
     #[test]

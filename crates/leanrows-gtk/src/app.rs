@@ -1,4 +1,5 @@
-//! The GTK application: one window with the grid, bound to the shared worker.
+//! The GTK application: one window with the chrome, the tabs and the grid,
+//! each tab bound to its own shared worker.
 //!
 //! A launch while a window is open hands its files to that window over
 //! D-Bus (the single-instance rule of `GApplication`). The test modes run as their
@@ -12,26 +13,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gtk4::{gdk, gio, glib};
 use leanrows_linux_bootstrap::{
     RendererDecision, RendererPolicy, configure_pre_gtk_env, trim_heap,
 };
+use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text};
 use leanrows_shell::document_engine::CellEncoding;
+use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::platform::portable_platform;
+use leanrows_shell::tabs::{
+    Closed, MAX_OPEN_TABS, OpenPlan, SUPPORTED_EXTENSIONS, TabId, TabSet,
+    is_supported_document_path,
+};
 use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
 
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
+use crate::chrome::{Chrome, TabChrome};
 use crate::frame::FrameRecord;
 use crate::grid_a11y::active_cell_name;
 use crate::grid_accessible::live_objects;
 use crate::grid_widget::GridView;
 use crate::icons::{RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
+use crate::keys::{ACCELERATORS, Command};
 use crate::memory::{current_pss_bytes, svg_loader_mapped};
 use crate::smoke::{
     MAX_DOCUMENT_SMOKE_JSON_BYTES, ShellChecks, document_smoke_json, escape_json, event_is_usable,
     evidence_from_event, required_row_zero_columns,
 };
+use crate::status::event_status;
 use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
 /// The `GApplication` and D-Bus name.
@@ -42,6 +52,9 @@ static ICON_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icons.gres
 
 /// The longest a test mode waits before it fails.
 const TEST_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// The tabs test's own limit: it runs many commands, each quick.
+const TABS_TEST_TIMEOUT: Duration = Duration::from_mins(5);
 
 thread_local! {
     static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
@@ -62,7 +75,7 @@ pub fn run() -> ExitCode {
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if matches!(
         arguments.mode,
-        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest
+        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
     ) {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
@@ -74,8 +87,14 @@ pub fn run() -> ExitCode {
         app: app.clone(),
         window: RefCell::new(None),
         grid: RefCell::new(None),
-        worker: RefCell::new(None),
-        document: RefCell::new(Document::default()),
+        chrome: RefCell::new(None),
+        tabs: RefCell::new(TabSet::new(TabDoc::default())),
+        strip: RefCell::new(Vec::new()),
+        syncing_strip: Cell::new(false),
+        shortcuts: RefCell::new(None),
+        dialog: RefCell::new(None),
+        waiting: RefCell::new(None),
+        painted_since_change: Cell::new(false),
         probe: RefCell::new(Probe::default()),
         exit_code: Cell::new(0),
     });
@@ -90,42 +109,18 @@ pub fn run() -> ExitCode {
     app.connect_open(|_, files, _| {
         with_shell(|shell| {
             shell.ensure_window();
-            if let Some(path) = files.first().and_then(gio::prelude::FileExt::path) {
-                shell.open_path(&path);
-            }
+            let paths: Vec<PathBuf> = files
+                .iter()
+                .filter_map(gio::prelude::FileExt::path)
+                .collect();
+            shell.open_paths(paths);
         });
     });
-    if arguments.mode == Mode::AccessibilityTest {
-        // The test ends when standard input gives a line or ends; the
-        // reading thread only queues the report on the main loop.
-        std::thread::spawn(|| {
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
-            glib::idle_add_full(glib::Priority::DEFAULT, || {
-                with_shell(Shell::finish_accessibility_test);
-                glib::ControlFlow::Break
-            });
-        });
+    if matches!(arguments.mode, Mode::AccessibilityTest | Mode::TabsTest) {
+        read_commands();
     }
     if arguments.mode != Mode::Window {
-        let timeout_shell = Rc::downgrade(&shell);
-        glib::timeout_add_local_once(TEST_TIMEOUT, move || {
-            if let Some(shell) = timeout_shell.upgrade() {
-                let grid = shell
-                    .grid()
-                    .map_or_else(|| String::from("no grid"), |grid| grid.scroll_report());
-                let document = shell.document.borrow();
-                let message = format!(
-                    "test mode timed out after {} s at {:?}; cached {:?}, pending {:?}; {grid}",
-                    TEST_TIMEOUT.as_secs(),
-                    shell.probe.borrow().stage,
-                    document.cached,
-                    document.pending,
-                );
-                drop(document);
-                shell.fail(&message);
-            }
-        });
+        arm_test_timeout(&shell);
     }
 
     // GApplication reads its own options; the files go after `--` so a file
@@ -157,6 +152,34 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// Fails a test mode that has not finished in its time.
+fn arm_test_timeout(shell: &Rc<Shell>) {
+    let limit = if shell.mode == Mode::TabsTest {
+        TABS_TEST_TIMEOUT
+    } else {
+        TEST_TIMEOUT
+    };
+    let timeout_shell = Rc::downgrade(shell);
+    glib::timeout_add_local_once(limit, move || {
+        if let Some(shell) = timeout_shell.upgrade() {
+            let grid = shell
+                .grid()
+                .map_or_else(|| String::from("no grid"), |grid| grid.scroll_report());
+            let tabs = shell.tabs.borrow();
+            let document = tabs.active();
+            let message = format!(
+                "test mode timed out after {} s at {:?}; cached {:?}, pending {:?}; {grid}",
+                limit.as_secs(),
+                shell.probe.borrow().stage,
+                document.cached,
+                document.pending,
+            );
+            drop(tabs);
+            shell.fail(&message);
+        }
+    });
+}
+
 fn with_shell(action: impl FnOnce(&Rc<Shell>)) {
     let shell = SHELL.with(|slot| slot.borrow().clone());
     if let Some(shell) = shell {
@@ -164,7 +187,29 @@ fn with_shell(action: impl FnOnce(&Rc<Shell>)) {
     }
 }
 
-/// Called on the worker thread after each event: queues a main-loop call
+/// Reads the test modes' commands from standard input, one per line, and
+/// runs each on the main loop in order. The end of input is an empty
+/// command.
+fn read_commands() {
+    std::thread::spawn(|| {
+        let stdin = std::io::stdin();
+        loop {
+            let mut line = String::new();
+            let ended = matches!(stdin.read_line(&mut line), Ok(0) | Err(_));
+            let command = line.trim_end_matches(['\r', '\n']).to_owned();
+            glib::idle_add_full(glib::Priority::DEFAULT, move || {
+                let command = command.clone();
+                with_shell(|shell| shell.run_test_command(&command));
+                glib::ControlFlow::Break
+            });
+            if ended {
+                break;
+            }
+        }
+    });
+}
+
+/// Called on a worker thread after each event: queues a main-loop call
 /// that takes every event waiting. `idle_add_full` always runs the callback
 /// on the main loop, never on the calling thread.
 fn wake_ui() {
@@ -174,14 +219,85 @@ fn wake_ui() {
     });
 }
 
-#[derive(Default)]
-struct Document {
+/// Where the grid was when its tab stopped showing.
+#[derive(Clone, Copy, Debug, Default)]
+struct TabView {
+    vertical: f64,
+    horizontal: f64,
+    row: u64,
+    col: usize,
+}
+
+/// One tab: its file, its worker, and what it shows.
+struct TabDoc {
+    path: Option<PathBuf>,
+    /// The path as the file system resolves it, to find a file already open.
+    key: Option<PathBuf>,
+    worker: Option<Worker>,
     serial: u64,
-    path: PathBuf,
     cached: CachedRange,
     pending: Option<u64>,
-    /// The latest event, kept for the smoke evidence.
+    /// The latest event, kept to show the tab again and for the smoke.
     latest: Option<WorkerEvent>,
+    view: TabView,
+    chrome: TabChrome,
+}
+
+impl Default for TabDoc {
+    fn default() -> Self {
+        Self {
+            path: None,
+            key: None,
+            worker: None,
+            serial: 0,
+            cached: CachedRange::default(),
+            pending: None,
+            latest: None,
+            view: TabView::default(),
+            chrome: TabChrome::welcome(),
+        }
+    }
+}
+
+impl TabDoc {
+    fn is_blank(&self) -> bool {
+        self.path.is_none()
+    }
+
+    /// Rows and columns (column 0 included) from the latest event.
+    fn shape(&self) -> (u64, usize) {
+        self.latest.as_ref().map_or((0, 0), event_shape)
+    }
+
+    /// Whether the tab has nothing more to show without a scroll: its scan
+    /// finished, or it shows a final empty state.
+    fn settled(&self) -> bool {
+        matches!(
+            self.chrome.empty,
+            Some(EmptyKind::Welcome | EmptyKind::Failed(_) | EmptyKind::Empty)
+        ) || self
+            .latest
+            .as_ref()
+            .is_some_and(|event| event.progress.complete)
+    }
+}
+
+/// Rows and columns, column 0 (the row number) included.
+fn event_shape(event: &WorkerEvent) -> (u64, usize) {
+    let data_columns = event
+        .columns
+        .map_or(0, |columns| usize::from(columns.data_columns()));
+    let total_cols = if data_columns == 0 {
+        0
+    } else {
+        data_columns + 1
+    };
+    (event.progress.available_rows, total_cols)
+}
+
+/// `template` with its `{error}` filled in, in the language shown now.
+fn failed(template: &str, error: &str) -> String {
+    fill(template, &[("error", &translate_message(error))])
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -195,6 +311,15 @@ enum Stage {
     ColumnJump,
     Back,
     Done,
+}
+
+/// A test-mode reply printed once the active tab settles and is drawn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Waiting {
+    /// The accessibility test's ready line.
+    AccessibilityReady,
+    /// The tabs test's report, named after its command.
+    TabsReport(String),
 }
 
 /// Whether an SVG loader was mapped at each PSS reading.
@@ -230,6 +355,8 @@ struct Probe {
     column_jump_frames: u64,
     pss_before_scroll_back_trim: u64,
     pss_after_scroll_back: u64,
+    /// The PSS of System V shared memory (MIT-SHM images) after the jumps.
+    sysv_shm_after_jumps: u64,
     svg_loader: SvgLoaderSeen,
     renderer_name: String,
     /// When the frame being drawn started painting (the frame clock's
@@ -248,8 +375,19 @@ struct Shell {
     app: gtk4::Application,
     window: RefCell<Option<gtk4::ApplicationWindow>>,
     grid: RefCell<Option<GridView>>,
-    worker: RefCell<Option<Worker>>,
-    document: RefCell<Document>,
+    chrome: RefCell<Option<Rc<Chrome>>>,
+    tabs: RefCell<TabSet<TabDoc>>,
+    /// The tabs and labels the strip shows now.
+    strip: RefCell<Vec<(TabId, String)>>,
+    /// Set while the strip is rebuilt, so its page signals are not taken as
+    /// the reader switching tabs.
+    syncing_strip: Cell<bool>,
+    shortcuts: RefCell<Option<gtk4::ShortcutController>>,
+    /// The Open dialog's cancel switch while it is open.
+    dialog: RefCell<Option<gio::Cancellable>>,
+    waiting: RefCell<Option<Waiting>>,
+    /// Whether a frame was drawn since the active tab last changed.
+    painted_since_change: Cell<bool>,
     probe: RefCell<Probe>,
     exit_code: Cell<u8>,
 }
@@ -259,33 +397,67 @@ impl Shell {
         self.grid.borrow().clone()
     }
 
+    fn chrome(&self) -> Option<Rc<Chrome>> {
+        self.chrome.borrow().clone()
+    }
+
     fn ensure_window(self: &Rc<Self>) {
         if let Some(window) = self.window.borrow().as_ref() {
             window.present();
             return;
         }
         let grid = GridView::new();
-        let scrolled = gtk4::ScrolledWindow::builder()
-            .child(&grid)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let chrome = Rc::new(Chrome::new(&grid));
         let window = gtk4::ApplicationWindow::builder()
             .application(&self.app)
             .title("LeanRows")
             .default_width(1000)
             .default_height(700)
-            .child(&scrolled)
             .build();
+        window.set_child(Some(&chrome.root));
 
         // Ask for rows as soon as the scroll position changes, before the
         // next frame is drawn, so a jump can be drawn with real cells.
         let weak = Rc::downgrade(self);
-        scrolled.vadjustment().connect_value_changed(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                shell.ensure_viewport();
+        chrome
+            .scrolled
+            .vadjustment()
+            .connect_value_changed(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.ensure_viewport();
+                }
+            });
+        for button in [&chrome.open, &chrome.empty_open] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.show_open_dialog();
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        chrome.tabs.connect_switch_page(move |notebook, _, index| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            if shell.syncing_strip.get() {
+                return;
             }
+            let target = usize::try_from(index)
+                .ok()
+                .and_then(|position| shell.tabs.borrow().id_at(position));
+            // The page changes after this handler; switch once it has.
+            let keep_strip_focus = notebook.has_focus();
+            let weak = Rc::downgrade(&shell);
+            glib::idle_add_local_once(move || {
+                if let (Some(shell), Some(id)) = (weak.upgrade(), target) {
+                    shell.activate_tab(id, !keep_strip_focus);
+                }
+            });
         });
+        window.add_controller(self.shortcut_controller());
+        window.add_controller(self.drop_target());
+
         let weak = Rc::downgrade(self);
         window.connect_map(move |window| {
             let Some(shell) = weak.upgrade() else {
@@ -312,110 +484,474 @@ impl Shell {
                 });
             }
         });
-        *self.grid.borrow_mut() = Some(grid.clone());
+        *self.grid.borrow_mut() = Some(grid);
+        *self.chrome.borrow_mut() = Some(Rc::clone(&chrome));
         *self.window.borrow_mut() = Some(window.clone());
-        // GTK gives the first focus to the grid, the window's only
-        // focusable widget; the smoke checks that it holds it.
+        self.show_active();
         window.present();
+        self.focus_content();
         if self.mode == Mode::HandoverTest {
             println!("{{\"schema\":\"leanrows.gtk-handover\",\"version\":1,\"state\":\"ready\"}}");
         }
+        match self.mode {
+            Mode::TabsTest => self.wait_for(Waiting::TabsReport(String::from("ready"))),
+            Mode::AccessibilityTest => self.wait_for(Waiting::AccessibilityReady),
+            _ => {}
+        }
     }
 
-    fn open_path(self: &Rc<Self>, path: &Path) {
-        if self.worker.borrow().is_none() {
-            match Worker::start_with_platform(
-                Arc::new(wake_ui),
-                CellEncoding::Utf8,
-                portable_platform(),
-            ) {
-                Ok(worker) => *self.worker.borrow_mut() = Some(worker),
-                Err(error) => {
-                    self.fail(&format!("the document worker could not start: {error}"));
-                    return;
+    /// The file and tab shortcuts, taken before the grid sees the keys.
+    fn shortcut_controller(self: &Rc<Self>) -> gtk4::ShortcutController {
+        let controller = gtk4::ShortcutController::new();
+        controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        for accelerator in ACCELERATORS {
+            let Some(trigger) = gtk4::ShortcutTrigger::parse_string(accelerator.trigger) else {
+                continue;
+            };
+            let command = accelerator.command;
+            let weak = Rc::downgrade(self);
+            let action = gtk4::CallbackAction::new(move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.run_command(command);
+                }
+                glib::Propagation::Stop
+            });
+            controller.add_shortcut(gtk4::Shortcut::new(Some(trigger), Some(action)));
+        }
+        *self.shortcuts.borrow_mut() = Some(controller.clone());
+        controller
+    }
+
+    /// Files dropped on the window open in tabs.
+    fn drop_target(self: &Rc<Self>) -> gtk4::DropTarget {
+        let target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let weak = Rc::downgrade(self);
+        target.connect_drop(move |_, value, _, _| {
+            let (Some(shell), Ok(list)) = (weak.upgrade(), value.get::<gdk::FileList>()) else {
+                return false;
+            };
+            let paths: Vec<PathBuf> = list
+                .files()
+                .iter()
+                .filter_map(gio::prelude::FileExt::path)
+                .collect();
+            shell.open_dropped(paths);
+            true
+        });
+        target
+    }
+
+    fn run_command(self: &Rc<Self>, command: Command) {
+        match command {
+            Command::Open => self.show_open_dialog(),
+            Command::CloseTab => {
+                let id = self.tabs.borrow().active_id();
+                self.close_tab(id);
+            }
+            Command::NextTab | Command::PreviousTab => {
+                let target = self.tabs.borrow().neighbour(command == Command::NextTab);
+                if let Some(id) = target {
+                    self.activate_tab(id, true);
+                }
+            }
+            Command::Tab(number) => {
+                let target = self.tabs.borrow().by_number(number);
+                if let Some(id) = target {
+                    self.activate_tab(id, true);
                 }
             }
         }
-        let serial = self
-            .worker
-            .borrow()
-            .as_ref()
-            .map_or(0, |worker| worker.submit_path(path.to_path_buf()));
-        *self.document.borrow_mut() = Document {
-            serial,
-            path: path.to_path_buf(),
-            ..Document::default()
+    }
+
+    /// The Open dialog: `GtkFileDialog`, which uses the desktop's file
+    /// chooser portal when there is one and GTK's own dialog otherwise.
+    fn show_open_dialog(self: &Rc<Self>) {
+        if self.dialog.borrow().is_some() {
+            return;
+        }
+        let Some(window) = self.window.borrow().clone() else {
+            return;
         };
-        if let Some(grid) = self.grid() {
-            grid.set_shape(0, 0);
-            grid.set_cache(Arc::default());
+        let text = strings();
+        let data = gtk4::FileFilter::new();
+        data.set_name(Some(text.open_dialog_data_files));
+        for extension in SUPPORTED_EXTENSIONS {
+            data.add_suffix(extension);
         }
-        if let Some(window) = self.window.borrow().as_ref() {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
+        let all = gtk4::FileFilter::new();
+        all.set_name(Some(text.open_dialog_all_files));
+        all.add_pattern("*");
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&data);
+        filters.append(&all);
+        let dialog = gtk4::FileDialog::builder()
+            .title(text.open_dialog_title)
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&data)
+            .build();
+        let cancel = gio::Cancellable::new();
+        *self.dialog.borrow_mut() = Some(cancel.clone());
+        let weak = Rc::downgrade(self);
+        dialog.open_multiple(Some(&window), Some(&cancel), move |result| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            shell.dialog.borrow_mut().take();
+            match result {
+                Ok(files) => {
+                    let paths: Vec<PathBuf> = (0..files.n_items())
+                        .filter_map(|index| files.item(index).and_downcast::<gio::File>())
+                        .filter_map(|file| file.path())
+                        .collect();
+                    if paths.len() > MAX_OPEN_TABS {
+                        shell.set_status(strings().open_dialog_too_many);
+                    } else {
+                        shell.open_paths(paths);
+                    }
+                }
+                Err(error)
+                    if error.matches(gtk4::DialogError::Dismissed)
+                        || error.matches(gtk4::DialogError::Cancelled) =>
+                {
+                    shell.focus_content();
+                }
+                Err(error) => {
+                    shell.set_status(&failed(
+                        strings().status_open_one_failed,
+                        &error.to_string(),
+                    ));
+                }
+            }
+            if shell.mode == Mode::TabsTest {
+                shell.print_tabs_report("dialog-closed");
+            }
+        });
+    }
+
+    fn set_status(&self, message: &str) {
+        if let Some(chrome) = self.chrome() {
+            chrome.set_status(message);
+        }
+    }
+
+    /// Opens dropped files: at most [`MAX_OPEN_TABS`] at once, and only the
+    /// kinds `LeanRows` reads.
+    fn open_dropped(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        if paths.len() > MAX_OPEN_TABS {
+            let error = fill(english().drop_too_many, &[("count", &MAX_OPEN_TABS)]);
+            self.set_status(&failed(strings().status_drop_failed, &error));
+            return;
+        }
+        let dropped = paths.len();
+        let supported: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| is_supported_document_path(path))
+            .collect();
+        let skipped = dropped - supported.len();
+        self.open_paths(supported);
+        if skipped > 0 {
+            self.set_status(&fill(strings().status_drop_skipped, &[("count", &skipped)]));
+        }
+    }
+
+    /// Opens each file in a tab, as the Windows shell does: a file already
+    /// open is shown, the first file uses a blank tab, and the rest go
+    /// after the active tab. Failures are counted in the status strip.
+    fn open_paths(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        let mut failures = 0_usize;
+        let mut first_error = None;
+        for path in paths {
+            if let Err(error) = self.open_path(&path) {
+                failures += 1;
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            let message = if failures == 1 {
+                failed(strings().status_open_one_failed, &error)
+            } else {
+                fill(
+                    strings().status_open_many_failed,
+                    &[("count", &failures), ("error", &translate_message(&error))],
+                )
+            };
+            if matches!(self.mode, Mode::Window | Mode::TabsTest) {
+                self.set_status(&message);
+            } else {
+                self.fail(&message);
+            }
+        }
+        self.focus_content();
+    }
+
+    fn open_path(self: &Rc<Self>, path: &Path) -> Result<(), String> {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let plan = {
+            let tabs = self.tabs.borrow();
+            let showing = tabs.find(|tab| tab.key.as_ref() == Some(&key));
+            tabs.plan_open(showing, tabs.active().is_blank())
+        };
+        match plan {
+            OpenPlan::Showing => Ok(()),
+            OpenPlan::Switch(id) => {
+                self.activate_tab(id, false);
+                Ok(())
+            }
+            OpenPlan::Full => Err(fill(
+                english().status_tabs_limit,
+                &[("count", &MAX_OPEN_TABS)],
+            )),
+            OpenPlan::UseActive => {
+                let document = start_document(path, key)?;
+                *self.tabs.borrow_mut().active_mut() = document;
+                self.show_active();
+                Ok(())
+            }
+            OpenPlan::NewAfterActive => {
+                let document = start_document(path, key)?;
+                self.stash_view();
+                let added = self.tabs.borrow_mut().insert_after_active(document);
+                if added.is_none() {
+                    return Err(fill(
+                        english().status_tabs_limit,
+                        &[("count", &MAX_OPEN_TABS)],
+                    ));
+                }
+                self.show_active();
+                Ok(())
+            }
+        }
+    }
+
+    /// Keeps the grid's scroll position and active cell in the active tab.
+    fn stash_view(&self) {
+        let (Some(grid), Some(chrome)) = (self.grid(), self.chrome()) else {
+            return;
+        };
+        let (row, col) = grid.active_cell();
+        let view = TabView {
+            vertical: chrome.scrolled.vadjustment().value(),
+            horizontal: chrome.scrolled.hadjustment().value(),
+            row,
+            col,
+        };
+        self.tabs.borrow_mut().active_mut().view = view;
+    }
+
+    /// Shows the active tab: its rows, its place, its chrome and the strip.
+    fn show_active(&self) {
+        let (Some(grid), Some(chrome), Some(window)) =
+            (self.grid(), self.chrome(), self.window.borrow().clone())
+        else {
+            return;
+        };
+        let (shape, cache, view, tab_chrome, title) = {
+            let tabs = self.tabs.borrow();
+            let tab = tabs.active();
+            let cache = tab
+                .latest
+                .as_ref()
+                .map(|event| Arc::clone(&event.cache))
+                .unwrap_or_default();
+            let title = tab.path.as_deref().map_or_else(
+                || String::from("LeanRows"),
+                |path| {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    format!("{name} - LeanRows")
+                },
             );
-            window.set_title(Some(&format!("{name} - LeanRows")));
+            (tab.shape(), cache, tab.view, tab.chrome.clone(), title)
+        };
+        grid.set_shape(shape.0, shape.1);
+        grid.set_cache(cache);
+        grid.select_cell(view.row, view.col, false);
+        chrome.scrolled.vadjustment().set_value(view.vertical);
+        chrome.scrolled.hadjustment().set_value(view.horizontal);
+        chrome.show(&tab_chrome);
+        window.set_title(Some(&title));
+        self.painted_since_change.set(false);
+        self.sync_tab_strip();
+        self.ensure_viewport();
+    }
+
+    /// Switches to a tab. `focus_grid` gives the grid (or the empty state's
+    /// Open button) the keyboard focus, as a click or a shortcut does; arrow
+    /// keys in the strip keep it there.
+    fn activate_tab(self: &Rc<Self>, id: TabId, focus_grid: bool) {
+        if id != self.tabs.borrow().active_id() {
+            self.stash_view();
+            if !self.tabs.borrow_mut().activate(id) {
+                return;
+            }
+            self.show_active();
         }
+        if focus_grid {
+            self.focus_content();
+        }
+    }
+
+    /// Closes a tab after the current event, so a close button is not
+    /// removed while its own click runs.
+    fn close_tab(self: &Rc<Self>, id: TabId) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.close_tab_now(id);
+            }
+        });
+    }
+
+    fn close_tab_now(self: &Rc<Self>, id: TabId) {
+        let closed = self
+            .tabs
+            .borrow_mut()
+            .close(id, TabDoc::is_blank, TabDoc::default);
+        match closed {
+            Closed::NotOpen => return,
+            Closed::Background(document) => {
+                // Dropping the tab stops its worker and closes its file.
+                drop(document);
+                self.sync_tab_strip();
+            }
+            Closed::Neighbour(document) | Closed::Fresh(document) => {
+                drop(document);
+                self.show_active();
+            }
+        }
+        self.focus_content();
+        if self.mode == Mode::TabsTest {
+            self.print_tabs_report("closed");
+        }
+    }
+
+    /// Gives the keyboard focus to the grid, or to the empty state's Open
+    /// button when no rows show.
+    fn focus_content(&self) {
+        let (Some(grid), Some(chrome)) = (self.grid(), self.chrome()) else {
+            return;
+        };
+        if chrome.scrolled.is_visible() {
+            grid.grab_focus();
+        } else if chrome.empty_open.is_visible() {
+            chrome.empty_open.grab_focus();
+        }
+    }
+
+    /// Brings the strip in line with the tabs. The pages are made again
+    /// only when a label or the count changes.
+    fn sync_tab_strip(&self) {
+        let Some(chrome) = self.chrome() else {
+            return;
+        };
+        let (entries, selected) = {
+            let tabs = self.tabs.borrow();
+            let labels = tabs.labels(|tab| tab.path.as_deref());
+            let entries: Vec<(TabId, String)> = tabs.iter().map(|tab| tab.id).zip(labels).collect();
+            (entries, tabs.active_position())
+        };
+        self.syncing_strip.set(true);
+        if entries == *self.strip.borrow() {
+            chrome.tabs.set_current_page(u32::try_from(selected).ok());
+        } else {
+            let weak = SHELL.with(|slot| slot.borrow().as_ref().map(Rc::downgrade));
+            let close: Rc<dyn Fn(TabId)> = Rc::new(move |id| {
+                if let Some(shell) = weak.as_ref().and_then(std::rc::Weak::upgrade) {
+                    shell.close_tab(id);
+                }
+            });
+            chrome.set_tabs(&entries, selected, &close);
+            *self.strip.borrow_mut() = entries;
+        }
+        self.syncing_strip.set(false);
     }
 
     fn drain_worker_events(self: &Rc<Self>) {
-        loop {
-            let event = self.worker.borrow().as_ref().and_then(Worker::poll);
-            let Some(event) = event else {
-                break;
-            };
-            self.apply_event(event);
+        let mut events = Vec::new();
+        for tab in self.tabs.borrow().iter() {
+            if let Some(worker) = tab.state.worker.as_ref() {
+                while let Some(event) = worker.poll() {
+                    events.push((tab.id, event));
+                }
+            }
+        }
+        for (id, event) in events {
+            self.apply_event(id, event);
         }
     }
 
-    fn apply_event(self: &Rc<Self>, event: WorkerEvent) {
-        if let WorkerResult::Failed { message } = &event.result {
-            let message = message.clone();
-            if let Some(window) = self.window.borrow().as_ref() {
-                window.set_title(Some(&format!("LeanRows - {message}")));
+    fn apply_event(self: &Rc<Self>, id: TabId, event: WorkerEvent) {
+        let rules = event_chrome(&event);
+        let status = event_status(&event);
+        let active = id == self.tabs.borrow().active_id();
+        let failure = match &event.result {
+            WorkerResult::Failed { message } => Some(message.clone()),
+            WorkerResult::Ready { .. } => None,
+        };
+        let was_hidden;
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(tab) = tabs.get_mut(id) else {
+                return;
+            };
+            if tab.serial != event.serial {
+                return;
             }
-            if self.mode != Mode::Window {
-                self.fail(&format!("the file could not be opened: {message}"));
+            was_hidden = tab.chrome.empty.is_some();
+            tab.chrome.status = status;
+            tab.chrome.file_meta = file_meta_text(rules.source_bytes);
+            tab.chrome.empty = if rules.grid_visible {
+                None
+            } else {
+                rules.empty_state
+            };
+            tab.chrome.progress_visible = rules.progress_visible;
+            tab.chrome.progress_percent = rules.progress_percent;
+            if failure.is_none() {
+                tab.cached = CachedRange {
+                    first: event.cache_first_row,
+                    count: u64::from(event.cached_rows),
+                };
+                tab.pending = pending_after_answer(tab.pending, event.cache_first_row);
+            }
+        }
+        if let Some(message) = failure {
+            self.show_failure(active, &message);
+            return;
+        }
+        if !active {
+            if let Some(tab) = self.tabs.borrow_mut().get_mut(id) {
+                tab.latest = Some(event);
             }
             return;
         }
-        let data_columns = event
-            .columns
-            .map_or(0, |columns| usize::from(columns.data_columns()));
-        let total_cols = if data_columns == 0 {
-            0
-        } else {
-            data_columns + 1
-        };
+        let (rows, cols) = event_shape(&event);
         if let Some(grid) = self.grid() {
-            grid.set_shape(event.progress.available_rows, total_cols);
+            grid.set_shape(rows, cols);
             grid.set_cache(Arc::clone(&event.cache));
         }
-        {
-            let mut document = self.document.borrow_mut();
-            document.cached = CachedRange {
-                first: event.cache_first_row,
-                count: u64::from(event.cached_rows),
-            };
-            document.pending = pending_after_answer(document.pending, event.cache_first_row);
-        }
-        if self.mode == Mode::Measure {
-            let mut probe = self.probe.borrow_mut();
-            let last_cached = event
-                .cache_first_row
-                .saturating_add(u64::from(event.cached_rows));
-            if probe.stage == Stage::RowJump
-                && probe.row_jump_cache.is_none()
-                && event.progress.available_rows > 0
-                && last_cached >= event.progress.available_rows
-            {
-                probe.row_jump_cache = probe.jump_started.map(|start| start.elapsed());
+        if let Some(chrome) = self.chrome() {
+            let tab_chrome = self.tabs.borrow().active().chrome.clone();
+            chrome.show(&tab_chrome);
+            // The rows replace the empty state; the grid takes the focus the
+            // empty state's button held.
+            if was_hidden && tab_chrome.empty.is_none() {
+                let focus = self.window.borrow().as_ref().and_then(GtkWindowExt::focus);
+                if focus.is_none() || focus.as_ref() == Some(chrome.empty_open.upcast_ref()) {
+                    self.focus_content();
+                }
             }
+        }
+        self.painted_since_change.set(false);
+        if self.mode == Mode::Measure {
+            self.note_row_jump_cache(&event);
         }
         let complete = event.progress.complete;
         let unusable_and_done = complete && !event_is_usable(&event);
-        self.document.borrow_mut().latest = Some(event);
+        self.tabs.borrow_mut().active_mut().latest = Some(event);
         if complete {
             let mut probe = self.probe.borrow_mut();
             if probe.scan_complete.is_none() {
@@ -437,8 +973,38 @@ impl Shell {
         }
     }
 
-    /// Asks the worker for rows when a visible row is not cached and the
-    /// same request is not already pending.
+    /// Shows a tab's failure; a test mode other than the tabs test fails.
+    fn show_failure(&self, active: bool, message: &str) {
+        if active {
+            if let Some(chrome) = self.chrome() {
+                let tab_chrome = self.tabs.borrow().active().chrome.clone();
+                chrome.show(&tab_chrome);
+            }
+            self.painted_since_change.set(false);
+            self.focus_content();
+        }
+        if !matches!(self.mode, Mode::Window | Mode::TabsTest) {
+            self.fail(&format!("the file could not be opened: {message}"));
+        }
+    }
+
+    /// Notes when the worker's rows for the measured row jump arrived.
+    fn note_row_jump_cache(&self, event: &WorkerEvent) {
+        let mut probe = self.probe.borrow_mut();
+        let last_cached = event
+            .cache_first_row
+            .saturating_add(u64::from(event.cached_rows));
+        if probe.stage == Stage::RowJump
+            && probe.row_jump_cache.is_none()
+            && event.progress.available_rows > 0
+            && last_cached >= event.progress.available_rows
+        {
+            probe.row_jump_cache = probe.jump_started.map(|start| start.elapsed());
+        }
+    }
+
+    /// Asks the active tab's worker for rows when a visible row is not
+    /// cached and the same request is not already pending.
     fn ensure_viewport(&self) {
         let Some(grid) = self.grid() else {
             return;
@@ -447,15 +1013,15 @@ impl Shell {
             return;
         };
         let (total_rows, _) = grid.shape();
-        let mut document = self.document.borrow_mut();
+        let mut tabs = self.tabs.borrow_mut();
+        let document = tabs.active_mut();
         let Some(start) =
             viewport_request(first, last, document.cached, document.pending, total_rows)
         else {
             return;
         };
-        let sent = self
+        let sent = document
             .worker
-            .borrow()
             .as_ref()
             .is_some_and(|worker| worker.request_viewport(document.serial, start));
         if sent {
@@ -465,6 +1031,7 @@ impl Shell {
 
     fn after_paint(self: &Rc<Self>) {
         self.ensure_viewport();
+        self.painted_since_change.set(true);
         let Some(grid) = self.grid() else {
             return;
         };
@@ -474,33 +1041,193 @@ impl Shell {
             Mode::DocumentSmoke => self.finish_smoke_when_drawn(&grid, frame),
             Mode::Measure => self.measure_step(&grid, frame),
             Mode::HandoverTest => self.finish_handover_when_drawn(frame),
-            Mode::AccessibilityTest => self.accessibility_ready_when_drawn(&grid, frame),
+            Mode::AccessibilityTest | Mode::TabsTest => self.reply_when_settled(&grid, frame),
         }
     }
 
-    /// Prints the ready line once row 0 is drawn and the scan is complete,
-    /// so the screen reader client sees the final row count.
-    fn accessibility_ready_when_drawn(&self, grid: &GridView, frame: FrameRecord) {
-        if self.probe.borrow().stage != Stage::FirstRows || !frame.shows_first_rows() {
+    /// Runs one test-mode command from standard input.
+    fn run_test_command(self: &Rc<Self>, command: &str) {
+        let (verb, argument) = command.split_once(' ').unwrap_or((command, ""));
+        if self.mode == Mode::AccessibilityTest {
+            if self.probe.borrow().stage == Stage::Done {
+                return;
+            }
+            match verb {
+                "open" => {
+                    self.open_paths(vec![PathBuf::from(argument)]);
+                    self.wait_for(Waiting::AccessibilityReady);
+                }
+                "key" => {
+                    self.press(argument);
+                    self.wait_for(Waiting::AccessibilityReady);
+                }
+                _ => self.finish_accessibility_test(),
+            }
             return;
         }
-        let complete = self
-            .document
-            .borrow()
-            .latest
-            .as_ref()
-            .is_some_and(|event| event.progress.complete);
-        if !complete {
+        match verb {
+            "" => self.app.quit(),
+            "open" => {
+                self.open_paths(vec![PathBuf::from(argument)]);
+                self.print_tabs_report(verb);
+            }
+            "drop" => {
+                // Through the window's own drop target, as a drop from a
+                // file manager arrives.
+                let files: Vec<gio::File> = argument.split('\t').map(gio::File::for_path).collect();
+                let target = self
+                    .window
+                    .borrow()
+                    .as_ref()
+                    .and_then(|window| controller::<gtk4::DropTarget>(window.upcast_ref()));
+                match target {
+                    Some(target) => {
+                        let value = glib::BoxedValue(gdk::FileList::from_array(&files).to_value());
+                        let _: bool = target.emit_by_name("drop", &[&value, &0.0_f64, &0.0_f64]);
+                        self.print_tabs_report(verb);
+                    }
+                    None => self.fail("the window takes no dropped files"),
+                }
+            }
+            "middle-click" => {
+                // Through the tab's own middle-button gesture.
+                let gesture = argument.parse::<u32>().ok().and_then(|position| {
+                    let chrome = self.chrome()?;
+                    let page = chrome.tabs.nth_page(Some(position))?;
+                    let tab = chrome.tabs.tab_label(&page)?;
+                    controller::<gtk4::GestureClick>(&tab).filter(|gesture| gesture.button() == 2)
+                });
+                match gesture {
+                    // The close runs on the main loop and prints `closed`.
+                    Some(gesture) => {
+                        gesture.emit_by_name::<()>("released", &[&1_i32, &4.0_f64, &4.0_f64]);
+                    }
+                    None => self.fail(&format!("tab {argument} has no middle-click close")),
+                }
+            }
+            "dialog-accept" => self.accept_dialog(Path::new(argument)),
+            "key" => {
+                if self.press(argument) {
+                    self.print_tabs_report(verb);
+                } else {
+                    self.fail(&format!("no shortcut is bound to {argument}"));
+                }
+            }
+            "close-button" => {
+                let parts = argument.parse::<usize>().ok().and_then(|position| {
+                    self.chrome().and_then(|chrome| chrome.tab_parts(position))
+                });
+                match parts {
+                    // The close runs on the main loop and prints `closed`.
+                    Some((_, button)) => button.emit_clicked(),
+                    None => self.fail(&format!("there is no tab {argument}")),
+                }
+            }
+            "click-open" | "click-empty-open" => {
+                let Some(chrome) = self.chrome() else {
+                    return;
+                };
+                if verb == "click-open" {
+                    chrome.open.emit_clicked();
+                } else {
+                    chrome.empty_open.emit_clicked();
+                }
+                self.print_tabs_report(verb);
+            }
+            "dialog-cancel" => {
+                // The dialog's callback prints `dialog-closed`.
+                let cancel = self.dialog.borrow().clone();
+                match cancel {
+                    Some(cancel) => cancel.cancel(),
+                    None => self.fail("no Open dialog is open"),
+                }
+            }
+            "select" => {
+                let (Some(grid), Ok(row)) = (self.grid(), argument.parse::<u64>()) else {
+                    self.fail(&format!("cannot select row {argument}"));
+                    return;
+                };
+                grid.select_cell(row, 1, true);
+                self.wait_for(Waiting::TabsReport(String::from("select")));
+            }
+            "wait" => self.wait_for(Waiting::TabsReport(String::from("wait"))),
+            _ => self.print_tabs_report(verb),
+        }
+    }
+
+    /// Runs the shortcut bound to `trigger` as a key press would. Returns
+    /// whether one is bound.
+    fn press(&self, trigger: &str) -> bool {
+        let Some(controller) = self.shortcuts.borrow().clone() else {
+            return false;
+        };
+        let Some(window) = self.window.borrow().clone() else {
+            return false;
+        };
+        let Some(wanted) = gtk4::ShortcutTrigger::parse_string(trigger) else {
+            return false;
+        };
+        let found = (0..controller.n_items())
+            .filter_map(|index| controller.item(index).and_downcast::<gtk4::Shortcut>())
+            .find(|shortcut| shortcut.trigger().is_some_and(|bound| bound.equal(&wanted)));
+        match found.and_then(|shortcut| shortcut.action()) {
+            Some(action) => {
+                let _ = action.activate(
+                    gtk4::ShortcutActionFlags::empty(),
+                    window.upcast_ref::<gtk4::Widget>(),
+                    None,
+                );
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replies once the active tab has settled and a frame was drawn after
+    /// its last change.
+    fn wait_for(&self, waiting: Waiting) {
+        *self.waiting.borrow_mut() = Some(waiting);
+        self.painted_since_change.set(false);
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.queue_draw();
+        }
+        if let Some(grid) = self.grid() {
+            grid.queue_draw();
+        }
+    }
+
+    fn reply_when_settled(self: &Rc<Self>, grid: &GridView, frame: FrameRecord) {
+        let Some(waiting) = self.waiting.borrow().clone() else {
+            return;
+        };
+        let (settled, shows_rows) = {
+            let tabs = self.tabs.borrow();
+            let tab = tabs.active();
+            (tab.settled(), tab.chrome.empty.is_none())
+        };
+        if !settled || !self.painted_since_change.get() {
             return;
         }
-        self.probe.borrow_mut().stage = Stage::ScanComplete;
-        let (rows, cols) = grid.shape();
-        let (live_rows, live_cells) = live_objects();
-        println!(
-            "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"ready\",\"pid\":{},\"rows\":{rows},\"columns\":{cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells}}}",
-            std::process::id()
-        );
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        match waiting {
+            Waiting::AccessibilityReady => {
+                if !shows_rows || !frame.shows_first_rows() {
+                    return;
+                }
+                self.waiting.borrow_mut().take();
+                self.probe.borrow_mut().stage = Stage::ScanComplete;
+                let (rows, cols) = grid.shape();
+                let (live_rows, live_cells) = live_objects();
+                println!(
+                    "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"ready\",\"pid\":{},\"rows\":{rows},\"columns\":{cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells}}}",
+                    std::process::id()
+                );
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+            Waiting::TabsReport(reply) => {
+                self.waiting.borrow_mut().take();
+                self.print_tabs_report(&reply);
+            }
+        }
     }
 
     /// The accessibility test's report: what the grid holds after the
@@ -549,12 +1276,162 @@ impl Shell {
         self.app.quit();
     }
 
+    /// Test only: picks `path` in GTK's in-process Open dialog and presses
+    /// Open; the dialog's own callback opens it and prints `dialog-closed`.
+    #[allow(deprecated)]
+    fn accept_dialog(self: &Rc<Self>, path: &Path) {
+        let Some(main) = self.window.borrow().clone() else {
+            return;
+        };
+        let Some(dialog) = chooser_dialog(main.upcast_ref()) else {
+            self.fail("no in-process Open dialog is open");
+            return;
+        };
+        if let Err(error) = dialog.set_file(&gio::File::for_path(path)) {
+            self.fail(&format!(
+                "the dialog cannot pick {}: {error}",
+                path.display()
+            ));
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let started = Instant::now();
+        let mut picked_ticks = 0_u32;
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if dialog.files().n_items() > 0 {
+                // A few frames for the file list to draw its rows, whose
+                // icons the report then checks.
+                picked_ticks += 1;
+                if picked_ticks < 6 {
+                    return glib::ControlFlow::Continue;
+                }
+                shell.print_tabs_report("dialog-picked");
+                dialog.response(gtk4::ResponseType::Accept);
+                return glib::ControlFlow::Break;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                shell.fail("the Open dialog never picked the file");
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// The tabs test's line: the tabs, the strip, the chrome's words and
+    /// visibility, the grid, where the focus is, and the PSS after a trim.
+    #[allow(clippy::too_many_lines)]
+    fn print_tabs_report(&self, reply: &str) {
+        let (Some(grid), Some(chrome), Some(window)) =
+            (self.grid(), self.chrome(), self.window.borrow().clone())
+        else {
+            return;
+        };
+        let Some(reading) = self.read_around_trim() else {
+            return;
+        };
+        let (labels, active, workers, complete) = {
+            let tabs = self.tabs.borrow();
+            let labels = tabs.labels(|tab| tab.path.as_deref());
+            let workers = tabs.iter().filter(|tab| tab.state.worker.is_some()).count();
+            let complete = tabs
+                .active()
+                .latest
+                .as_ref()
+                .is_some_and(|event| event.progress.complete);
+            (labels, tabs.active_position(), workers, complete)
+        };
+        let strip_labels: Vec<String> = (0..usize::try_from(chrome.tabs.n_pages()).unwrap_or(0))
+            .filter_map(|position| chrome.tab_parts(position).map(|(text, _)| text))
+            .collect();
+        let focus = GtkWindowExt::focus(&window);
+        let focus_name = match focus {
+            None => "none",
+            Some(widget) if widget == *grid.upcast_ref::<gtk4::Widget>() => "grid",
+            Some(widget) if widget == *chrome.open.upcast_ref::<gtk4::Widget>() => "open",
+            Some(widget) if widget == *chrome.empty_open.upcast_ref::<gtk4::Widget>() => {
+                "empty_open"
+            }
+            Some(widget)
+                if widget.is_ancestor(&chrome.tabs)
+                    || widget == *chrome.tabs.upcast_ref::<gtk4::Widget>() =>
+            {
+                "tabs"
+            }
+            Some(_) => "other",
+        };
+        let (rows, cols) = grid.shape();
+        let (active_row, active_col) = grid.active_cell();
+        let toplevels = gtk4::Window::toplevels().n_items();
+        let (dialog_icons, missing_icons) = dialog_icons(window.upcast_ref());
+        let quoted = |items: &[String]| {
+            let inner: Vec<String> = items
+                .iter()
+                .map(|item| format!("\"{}\"", escape_json(item)))
+                .collect();
+            format!("[{}]", inner.join(","))
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let percent = (chrome.progress.fraction() * 100.0).round() as u64;
+        println!(
+            "{{\"schema\":\"leanrows.gtk-tabs\",\"version\":1,\"reply\":\"{}\",\"labels\":{},\"strip_labels\":{},\"active\":{active},\"strip_current\":{},\"strip_visible\":{},\"strip_pages\":{},\"workers\":{workers},\"title\":\"{}\",\"file_name\":\"{}\",\"file_meta\":\"{}\",\"status\":\"{}\",\"toolbar_visible\":{},\"open_label\":\"{}\",\"open_visible\":{},\"status_visible\":{},\"empty_visible\":{},\"eyebrow\":\"{}\",\"empty_title\":\"{}\",\"empty_body\":\"{}\",\"empty_open_visible\":{},\"empty_open_label\":\"{}\",\"grid_visible\":{},\"progress_visible\":{},\"progress_percent\":{percent},\"scan_complete\":{complete},\"rows\":{rows},\"columns\":{cols},\"active_row\":{active_row},\"active_column\":{active_col},\"vertical\":{},\"focus\":\"{focus_name}\",\"dialog_open\":{},\"toplevels\":{toplevels},\"dialog_icons\":{},\"missing_icons\":{},\"pss_after_trim_bytes\":{},\"svg_loader\":{}}}",
+            escape_json(reply),
+            quoted(&labels),
+            quoted(&strip_labels),
+            chrome.tabs.current_page().map_or(-1, i64::from),
+            chrome.tabs.is_visible(),
+            chrome.tabs.n_pages(),
+            escape_json(
+                &window
+                    .title()
+                    .map(|title| title.to_string())
+                    .unwrap_or_default()
+            ),
+            escape_json(&chrome.file_name.text()),
+            escape_json(&chrome.file_meta.text()),
+            escape_json(&chrome.status.text()),
+            chrome.toolbar.is_visible(),
+            escape_json(
+                &chrome
+                    .open
+                    .label()
+                    .map(|label| label.to_string())
+                    .unwrap_or_default()
+            ),
+            chrome.open.is_visible(),
+            chrome.status.is_visible(),
+            chrome.empty.is_visible(),
+            escape_json(&chrome.empty_eyebrow.text()),
+            escape_json(&chrome.empty_title.text()),
+            escape_json(&chrome.empty_body.text()),
+            chrome.empty_open.is_visible(),
+            escape_json(
+                &chrome
+                    .empty_open
+                    .label()
+                    .map(|label| label.to_string())
+                    .unwrap_or_default()
+            ),
+            chrome.scrolled.is_visible(),
+            chrome.progress.is_visible(),
+            chrome.scrolled.vadjustment().value(),
+            self.dialog.borrow().is_some(),
+            quoted(&dialog_icons),
+            quoted(&missing_icons),
+            reading.after,
+            reading.svg_loader,
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+
     fn finish_smoke_when_drawn(&self, grid: &GridView, frame: FrameRecord) {
         if self.probe.borrow().stage == Stage::Done {
             return;
         }
-        let document = self.document.borrow();
-        let Some(event) = document.latest.as_ref() else {
+        let tabs = self.tabs.borrow();
+        let Some(event) = tabs.active().latest.as_ref() else {
             return;
         };
         let Some(required) = required_row_zero_columns(event) else {
@@ -566,7 +1443,7 @@ impl Shell {
         let Some(evidence) = evidence_from_event(event) else {
             return;
         };
-        drop(document);
+        drop(tabs);
         self.probe.borrow_mut().stage = Stage::Done;
         let checks = self.shell_checks(grid, frame, &evidence.preview);
         let json = document_smoke_json(&evidence, checks);
@@ -587,7 +1464,8 @@ impl Shell {
         let controls = window.as_ref().is_some_and(WidgetExt::is_mapped)
             && grid.is_mapped()
             && grid.width() > 0
-            && grid.height() > 0;
+            && grid.height() > 0
+            && self.chrome_checks();
         // The grid must already hold the keyboard focus the window gave it;
         // the check does not take the focus itself.
         let keyboard_focus = window
@@ -595,10 +1473,14 @@ impl Shell {
             .and_then(GtkWindowExt::focus)
             .is_some_and(|focus| focus == *grid.upcast_ref::<gtk4::Widget>());
         grid.select_cell(0, 1, false);
-        let accessibility =
-            self.document.borrow().latest.as_ref().is_some_and(|event| {
-                grid.accessible_label() == active_cell_name(&event.cache, 0, 1)
-            }) && grid.accessible_label().ends_with(first_cell);
+        let accessibility = self
+            .tabs
+            .borrow()
+            .active()
+            .latest
+            .as_ref()
+            .is_some_and(|event| grid.accessible_label() == active_cell_name(&event.cache, 0, 1))
+            && grid.accessible_label().ends_with(first_cell);
         let theme_text = grid.color();
         let system_colors = grid.has_css_class("view")
             && frame.text_rgba
@@ -616,11 +1498,45 @@ impl Shell {
         }
     }
 
+    /// The Windows smoke's chrome checks for one open file: the toolbar,
+    /// the Open button and the status strip show with their words; the
+    /// empty state and the tab strip do not; the progress rule shows only
+    /// while the scan runs.
+    fn chrome_checks(&self) -> bool {
+        let Some(chrome) = self.chrome() else {
+            return false;
+        };
+        let tabs = self.tabs.borrow();
+        let Some(event) = tabs.active().latest.as_ref() else {
+            return false;
+        };
+        let text = strings();
+        let mapped = [
+            chrome.toolbar.upcast_ref::<gtk4::Widget>(),
+            chrome.open.upcast_ref(),
+            chrome.status.upcast_ref(),
+            chrome.scrolled.upcast_ref(),
+        ]
+        .iter()
+        .all(|widget| widget.is_mapped());
+        let hidden = !chrome.empty.is_visible() && !chrome.tabs.is_visible();
+        let words = chrome.open.label().as_deref() == Some(text.open_button)
+            && chrome.empty_open.label().as_deref() == Some(text.empty_open_button)
+            && chrome.status.text() == event_status(event);
+        let progress = chrome.progress.is_visible() != event.progress.complete;
+        let checks = [mapped, hidden, words, progress];
+        if checks.iter().any(|passed| !passed) {
+            eprintln!("document smoke chrome checks (mapped, hidden, words, progress): {checks:?}");
+        }
+        checks.iter().all(|passed| *passed)
+    }
+
     fn finish_handover_when_drawn(&self, frame: FrameRecord) {
         if self.probe.borrow().stage == Stage::Done || !frame.shows_first_rows() {
             return;
         }
-        let document = self.document.borrow();
+        let tabs = self.tabs.borrow();
+        let document = tabs.active();
         let Some(first_cell) = document
             .latest
             .as_ref()
@@ -628,8 +1544,12 @@ impl Shell {
         else {
             return;
         };
-        let path = document.path.display().to_string();
-        drop(document);
+        let path = document
+            .path
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        drop(tabs);
         self.probe.borrow_mut().stage = Stage::Done;
         println!(
             "{{\"schema\":\"leanrows.gtk-handover\",\"version\":1,\"state\":\"opened\",\"path\":\"{}\",\"first_cell\":\"{}\"}}",
@@ -648,8 +1568,9 @@ impl Shell {
                 }
                 let elapsed = self.started.elapsed();
                 let complete = self
-                    .document
+                    .tabs
                     .borrow()
+                    .active()
                     .latest
                     .as_ref()
                     .is_some_and(|event| event.progress.complete);
@@ -709,10 +1630,18 @@ impl Shell {
                 let Some(reading) = self.read_around_trim() else {
                     return;
                 };
+                let sysv = match crate::memory::current_sysv_shm_pss_bytes() {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.fail(&error);
+                        return;
+                    }
+                };
                 let mut probe = self.probe.borrow_mut();
                 probe.svg_loader.after_jumps = reading.svg_loader;
                 probe.pss_before_scroll_back_trim = reading.before;
                 probe.pss_after_scroll_back = reading.after;
+                probe.sysv_shm_after_jumps = sysv;
                 drop(probe);
                 self.probe.borrow_mut().stage = Stage::Done;
                 let Some(window) = self.window.borrow().clone() else {
@@ -804,10 +1733,12 @@ impl Shell {
         };
         let (rows, cols) = grid.shape();
         println!(
-            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{},\"display_backend\":\"{backend}\",\"client_decorated\":{client_decorated},\"svg_loader_after_first_paint\":{},\"svg_loader_after_jumps\":{},\"title_bar_icons\":\"{}\"}}",
+            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"x11_full_redraw\":{},\"sysv_shm_pss_after_jumps_bytes\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{},\"display_backend\":\"{backend}\",\"client_decorated\":{client_decorated},\"svg_loader_after_first_paint\":{},\"svg_loader_after_jumps\":{},\"title_bar_icons\":\"{}\"}}",
             escape_json(&probe.renderer_name),
             self.renderer.mode.as_str(),
             self.renderer.applied,
+            self.renderer.x11_full_redraw,
+            probe.sysv_shm_after_jumps,
             micros(probe.first_rows),
             micros(probe.scan_complete),
             probe.complete_at_first_rows,
@@ -835,6 +1766,92 @@ impl Shell {
         self.exit_code.set(1);
         self.app.quit();
     }
+}
+
+/// The icon names the windows other than `main` show (the Open dialog when
+/// GTK draws it itself), and those the icon theme has no file for.
+/// The first controller of type `T` on `widget`.
+fn controller<T: IsA<gtk4::EventController> + IsA<glib::Object>>(
+    widget: &gtk4::Widget,
+) -> Option<T> {
+    let controllers = widget.observe_controllers();
+    (0..controllers.n_items()).find_map(|index| controllers.item(index).and_downcast::<T>())
+}
+
+/// The Open dialog GTK shows in this process when no portal answers.
+#[allow(deprecated)]
+fn chooser_dialog(main: &gtk4::Window) -> Option<gtk4::FileChooserDialog> {
+    let toplevels = gtk4::Window::toplevels();
+    (0..toplevels.n_items())
+        .filter_map(|index| {
+            toplevels
+                .item(index)
+                .and_downcast::<gtk4::FileChooserDialog>()
+        })
+        .find(|window| window.upcast_ref::<gtk4::Window>() != main)
+}
+
+fn dialog_icons(main: &gtk4::Window) -> (Vec<String>, Vec<String>) {
+    // One entry per image: the names GTK tries for it, in order.
+    let mut images: Vec<Vec<String>> = Vec::new();
+    let toplevels = gtk4::Window::toplevels();
+    for index in 0..toplevels.n_items() {
+        let Some(window) = toplevels.item(index).and_downcast::<gtk4::Window>() else {
+            continue;
+        };
+        if window == *main {
+            continue;
+        }
+        let mut stack = vec![window.upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if let Some(image) = widget.downcast_ref::<gtk4::Image>() {
+                if let Some(name) = image.icon_name() {
+                    images.push(vec![name.to_string()]);
+                }
+                if let Some(themed) = image.gicon().and_downcast::<gio::ThemedIcon>() {
+                    images.push(themed.names().iter().map(ToString::to_string).collect());
+                }
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                child = current.next_sibling();
+                stack.push(current);
+            }
+        }
+    }
+    let theme = gtk4::IconTheme::for_display(&WidgetExt::display(main));
+    // An image is missing when the theme has none of its names.
+    let mut missing: Vec<String> = images
+        .iter()
+        .filter(|names| !names.iter().any(|name| theme.has_icon(name)))
+        .filter_map(|names| names.first().cloned())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    let mut names: Vec<String> = images.into_iter().flatten().collect();
+    names.sort();
+    names.dedup();
+    (names, missing)
+}
+
+/// A tab for `path` with a worker reading it.
+fn start_document(path: &Path, key: PathBuf) -> Result<TabDoc, String> {
+    let worker =
+        Worker::start_with_platform(Arc::new(wake_ui), CellEncoding::Utf8, portable_platform())
+            .map_err(|error| format!("the document worker could not start: {error}"))?;
+    let serial = worker.submit_path(path.to_path_buf());
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Ok(TabDoc {
+        path: Some(path.to_path_buf()),
+        key: Some(key),
+        worker: Some(worker),
+        serial,
+        chrome: TabChrome::opening(name),
+        ..TabDoc::default()
+    })
 }
 
 /// Points the display's icon theme at the bundled icons only.
