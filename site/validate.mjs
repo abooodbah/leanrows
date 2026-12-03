@@ -61,6 +61,15 @@ requireMatch(html, /href="https:\/\/abooodbah\.github\.io\/leandoc\/"/i, "the pa
 requireMatch(html, /href="https:\/\/abooodbah\.github\.io\/"/, "the page must link the Lean Apps hub");
 requireMatch(
   html,
+  /<section class="section evidence-section" id="macos" aria-labelledby="macos-title">/,
+  "the macOS (preview) section is required",
+);
+requireMatch(html, /macOS \(preview\)/, "the macOS section must say the build is a preview");
+requireMatch(html, /-macos-universal-preview\.zip/, "the macOS section must name the universal ZIP");
+requireMatch(html, /Open Anyway/, "the macOS section must explain Gatekeeper's Open Anyway");
+requireMatch(html, /Privacy &amp; Security/, "the macOS section must say where Open Anyway is");
+requireMatch(
+  html,
   /<meta\s+name="description"[^>]*Excel \.xlsx/i,
   "the page description must say that LeanRows opens Excel .xlsx workbooks",
 );
