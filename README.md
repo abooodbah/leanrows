@@ -103,6 +103,64 @@ the test; try again a day later. Google asks testers to keep the app installed
 for 14 days. The APK is also attached to each
 [Android release](https://github.com/abooodbah/leanrows-android/releases).
 
+### macOS (preview)
+
+A preview of LeanRows for macOS is attached to the
+[latest release](https://github.com/abooodbah/leanrows/releases/latest) as
+`LeanRows-v<version>-macos-universal-preview.zip`. It is built for macOS 11 or
+later, on Apple silicon and Intel Macs. Its tests run on macOS 15 on Apple
+silicon, with the Intel build under Rosetta. It opens the same files as the
+Windows app, with tabs, sorting, find, go to row, zoom, five themes, English,
+Simplified Chinese and Japanese, and VoiceOver.
+
+It is a preview: the app is signed ad hoc, not with an Apple Developer ID, and
+it is not notarized. Some Windows features are not on macOS yet: hiding
+columns, the separator and encoding menus, and Match case in find.
+
+To install it:
+
+1. Download the ZIP and its `.sha256` file from the release, and check the ZIP:
+
+   ```sh
+   shasum -a 256 -c LeanRows-v<version>-macos-universal-preview.sha256
+   ```
+
+2. Open the ZIP and move `LeanRows.app` to your Applications folder.
+3. Open LeanRows. macOS says it cannot check the app for malicious software,
+   because the app is not notarized. Click **Done**.
+4. Open **System Settings**, then **Privacy & Security**. Below Security, next
+   to the message about LeanRows, click **Open Anyway**, then confirm with your
+   password or Touch ID.
+5. Open LeanRows again and click **Open**. macOS remembers the choice.
+
+On macOS 11 and 12, the same button is in **System Preferences**, **Security &
+Privacy**, **General**. On macOS 14 and earlier, Control-clicking the app and
+choosing **Open** also works. You do not need to turn off Gatekeeper for the
+whole system.
+
+With Homebrew:
+
+```sh
+brew install --cask abooodbah/tap/leanrows
+```
+
+The release attests the ZIP's build. With the GitHub CLI you can check that
+your download was built from this repository by its release workflow:
+
+```sh
+gh attestation verify LeanRows-v<version>-macos-universal-preview.zip --repo abooodbah/leanrows
+```
+
+The macOS app never connects to the network: it has no update check. It saves
+its settings with macOS's user defaults (`io.github.abooodbah.LeanRows`) and
+keeps search and sort scratch data in `~/Library/Caches/LeanRows`. To remove
+everything, delete `LeanRows.app`, then run:
+
+```sh
+defaults delete io.github.abooodbah.LeanRows
+rm -rf ~/Library/Caches/LeanRows
+```
+
 ## Supported formats
 
 CSV, TSV, JSONL, NDJSON, log, plain text, and `.xlsx` workbooks (stored cell

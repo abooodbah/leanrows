@@ -1155,8 +1155,9 @@ pre {
   }
 }
 
-/* Android closed-test sign-up */
-.android-join {
+/* Android closed-test sign-up and the macOS preview download */
+.android-join,
+.macos-download {
   margin: 1.5rem 0 1rem;
 }
 
