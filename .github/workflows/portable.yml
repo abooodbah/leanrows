@@ -188,4 +188,6 @@ jobs:
           LEANROWS_GTK_BACKEND: wayland
           LEANROWS_GTK_CLIENT_DECORATED: ${{ matrix.client_decorated }}
         run: |
-          timeout 1500 dbus-run-session -- bash .github/scripts/run_under_wayland.sh ${{ matrix.compositor }}             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget --             --ignored --test-threads=1 --nocapture
+          timeout 1500 dbus-run-session -- bash .github/scripts/run_under_wayland.sh ${{ matrix.compositor }} \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget -- \
+            --ignored --test-threads=1 --nocapture
