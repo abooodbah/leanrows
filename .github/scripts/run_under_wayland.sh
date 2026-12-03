@@ -15,7 +15,10 @@ set -euo pipefail
 compositor="$1"
 shift
 socket=leanrows-wayland-0
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+# A fresh runtime directory per launch, so a socket left by an earlier
+# compositor cannot be taken for this one's.
+XDG_RUNTIME_DIR="$(mktemp -d)"
+export XDG_RUNTIME_DIR
 chmod 700 "$XDG_RUNTIME_DIR"
 log="$(mktemp)"
 
