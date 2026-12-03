@@ -25,7 +25,7 @@ use crate::budget::DisplayBackend;
 use crate::frame::FrameRecord;
 use crate::grid_layout::format_accessible_cell_label;
 use crate::grid_widget::GridView;
-use crate::icons::{SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
+use crate::icons::{RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
 use crate::memory::{current_pss_bytes, svg_loader_mapped};
 use crate::smoke::{
     MAX_DOCUMENT_SMOKE_JSON_BYTES, ShellChecks, document_smoke_json, escape_json, event_is_usable,
@@ -35,6 +35,9 @@ use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
 /// The `GApplication` and D-Bus name.
 pub const APPLICATION_ID: &str = "io.github.abooodbah.leanrows";
+
+/// The bundled icons, compiled from `icons/hicolor` by `build.rs`.
+static ICON_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource"));
 
 /// The longest a test mode waits before it fails.
 const TEST_TIMEOUT: Duration = Duration::from_mins(2);
@@ -74,6 +77,11 @@ pub fn run() -> ExitCode {
     });
     SHELL.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&shell)));
 
+    app.connect_startup(|_| {
+        if let Err(error) = use_bundled_icons() {
+            with_shell(|shell| shell.fail(&error));
+        }
+    });
     app.connect_activate(|_| with_shell(Shell::ensure_window));
     app.connect_open(|_, files, _| {
         with_shell(|shell| {
@@ -738,6 +746,25 @@ impl Shell {
         self.exit_code.set(1);
         self.app.quit();
     }
+}
+
+/// Points the display's icon theme at the bundled icons only.
+///
+/// The system themes are taken off the search path, so a title-bar button
+/// cannot fall back to the theme's SVG icon: drawing one would load the
+/// gdk-pixbuf SVG loader and librsvg into the process (librsvg alone was
+/// 4640 kB of PSS under mutter on ubuntu-24.04).
+/// GTK's own resource icons go with them; no widget the window uses needs
+/// one.
+fn use_bundled_icons() -> Result<(), String> {
+    let bundle = gio::Resource::from_data(&glib::Bytes::from_static(ICON_BUNDLE))
+        .map_err(|error| format!("the icon bundle cannot be read: {error}"))?;
+    gio::resources_register(&bundle);
+    let display = gtk4::gdk::Display::default().ok_or("there is no display")?;
+    let theme = gtk4::IconTheme::for_display(&display);
+    theme.set_search_path(&[]);
+    theme.set_resource_path(&[RESOURCE_PATH]);
+    Ok(())
 }
 
 /// What the window's icon theme resolves the title-bar icons to.
