@@ -103,12 +103,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
-use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text, progress_percent};
+use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text};
 use leanrows_shell::find::{
-    ActiveFind, MAX_COPY_BYTES, MAX_COPY_ROWS, MAX_FIND_UTF16_UNITS, RevealedMatch,
-    failure_requires_reload, find_requested, parse_one_based_row, query_match_to_reveal,
-    query_mode_description, query_status,
+    ActiveFind, MAX_COPY_BYTES, MAX_COPY_ROWS, MAX_FIND_UTF16_UNITS, RevealedMatch, find_requested,
+    parse_one_based_row, query_match_to_reveal, query_mode_description,
 };
+use leanrows_shell::status::worker_status;
 use leanrows_shell::tabs::{MAX_OPEN_TABS, is_supported_document_path};
 
 use self::accessibility::{
@@ -6356,18 +6356,6 @@ fn insert_data_column(
     insert_column(list, native_index, PCWSTR(encoded.as_ptr()), width)
 }
 
-/// Spreadsheet column letters for a one-based column: 1 is A, 27 is AA.
-fn sheet_column_letters(column: u8) -> String {
-    let mut remaining = u32::from(column);
-    let mut letters = Vec::new();
-    while remaining > 0 {
-        let digit = (remaining - 1) % 26;
-        letters.push(char::from(b'A' + u8::try_from(digit).unwrap_or(0)));
-        remaining = (remaining - 1) / 26;
-    }
-    letters.iter().rev().collect()
-}
-
 fn reset_data_columns(state: &mut WindowState) -> Result<(), ShellError> {
     remove_data_columns(state.list)?;
     state.columns.data_columns = 0;
@@ -8069,131 +8057,6 @@ fn decode_cache_cell(cache: &ImmutableRowCache, row: u64, column: usize) -> Opti
     String::from_utf16(payload).ok()
 }
 
-/// The status strip text for a worker event. When columns are hidden it
-/// says how many, or, while Find is showing, that Find still searches them.
-fn worker_status(
-    event: &WorkerEvent,
-    active_find: Option<&ActiveFind>,
-    hidden: HiddenColumns,
-) -> String {
-    let (mut status, kind) = event_status(event, active_find, hidden);
-    if hidden.is_empty() {
-        return status;
-    }
-    let text = strings();
-    match kind {
-        StatusKind::Failure => {}
-        StatusKind::Find => status.push_str(text.status_hidden_searched),
-        StatusKind::Rows => match hidden.count() {
-            1 => status.push_str(text.status_one_hidden),
-            count => status.push_str(&fill(text.status_many_hidden, &[("count", &count)])),
-        },
-    }
-    status
-}
-
-/// Which part of a worker event the status strip shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StatusKind {
-    Failure,
-    Find,
-    Rows,
-}
-
-fn event_status(
-    event: &WorkerEvent,
-    active_find: Option<&ActiveFind>,
-    hidden: HiddenColumns,
-) -> (String, StatusKind) {
-    let text = strings();
-    if let WorkerResult::Failed { message } = &event.result {
-        let reload = if failure_requires_reload(message) {
-            text.status_file_changed
-        } else {
-            ""
-        };
-        let mut status = failed(text.status_read_failed, message);
-        status.push_str(reload);
-        return (status, StatusKind::Failure);
-    }
-    if let Some(sort) = &event.sort
-        && (!matches!(sort.phase, leanrows_core::SortPhase::Complete) || active_find.is_none())
-        && let Some(status) = sorting::status(event, hidden)
-    {
-        let kind = if sort.error.is_some() {
-            StatusKind::Failure
-        } else {
-            StatusKind::Rows
-        };
-        return (status, kind);
-    }
-    if let Some(query) = event.query.as_ref()
-        && let Some(active) = active_find
-        && active.query_serial == query.query_serial
-    {
-        return (query_status(query, active.case_sensitive), StatusKind::Find);
-    }
-    let progress = event.progress;
-    let percent = progress_percent(progress.scanned_bytes, progress.source_bytes);
-    let phase = match event.phase {
-        WorkerPhase::ViewportReady => text.phase_rows_ready,
-        WorkerPhase::Scanning => text.phase_indexing,
-        WorkerPhase::Complete => text.status_ready,
-        WorkerPhase::Failed => text.phase_failed,
-    };
-    let mut status = String::new();
-    if let Some(sheets) = event.sheets.as_deref()
-        && let Some(position) = sheets.position()
-    {
-        let name: String = sheets.choices[position]
-            .name
-            .chars()
-            .take(64)
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
-        status.push_str(&fill(
-            text.status_sheet,
-            &[
-                ("number", &(position + 1)),
-                ("count", &sheets.choices.len()),
-                ("name", &name),
-            ],
-        ));
-    }
-    status.push_str(&separator::status_prefix(event.separator));
-    status.push_str(&encoding::status_prefix(event.encoding));
-    status.push_str(&fill(
-        text.status_rows,
-        &[
-            ("phase", &phase),
-            ("rows", &progress.available_rows),
-            ("scanned", &progress.scanned_bytes),
-            ("total", &progress.source_bytes),
-            ("percent", &percent),
-        ],
-    ));
-    if event.source_truncated_rows > 0
-        || event.display_truncated_rows > 0
-        || event.escaped_non_utf8_rows > 0
-    {
-        status.push_str(&fill(
-            text.status_warnings,
-            &[
-                ("source", &event.source_truncated_rows),
-                ("display", &event.display_truncated_rows),
-                ("escaped", &event.escaped_non_utf8_rows),
-            ],
-        ));
-    }
-    (status, StatusKind::Rows)
-}
-
 fn redraw_cached_rows(list: HWND, rows: SlidingRowWindow, cache_first_row: u64, cached_rows: u32) {
     if cached_rows == 0 || rows.visible_rows() == 0 {
         return;
@@ -8267,7 +8130,7 @@ mod tests {
         MAX_STARTUP_ERROR_UTF16_UNITS, NativeColumns, SHELL_SMOKE_TEXT_UNITS, append_copy_units,
         brush_result, build_copy_text, control_style, display_units, document_event_is_usable,
         document_smoke_evidence, document_title, find_needle, is_supported_document_path,
-        parse_open_selection, sheet_column_letters, startup_error_text, worker_status,
+        parse_open_selection, startup_error_text, worker_status,
     };
     use crate::columns::HiddenColumns;
     use crate::document_engine::{UiColumnKind, UiColumnLayout};
@@ -8277,6 +8140,7 @@ mod tests {
     use crate::{
         CachedRow, DisplayCell, DocumentSmokeColumnKind, DocumentSmokePhase, ImmutableRowCache,
     };
+    use leanrows_shell::columns::sheet_column_letters;
 
     fn ready_event() -> WorkerEvent {
         WorkerEvent {

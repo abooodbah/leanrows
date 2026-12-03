@@ -9,8 +9,10 @@
     reason = "private shell extension shares its parent's Win32 bindings"
 )]
 use super::*;
-use crate::document_engine::{DocumentSeparator, OpenChoices, SeparatorOrigin};
+use crate::document_engine::OpenChoices;
 use leanrows_core::Separator;
+pub(super) use leanrows_shell::choices::separator_kept_on_reload as kept_on_reload;
+use leanrows_shell::choices::separator_menu_label as menu_label;
 use windows::Win32::UI::WindowsAndMessaging::MF_POPUP;
 
 /// The Separator submenu's commands: comma, semicolon, tab and pipe, in
@@ -35,51 +37,6 @@ fn command_for(separator: Separator) -> u16 {
         .and_then(|index| u16::try_from(index).ok())
         .unwrap_or_default();
     ID_SEPARATOR_FIRST + index
-}
-
-/// The separator a reload keeps: the reader's choice, not a detected one,
-/// which is detected again.
-pub(super) fn kept_on_reload(separator: Option<DocumentSeparator>) -> Option<Separator> {
-    separator
-        .filter(|separator| separator.origin == SeparatorOrigin::Chosen)
-        .map(|separator| separator.separator)
-}
-
-fn menu_label(separator: Separator) -> &'static str {
-    let text = strings();
-    match separator {
-        Separator::Comma => text.menu_separator_comma,
-        Separator::Semicolon => text.menu_separator_semicolon,
-        Separator::Tab => text.menu_separator_tab,
-        Separator::Pipe => text.menu_separator_pipe,
-    }
-}
-
-fn name(separator: Separator) -> &'static str {
-    let text = strings();
-    match separator {
-        Separator::Comma => text.separator_comma,
-        Separator::Semicolon => text.separator_semicolon,
-        Separator::Tab => text.separator_tab,
-        Separator::Pipe => text.separator_pipe,
-    }
-}
-
-/// The status bar's note on the separator: empty for the extension's own
-/// separator, otherwise its name and how it was decided.
-pub(super) fn status_prefix(separator: Option<DocumentSeparator>) -> String {
-    let Some(separator) =
-        separator.filter(|separator| separator.separator != separator.extension_default)
-    else {
-        return String::new();
-    };
-    let text = strings();
-    let template = match separator.origin {
-        SeparatorOrigin::Chosen => text.status_separator_chosen,
-        SeparatorOrigin::SepLine => text.status_separator_line,
-        SeparatorOrigin::Sample | SeparatorOrigin::Extension => text.status_separator_detected,
-    };
-    fill(template, &[("separator", &name(separator.separator))])
 }
 
 fn encoded(text: &str) -> Vec<u16> {
@@ -168,10 +125,7 @@ pub(super) fn command(window: HWND, command: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ID_SEPARATOR_FIRST, ID_SEPARATOR_LAST, chosen, command_for, kept_on_reload, status_prefix,
-    };
-    use crate::document_engine::{DocumentSeparator, SeparatorOrigin};
+    use super::{ID_SEPARATOR_FIRST, ID_SEPARATOR_LAST, chosen, command_for};
     use leanrows_core::Separator;
 
     #[test]
@@ -190,29 +144,5 @@ mod tests {
         const {
             assert!(ID_SEPARATOR_FIRST > super::super::column_view::ID_COLUMN_HIDE_LAST);
         }
-    }
-
-    #[test]
-    fn reload_keeps_only_a_chosen_separator() {
-        let separator = |origin| {
-            Some(DocumentSeparator {
-                separator: Separator::Pipe,
-                origin,
-                extension_default: Separator::Comma,
-            })
-        };
-        assert_eq!(
-            kept_on_reload(separator(SeparatorOrigin::Chosen)),
-            Some(Separator::Pipe)
-        );
-        for origin in [
-            SeparatorOrigin::Sample,
-            SeparatorOrigin::SepLine,
-            SeparatorOrigin::Extension,
-        ] {
-            assert_eq!(kept_on_reload(separator(origin)), None);
-        }
-        assert_eq!(kept_on_reload(None), None);
-        assert_eq!(status_prefix(None), "");
     }
 }

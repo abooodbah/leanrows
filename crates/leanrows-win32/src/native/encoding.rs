@@ -9,8 +9,10 @@
     reason = "private shell extension shares its parent's Win32 bindings"
 )]
 use super::*;
-use crate::document_engine::{DocumentEncoding, EncodingOrigin, OpenChoices};
+use crate::document_engine::OpenChoices;
 use leanrows_core::TextEncoding;
+pub(super) use leanrows_shell::choices::encoding_kept_on_reload as kept_on_reload;
+use leanrows_shell::choices::encoding_menu_label as menu_label;
 use windows::Win32::UI::WindowsAndMessaging::MF_POPUP;
 
 /// The Encoding submenu's commands: UTF-8 and Windows-1252, in
@@ -35,36 +37,6 @@ fn command_for(encoding: TextEncoding) -> u16 {
         .and_then(|index| u16::try_from(index).ok())
         .unwrap_or_default();
     ID_ENCODING_FIRST + index
-}
-
-/// The encoding a reload keeps: the reader's choice, not a detected one,
-/// which is detected again.
-pub(super) fn kept_on_reload(encoding: Option<DocumentEncoding>) -> Option<TextEncoding> {
-    encoding
-        .filter(|encoding| encoding.origin == EncodingOrigin::Chosen)
-        .map(|encoding| encoding.encoding)
-}
-
-fn menu_label(encoding: TextEncoding) -> &'static str {
-    let text = strings();
-    match encoding {
-        TextEncoding::Utf8 => text.menu_encoding_utf8,
-        TextEncoding::Windows1252 => text.menu_encoding_windows_1252,
-    }
-}
-
-/// The status bar's note on the encoding: empty for UTF-8, otherwise its
-/// name and how it was decided.
-pub(super) fn status_prefix(encoding: Option<DocumentEncoding>) -> String {
-    let Some(encoding) = encoding.filter(|encoding| encoding.encoding != TextEncoding::Utf8) else {
-        return String::new();
-    };
-    let text = strings();
-    let template = match encoding.origin {
-        EncodingOrigin::Chosen => text.status_encoding_chosen,
-        EncodingOrigin::Sample | EncodingOrigin::Default => text.status_encoding_detected,
-    };
-    fill(template, &[("encoding", &encoding.encoding.name())])
 }
 
 fn encoded(text: &str) -> Vec<u16> {
@@ -152,26 +124,8 @@ pub(super) fn command(window: HWND, command: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ID_ENCODING_FIRST, ID_ENCODING_LAST, chosen, command_for, kept_on_reload};
-    use crate::document_engine::{DocumentEncoding, EncodingOrigin};
+    use super::{ID_ENCODING_FIRST, ID_ENCODING_LAST, chosen, command_for};
     use leanrows_core::TextEncoding;
-
-    #[test]
-    fn reload_keeps_only_a_chosen_encoding() {
-        let encoding = |origin| {
-            Some(DocumentEncoding {
-                encoding: TextEncoding::Windows1252,
-                origin,
-            })
-        };
-        assert_eq!(
-            kept_on_reload(encoding(EncodingOrigin::Chosen)),
-            Some(TextEncoding::Windows1252)
-        );
-        assert_eq!(kept_on_reload(encoding(EncodingOrigin::Sample)), None);
-        assert_eq!(kept_on_reload(encoding(EncodingOrigin::Default)), None);
-        assert_eq!(kept_on_reload(None), None);
-    }
 
     #[test]
     fn menu_commands_choose_each_encoding_and_stay_clear_of_others() {
