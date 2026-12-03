@@ -13,21 +13,26 @@ use std::time::Instant;
 
 use leanrows_core::SortRequest;
 use leanrows_shell::ImmutableRowCache;
+use leanrows_shell::accessibility::AccessibleName;
+use leanrows_shell::zoom::DEFAULT_ZOOM;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSControlSize, NSEvent, NSEventModifierFlags, NSGraphicsContext,
-    NSResponder, NSScroller, NSScrollerPart, NSScrollerStyle, NSView,
+    NSAccessibilityElement, NSAccessibilityPostNotification, NSAccessibilityRowRole,
+    NSAccessibilitySelectedRowsChangedNotification, NSAutoresizingMaskOptions, NSControlSize,
+    NSEvent, NSEventModifierFlags, NSGraphicsContext, NSPasteboardTypeFileURL, NSResponder,
+    NSScroller, NSScrollerPart, NSScrollerStyle, NSView,
 };
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
-use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize};
+use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, column_title};
+use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, column_title, f64_to_u64};
 use crate::text::CellFont;
+use crate::theme::{EffectiveTheme, Palette, Rgb};
 
-/// The size of the grid's text, in points.
+/// The size of the grid's text at 100% zoom, in points.
 const FONT_SIZE: f64 = 13.0;
 
 /// How long a scroll to rows that are not cached keeps the last frame on
@@ -58,8 +63,13 @@ pub struct GridState {
     waiting_since: Option<Instant>,
     /// The committed sort, for the header arrow.
     sort: Option<SortRequest>,
-    /// The display row a find or go-to landed on, drawn highlighted.
+    /// The display row a find, go-to or click landed on, drawn highlighted.
     active_row: Option<u64>,
+    palette: Palette,
+    /// The zoom in percent; the cell font is `FONT_SIZE` scaled by it.
+    zoom: u32,
+    /// What `VoiceOver` calls the grid: the file's name.
+    label: String,
 }
 
 pub struct GridIvars {
@@ -71,8 +81,8 @@ pub struct GridIvars {
 #[allow(unsafe_code)]
 mod class {
     use super::{
-        AnyObject, GridIvars, NSEvent, NSObject, NSRect, NSResponder, NSScroller, NSSize, NSView,
-        msg_send,
+        AnyObject, DefinedClass, GridIvars, NSArray, NSEvent, NSObject, NSRect, NSResponder,
+        NSScroller, NSSize, NSString, NSView, Retained, msg_send,
     };
     use objc2::{MainThreadOnly, define_class};
 
@@ -137,6 +147,65 @@ mod class {
                 self.click(event, true);
             }
 
+            #[unsafe(method(viewDidChangeEffectiveAppearance))]
+            fn view_did_change_effective_appearance(&self) {
+                crate::app::appearance_changed();
+            }
+
+            #[unsafe(method(isAccessibilityElement))]
+            fn is_accessibility_element(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method(accessibilityRole))]
+            fn accessibility_role(&self) -> *const NSString {
+                // SAFETY: an AppKit constant, valid for the process.
+                let role: &NSString = unsafe { objc2_app_kit::NSAccessibilityTableRole };
+                role
+            }
+
+            #[unsafe(method(accessibilityLabel))]
+            fn accessibility_label(&self) -> *const NSString {
+                // Autoreleased, as an accessor's result is.
+                let label = NSString::from_str(&self.ivars().state.borrow().label);
+                Retained::autorelease_return(label)
+            }
+
+            #[unsafe(method(accessibilityChildren))]
+            fn accessibility_children(&self) -> *mut NSArray<AnyObject> {
+                Retained::autorelease_return(self.row_elements(false))
+            }
+
+            #[unsafe(method(accessibilityRows))]
+            fn accessibility_rows(&self) -> *mut NSArray<AnyObject> {
+                Retained::autorelease_return(self.row_elements(false))
+            }
+
+            #[unsafe(method(accessibilityVisibleRows))]
+            fn accessibility_visible_rows(&self) -> *mut NSArray<AnyObject> {
+                Retained::autorelease_return(self.row_elements(false))
+            }
+
+            #[unsafe(method(accessibilitySelectedRows))]
+            fn accessibility_selected_rows(&self) -> *mut NSArray<AnyObject> {
+                Retained::autorelease_return(self.row_elements(true))
+            }
+
+            #[unsafe(method(draggingEntered:))]
+            fn dragging_entered(&self, sender: &AnyObject) -> usize {
+                // NSDragOperationCopy for file URLs, none for anything else.
+                usize::from(!super::dropped_paths(sender).is_empty())
+            }
+
+            #[unsafe(method(performDragOperation:))]
+            fn perform_drag_operation(&self, sender: &AnyObject) -> bool {
+                let paths = super::dropped_paths(sender);
+                for path in &paths {
+                    crate::app::open_dropped(path);
+                }
+                !paths.is_empty()
+            }
+
             #[unsafe(method(scrollerMoved:))]
             fn scroller_moved(&self, sender: &AnyObject) {
                 if let Some(scroller) = sender.downcast_ref::<NSScroller>() {
@@ -167,12 +236,19 @@ impl GridView {
                 waiting_since: None,
                 sort: None,
                 active_row: None,
+                palette: Palette::for_theme(EffectiveTheme::Light),
+                zoom: DEFAULT_ZOOM,
+                label: String::new(),
             }),
         });
         // SAFETY: `initWithFrame:` is NSView's designated initializer.
         #[allow(unsafe_code)]
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.add_scroller(mtm);
+        // SAFETY: an AppKit constant; the array holds NSString types.
+        #[allow(unsafe_code)]
+        let file_url = unsafe { NSPasteboardTypeFileURL };
+        this.registerForDraggedTypes(&NSArray::from_slice(&[file_url]));
         this
     }
 
@@ -311,26 +387,173 @@ impl GridView {
     pub fn set_active_row(&self, row: Option<u64>) {
         self.ivars().state.borrow_mut().active_row = row;
         self.redraw_unless_waiting();
+        // SAFETY: an AppKit constant, posted for this view.
+        #[allow(unsafe_code)]
+        unsafe {
+            NSAccessibilityPostNotification(self, NSAccessibilitySelectedRowsChangedNotification);
+        }
+    }
+
+    /// Draws in `palette`.
+    pub fn set_palette(&self, palette: Palette) {
+        self.ivars().state.borrow_mut().palette = palette;
+        self.setNeedsDisplay(true);
+    }
+
+    /// Sets the zoom in percent: the cell font, and with it the row height.
+    pub fn set_zoom(&self, zoom: u32) {
+        let font = CellFont::system(FONT_SIZE * f64::from(zoom) / f64::from(DEFAULT_ZOOM));
+        let (rows, columns) = {
+            let mut state = self.ivars().state.borrow_mut();
+            if font.is_some() {
+                state.font = font;
+                state.zoom = zoom;
+            }
+            (state.geometry.rows(), state.geometry.data_columns())
+        };
+        self.set_shape(rows, columns);
+        self.layout_scroller();
+        self.setNeedsDisplay(true);
+    }
+
+    /// The zoom in percent.
+    #[must_use]
+    pub fn zoom(&self) -> u32 {
+        self.ivars().state.borrow().zoom
+    }
+
+    /// The row height in points, which follows the zoom.
+    #[must_use]
+    pub fn row_height(&self) -> f64 {
+        self.header_height()
+    }
+
+    /// `VoiceOver`'s name for the active row, if it is on screen.
+    #[must_use]
+    pub fn selected_row_name(&self) -> Option<String> {
+        let elements = self.row_elements(true);
+        let element = elements.firstObject()?;
+        // SAFETY: an accessibility element answers `accessibilityLabel` with
+        // an NSString or nil.
+        #[allow(unsafe_code)]
+        let label: Option<Retained<NSString>> = unsafe { msg_send![&*element, accessibilityLabel] };
+        label.map(|label| label.to_string())
+    }
+
+    /// What `VoiceOver` calls the grid.
+    pub fn set_accessibility_name(&self, label: &str) {
+        label.clone_into(&mut self.ivars().state.borrow_mut().label);
+    }
+
+    /// One accessibility row per row on screen, or only the active one, each
+    /// named as the Windows and GTK grids name their rows.
+    fn row_elements(&self, active_only: bool) -> Retained<NSArray<AnyObject>> {
+        let (body_width, body_height) = self.body_size();
+        let header = self.header_height();
+        let rows: Vec<(u64, f64, String)> = {
+            let state = self.ivars().state.borrow();
+            let Some(visible) = state.geometry.visible_rows(state.top, body_height) else {
+                return NSArray::new();
+            };
+            let row_height = state.geometry.row_height();
+            (visible.first..=visible.last)
+                .filter(|row| !active_only || state.active_row == Some(*row))
+                .filter_map(|row| {
+                    let name =
+                        accessible_row_name(&state.cache, row, state.geometry.data_columns())?;
+                    let y = header + u64_to_f64(row - visible.first) * row_height - visible.offset;
+                    Some((row, y, name))
+                })
+                .collect()
+        };
+        let Some(window) = self.window() else {
+            return NSArray::new();
+        };
+        let elements: Vec<Retained<AnyObject>> = rows
+            .into_iter()
+            .map(|(_, y, name)| {
+                let in_view = NSRect::new(
+                    NSPoint::new(0.0, y),
+                    NSSize::new(body_width, self.header_height()),
+                );
+                let frame = window.convertRectToScreen(self.convertRect_toView(in_view, None));
+                // SAFETY: the role is AppKit's row role, the parent is this
+                // view, which is an accessibility element.
+                #[allow(unsafe_code)]
+                unsafe {
+                    NSAccessibilityElement::accessibilityElementWithRole_frame_label_parent(
+                        NSAccessibilityRowRole,
+                        frame,
+                        Some(&NSString::from_str(&name)),
+                        Some(self),
+                    )
+                }
+            })
+            .collect();
+        NSArray::from_retained_slice(&elements)
+    }
+
+    /// The tab-separated text of display row `row`, Row column first, as the
+    /// Windows app copies a row. `None` if the row is not cached.
+    #[must_use]
+    pub fn row_text(&self, row: u64) -> Option<String> {
+        let state = self.ivars().state.borrow();
+        if !state.cache.contains_row(row) {
+            return None;
+        }
+        let cells: Vec<&str> = (0..=state.geometry.data_columns())
+            .map(|column| state.cache.cell_utf8(row, column).unwrap_or_default())
+            .collect();
+        Some(cells.join("\t"))
     }
 
     /// A click in the header sorts by its column, or opens the sort menu for
     /// it with the secondary button; a click in the body takes the keyboard.
     fn click(&self, event: &NSEvent, secondary: bool) {
+        // A Control-click is a secondary click on macOS.
+        let secondary = secondary
+            || event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Control);
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
-        let (column, in_header) = {
+        let (_, body_height) = self.body_size();
+        let (column, in_header, row) = {
             let state = self.ivars().state.borrow();
-            let in_header = point.y < state.geometry.row_height();
-            (state.geometry.column_at(point.x, state.left), in_header)
+            let row_height = state.geometry.row_height();
+            let in_header = point.y < row_height;
+            let row = state
+                .geometry
+                .visible_rows(state.top, body_height)
+                .and_then(|rows| {
+                    let offset = (point.y - row_height + rows.offset) / row_height;
+                    let row = rows.first + f64_to_u64(offset.floor());
+                    (point.y >= row_height && row <= rows.last).then_some(row)
+                });
+            (
+                state.geometry.column_at(point.x, state.left),
+                in_header,
+                row,
+            )
         };
         if let Some(window) = self.window() {
             window.makeFirstResponder(Some(self));
         }
         if !in_header {
+            if let Some(row) = row {
+                crate::app::row_clicked(self.ivars().doc, row);
+            }
             return;
         }
-        let Some(column) = column.filter(|column| *column > 0) else {
+        let Some(column) = column else {
             return;
         };
+        if column == 0 {
+            // A click on Row restores the file's order, as on Windows.
+            if !secondary {
+                crate::app::header_clicked(self.ivars().doc, 0);
+            }
+            return;
+        }
         if secondary {
             crate::app::header_menu(self.ivars().doc, column, event, self);
         } else {
@@ -364,10 +587,10 @@ impl GridView {
             .map(|rows| (rows.first, rows.last))
     }
 
-    /// Dark samples in the body below the header, read back from the view's
-    /// own drawing at every second pixel. Cell text is drawn near black and
-    /// row numbers dark grey; the rules and the header band are light. A
-    /// body with no text has none. Used by `--measure-test`.
+    /// Ink samples in the body below the header, read back from the view's
+    /// own drawing at every second pixel: samples far from the theme's
+    /// surface colour. Cell text and row numbers are; the rules are close to
+    /// it. A body with no text has none. Used by `--measure-test`.
     #[must_use]
     pub fn body_ink_samples(&self) -> Option<u64> {
         let bounds = self.bounds();
@@ -383,6 +606,7 @@ impl GridView {
             reason = "the header is a few dozen pixels high"
         )]
         let header = (self.header_height() * scale).ceil() as isize;
+        let surface = self.ivars().state.borrow().palette.surface;
         let mut pixel = [0_usize; 5];
         let mut dark = 0_u64;
         for y in (header..high).step_by(2) {
@@ -394,7 +618,10 @@ impl GridView {
                 unsafe {
                     rep.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel).cast(), x, y);
                 }
-                if pixel[0] + pixel[1] + pixel[2] < 3 * 128 {
+                let distance = pixel[0].abs_diff(usize::from(surface.0))
+                    + pixel[1].abs_diff(usize::from(surface.1))
+                    + pixel[2].abs_diff(usize::from(surface.2));
+                if distance > INK_DISTANCE {
                     dark += 1;
                 }
             }
@@ -582,9 +809,10 @@ impl GridView {
         let row_height = state.geometry.row_height();
 
         // Background, then the header band.
-        CGContext::set_rgb_fill_color(ctx, 1.0, 1.0, 1.0, 1.0);
+        let palette = state.palette;
+        fill(ctx, palette.surface);
         CGContext::fill_rect(ctx, rect(0.0, 0.0, bounds.size.width, bounds.size.height));
-        CGContext::set_rgb_fill_color(ctx, 0.95, 0.94, 0.92, 1.0);
+        fill(ctx, palette.surface_muted);
         CGContext::fill_rect(ctx, rect(0.0, 0.0, body_width, row_height));
 
         // Text is drawn the right way up in a flipped view.
@@ -616,7 +844,7 @@ impl GridView {
         };
 
         // Header titles.
-        CGContext::set_rgb_fill_color(ctx, 0.35, 0.34, 0.32, 1.0);
+        fill(ctx, palette.text_secondary);
         if state.geometry.rows() > 0 {
             for column in std::iter::once(0).chain(columns.clone()) {
                 let Some((x, width)) = column_x(column) else {
@@ -650,7 +878,7 @@ impl GridView {
                 let index = u64_to_f64(row - rows.first);
                 let y = row_height + index * row_height - rows.offset;
                 if state.active_row == Some(row) {
-                    CGContext::set_rgb_fill_color(ctx, 0.85, 0.90, 0.99, 1.0);
+                    fill(ctx, palette.find_current);
                     CGContext::fill_rect(ctx, rect(0.0, y, body_width, row_height));
                 }
                 if !state.cache.contains_row(row) {
@@ -664,11 +892,14 @@ impl GridView {
                     let Some(text) = state.cache.cell_utf8(row, column) else {
                         continue;
                     };
-                    if column == 0 {
-                        CGContext::set_rgb_fill_color(ctx, 0.45, 0.44, 0.42, 1.0);
-                    } else {
-                        CGContext::set_rgb_fill_color(ctx, 0.11, 0.11, 0.10, 1.0);
-                    }
+                    fill(
+                        ctx,
+                        if column == 0 {
+                            palette.text_secondary
+                        } else {
+                            palette.text_primary
+                        },
+                    );
                     draw_clipped(
                         &context,
                         font,
@@ -681,7 +912,7 @@ impl GridView {
                     );
                 }
                 // A rule under each row.
-                CGContext::set_rgb_fill_color(ctx, 0.90, 0.89, 0.87, 1.0);
+                fill(ctx, palette.border);
                 CGContext::fill_rect(ctx, rect(0.0, y + row_height - 1.0, body_width, 1.0));
             }
             CGContext::restore_g_state(ctx);
@@ -689,7 +920,7 @@ impl GridView {
         }
 
         // The rule under the header and the row-number column's edge.
-        CGContext::set_rgb_fill_color(ctx, 0.80, 0.79, 0.76, 1.0);
+        fill(ctx, palette.border);
         CGContext::fill_rect(ctx, rect(0.0, row_height - 1.0, body_width, 1.0));
         if let Some((x, width)) = column_x(0) {
             CGContext::fill_rect(ctx, rect(x + width - 1.0, 0.0, 1.0, bounds.size.height));
@@ -723,6 +954,60 @@ fn draw_clipped(
         },
     );
     CGContext::restore_g_state(ctx);
+}
+
+/// A sample counts as ink when its channels together are this far from the
+/// surface colour: text is, in every theme; the rules between rows are not.
+const INK_DISTANCE: usize = 192;
+
+fn fill(ctx: Option<&CGContext>, colour: Rgb) {
+    let [red, green, blue] = colour.unit();
+    CGContext::set_rgb_fill_color(ctx, red, green, blue, 1.0);
+}
+
+/// `VoiceOver`'s name for display row `row`: its Row column (the file's row,
+/// counted from 1) and each field, from the shell's accessible-name rule.
+fn accessible_row_name(cache: &ImmutableRowCache, row: u64, data_columns: usize) -> Option<String> {
+    if !cache.contains_row(row) {
+        return None;
+    }
+    let source_row = cache
+        .cell_utf8(row, 0)
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .map_or(row, |number| number.saturating_sub(1));
+    let cells = (1..=data_columns).map(|column| cache.cell_utf8(row, column).unwrap_or_default());
+    let name = AccessibleName::from_utf8_cells(source_row, cells);
+    let units = name.as_utf16();
+    let end = units
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(units.len());
+    Some(String::from_utf16_lossy(&units[..end]))
+}
+
+/// The file paths a drag carries, if any.
+fn dropped_paths(sender: &AnyObject) -> Vec<std::path::PathBuf> {
+    // SAFETY: `sender` is the NSDraggingInfo AppKit passes to a drag
+    // destination; `draggingPasteboard` returns its pasteboard.
+    #[allow(unsafe_code)]
+    let pasteboard: Option<Retained<objc2_app_kit::NSPasteboard>> =
+        unsafe { msg_send![sender, draggingPasteboard] };
+    let Some(pasteboard) = pasteboard else {
+        return Vec::new();
+    };
+    let classes = NSArray::from_slice(&[<objc2_foundation::NSURL as objc2::ClassType>::class()]);
+    // SAFETY: the classes array holds NSURL, which the pasteboard can read.
+    #[allow(unsafe_code)]
+    let objects = unsafe { pasteboard.readObjectsForClasses_options(&classes, None) };
+    objects
+        .map(|objects| {
+            objects
+                .iter()
+                .filter_map(|object| object.downcast::<objc2_foundation::NSURL>().ok())
+                .filter_map(|url| url.to_file_path())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 const fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {

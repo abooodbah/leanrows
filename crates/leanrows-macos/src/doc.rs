@@ -22,8 +22,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSSearchField, NSTextField, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTabbingMode,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSPasteboard, NSPasteboardTypeString,
+    NSSearchField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSWindowTabbingMode,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 
@@ -154,6 +155,12 @@ impl Doc {
             find.setTarget(Some(target));
             find.setAction(Some(sel!(findSubmitted:)));
         }
+        // SAFETY: the delegate is the app delegate, which lives as long as
+        // the app and answers `control:textView:doCommandBySelector:`.
+        #[allow(unsafe_code)]
+        unsafe {
+            let () = objc2::msg_send![&find, setDelegate: target];
+        }
         content.addSubview(&find);
 
         let goto = NSTextField::initWithFrame(
@@ -172,6 +179,7 @@ impl Doc {
         unsafe {
             goto.setTarget(Some(target));
             goto.setAction(Some(sel!(goToSubmitted:)));
+            let () = objc2::msg_send![&goto, setDelegate: target];
         }
         content.addSubview(&goto);
 
@@ -257,6 +265,7 @@ impl Doc {
             |name| name.to_string_lossy().into_owned(),
         );
         self.window.setTitle(&NSString::from_str(&name));
+        self.grid.set_accessibility_name(&name);
         self.set_status(strings().status_opening);
         Ok(())
     }
@@ -412,6 +421,17 @@ impl Doc {
 
     /// The sort a header click on grid column `column` asks for.
     pub fn header_clicked(&mut self, column: usize) {
+        if column == 0 {
+            // A click on Row restores the file's order, as on Windows.
+            if self
+                .sort
+                .as_ref()
+                .is_some_and(|sort| sort.committed.is_some())
+            {
+                self.request_sort(None);
+            }
+            return;
+        }
         let current = self
             .sort
             .as_ref()
@@ -437,6 +457,56 @@ impl Doc {
             error: None,
         });
         self.set_status(strings().sort_preparing);
+    }
+
+    /// A click on display row `row` makes it the active row, which Copy
+    /// copies.
+    pub fn select_row(&mut self, row: u64) {
+        self.active_row = Some(row);
+        self.grid.set_active_row(Some(row));
+    }
+
+    /// Copies the active row to the clipboard as tab-separated text.
+    pub fn copy_active_row(&self) {
+        let Some(row) = self.active_row else {
+            self.set_status(strings().copy_range);
+            return;
+        };
+        let Some(text) = self.grid.row_text(row) else {
+            self.set_status(strings().copy_not_cached);
+            return;
+        };
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        // SAFETY: an AppKit constant naming plain text.
+        #[allow(unsafe_code)]
+        let kind = unsafe { NSPasteboardTypeString };
+        if pasteboard.setString_forType(&NSString::from_str(&text), kind) {
+            self.set_status(&fill(
+                strings().status_copied,
+                &[("rows", &1), ("bytes", &text.len())],
+            ));
+        }
+    }
+
+    /// Reads the file again from the start, as F5 does on Windows.
+    pub fn reload(&mut self, drain: fn(u32)) {
+        if let Some(path) = self.path.clone()
+            && let Err(error) = self.open(&path, drain)
+        {
+            self.set_status(&error);
+        }
+    }
+
+    /// Puts the text the shell's current language gives back in place.
+    pub fn relabel(&self) {
+        self.find
+            .setPlaceholderString(Some(&NSString::from_str(strings().find_cue)));
+        self.goto
+            .setPlaceholderString(Some(&NSString::from_str(&field_cue(strings().goto_label))));
+        if self.sort.is_none() && self.query.is_none() && self.path.is_some() {
+            self.set_status(&self.rows_status());
+        }
     }
 
     pub fn cancel_sort(&self) {

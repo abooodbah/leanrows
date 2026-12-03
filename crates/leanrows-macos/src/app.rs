@@ -15,16 +15,18 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use leanrows_core::{SortDirection, SortMode, SortRequest};
-use leanrows_shell::localization::strings;
+use leanrows_shell::localization::{LanguageSetting, set_current, strings};
 use leanrows_shell::worker::{QueryDirection, Worker};
+use leanrows_shell::zoom::step_zoom;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{MainThreadOnly, msg_send, sel};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{msg_send, sel};
 use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSMenu,
-    NSMenuItem, NSOpenPanel, NSView,
+    NSOpenPanel, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSString};
+use objc2_foundation::{MainThreadMarker, NSArray, NSUserDefaults};
 
 use crate::args::{Arguments, Mode};
 use crate::doc::Doc;
@@ -32,6 +34,11 @@ use crate::features::Walk;
 use crate::grid_view::{FrameRecord, GridView, elapsed_us};
 use crate::measure::Measurement;
 use crate::memory::{phys_footprint, trim_heap};
+use crate::menus::{TAB_TAG_BASE, add_item, command_for_tag};
+use crate::prefs::{Prefs, store, system_language_tag};
+use crate::settings_window::SettingsWindow;
+use crate::shortcuts::Command;
+use crate::theme::{Palette, ThemeMode};
 
 /// A test run that has not finished by then fails.
 const TEST_DEADLINE: Duration = Duration::from_mins(5);
@@ -69,6 +76,10 @@ pub(crate) struct App {
     pub(crate) walk: Walk,
     /// The second file of a feature run, opened as a tab during the walk.
     pub(crate) second: Option<PathBuf>,
+    pub(crate) prefs: Prefs,
+    /// Where the settings are saved; `None` in the test modes.
+    store: Option<Retained<NSUserDefaults>>,
+    pub(crate) settings: Option<SettingsWindow>,
 }
 
 /// Sort menu commands, in the order the Windows header menu lists them.
@@ -134,9 +145,25 @@ mod delegate {
         }
 
         impl Delegate {
-            #[unsafe(method(openDocument:))]
-            fn open_document(&self, _sender: Option<&AnyObject>) {
-                super::show_open_panel();
+            #[unsafe(method(menuCommand:))]
+            fn menu_command(&self, sender: Option<&AnyObject>) {
+                if let Some(tag) = super::tag_of_sender(sender) {
+                    super::run_tag(tag);
+                }
+            }
+
+            #[unsafe(method(themeChosen:))]
+            fn theme_chosen(&self, sender: Option<&AnyObject>) {
+                if let Some(index) = super::selected_index(sender) {
+                    super::choose_theme(index);
+                }
+            }
+
+            #[unsafe(method(languageChosen:))]
+            fn language_chosen(&self, sender: Option<&AnyObject>) {
+                if let Some(index) = super::selected_index(sender) {
+                    super::choose_language(index);
+                }
             }
 
             #[unsafe(method(findSubmitted:))]
@@ -149,28 +176,22 @@ mod delegate {
                 super::with_key_doc(crate::doc::Doc::go_to);
             }
 
-            #[unsafe(method(focusFind:))]
-            fn focus_find(&self, _sender: Option<&AnyObject>) {
-                super::with_key_doc(|doc| {
-                    doc.window.makeFirstResponder(Some(&doc.find));
-                });
-            }
-
-            #[unsafe(method(focusGoTo:))]
-            fn focus_go_to(&self, _sender: Option<&AnyObject>) {
-                super::with_key_doc(|doc| {
-                    doc.window.makeFirstResponder(Some(&doc.goto));
-                });
-            }
-
-            #[unsafe(method(findNext:))]
-            fn find_next(&self, _sender: Option<&AnyObject>) {
-                super::with_key_doc(|doc| doc.find(super::QueryDirection::Next));
-            }
-
-            #[unsafe(method(findPrevious:))]
-            fn find_previous(&self, _sender: Option<&AnyObject>) {
-                super::with_key_doc(|doc| doc.find(super::QueryDirection::Previous));
+            /// Esc in the find or go-to field goes back to the rows.
+            #[unsafe(method(control:textView:doCommandBySelector:))]
+            fn control_command(
+                &self,
+                _control: &AnyObject,
+                _view: &AnyObject,
+                command: objc2::runtime::Sel,
+            ) -> bool {
+                if command == objc2::sel!(cancelOperation:) {
+                    super::with_key_doc(|doc| {
+                        doc.window.makeFirstResponder(Some(&doc.grid));
+                    });
+                    true
+                } else {
+                    false
+                }
             }
 
             #[unsafe(method(sortMenu:))]
@@ -204,7 +225,19 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
     application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = delegate::Delegate::new(mtm);
     application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    install_menus(mtm, &delegate);
+
+    // The test modes start from the defaults in Light, whatever this Mac
+    // is set to, and save nothing.
+    let store = (arguments.mode == Mode::Normal).then(store).flatten();
+    let prefs = store.as_deref().map_or(
+        Prefs {
+            theme: ThemeMode::Light,
+            ..Prefs::defaults()
+        },
+        Prefs::load,
+    );
+    set_current(prefs.language.resolve(&system_language_tag()));
+    crate::menus::install(mtm, &delegate, prefs.theme);
 
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
@@ -219,6 +252,9 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
             drawn_once: false,
             walk: Walk::default(),
             second: arguments.paths.get(1).cloned(),
+            prefs,
+            store,
+            settings: None,
         });
     });
 
@@ -241,141 +277,6 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
     }
     application.run();
     0
-}
-
-/// The menu bar. `AppKit` adds the window tab items (Show Next Tab, Merge
-/// All Windows) to the Window menu itself.
-fn install_menus(mtm: MainThreadMarker, delegate: &delegate::Delegate) {
-    let text = strings();
-    let bar = NSMenu::new(mtm);
-    let target: &AnyObject = delegate;
-
-    let app_menu = submenu(mtm, &bar, "LeanRows");
-    add_item(
-        mtm,
-        &app_menu,
-        text.menu_exit,
-        Some(sel!(terminate:)),
-        "q",
-        None,
-    );
-
-    let file = submenu(mtm, &bar, "File");
-    add_item(
-        mtm,
-        &file,
-        text.menu_open,
-        Some(sel!(openDocument:)),
-        "o",
-        Some(target),
-    );
-    add_item(
-        mtm,
-        &file,
-        text.menu_close_tab,
-        Some(sel!(performClose:)),
-        "w",
-        None,
-    );
-
-    let find = submenu(mtm, &bar, "Find");
-    add_item(
-        mtm,
-        &find,
-        text.menu_focus_find,
-        Some(sel!(focusFind:)),
-        "f",
-        Some(target),
-    );
-    // Find next and previous: Cmd+G and Shift+Cmd+G, as in every macOS
-    // app, and F3 and Shift+F3, as on Windows, in hidden items.
-    for (key, hidden) in [("g", false), ("\u{F706}", true)] {
-        let modifiers = if hidden {
-            NSEventModifierFlags::empty()
-        } else {
-            NSEventModifierFlags::Command
-        };
-        let next = add_item(
-            mtm,
-            &find,
-            text.menu_find_next,
-            Some(sel!(findNext:)),
-            key,
-            Some(target),
-        );
-        next.setKeyEquivalentModifierMask(modifiers);
-        let previous = add_item(
-            mtm,
-            &find,
-            text.menu_find_previous,
-            Some(sel!(findPrevious:)),
-            key,
-            Some(target),
-        );
-        previous.setKeyEquivalentModifierMask(modifiers | NSEventModifierFlags::Shift);
-        for item in [next, previous] {
-            item.setHidden(hidden);
-            item.setAllowsKeyEquivalentWhenHidden(hidden);
-        }
-    }
-    // Go to row: Cmd+L, as Go to Line in macOS editors; Cmd+G is Find Next.
-    add_item(
-        mtm,
-        &find,
-        text.menu_goto,
-        Some(sel!(focusGoTo:)),
-        "l",
-        Some(target),
-    );
-
-    let window = submenu(mtm, &bar, "Window");
-    add_item(
-        mtm,
-        &window,
-        "Minimize",
-        Some(sel!(performMiniaturize:)),
-        "m",
-        None,
-    );
-    NSApplication::sharedApplication(mtm).setWindowsMenu(Some(&window));
-    NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
-}
-
-fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
-    let title = NSString::from_str(title);
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
-    let item = NSMenuItem::new(mtm);
-    item.setSubmenu(Some(&menu));
-    bar.addItem(&item);
-    menu
-}
-
-fn add_item(
-    mtm: MainThreadMarker,
-    menu: &NSMenu,
-    title: &str,
-    action: Option<Sel>,
-    key: &str,
-    target: Option<&AnyObject>,
-) -> Retained<NSMenuItem> {
-    // SAFETY: the action is a selector the target (or the responder chain,
-    // for `None`) answers, taking the sender.
-    #[allow(unsafe_code)]
-    let item = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str(&title.replace('&', "")),
-            action,
-            &NSString::from_str(key),
-        )
-    };
-    // SAFETY: the target is the app delegate, which lives as long as the app.
-    #[allow(unsafe_code)]
-    unsafe {
-        item.setTarget(target);
-    }
-    menu.addItem(&item);
-    item
 }
 
 fn show_open_panel() {
@@ -584,6 +485,151 @@ fn sort_command(tag: isize) {
     });
 }
 
+fn tag_of_sender(sender: Option<&AnyObject>) -> Option<isize> {
+    let sender = sender?;
+    // SAFETY: menu items and buttons both answer `tag` with an NSInteger.
+    #[allow(unsafe_code)]
+    let tag: isize = unsafe { msg_send![sender, tag] };
+    Some(tag)
+}
+
+fn selected_index(sender: Option<&AnyObject>) -> Option<usize> {
+    let popup = sender?.downcast_ref::<objc2_app_kit::NSPopUpButton>()?;
+    usize::try_from(popup.indexOfSelectedItem()).ok()
+}
+
+/// Runs the menu item or button with `tag`.
+pub(crate) fn run_tag(tag: isize) {
+    if (TAB_TAG_BASE + 1..=TAB_TAG_BASE + 8).contains(&tag) {
+        select_tab(usize::try_from(tag - TAB_TAG_BASE - 1).unwrap_or(0));
+    } else if let Some(command) = command_for_tag(tag) {
+        run_command(command);
+    }
+}
+
+/// Runs one menu command. Commands that open panels or close windows run
+/// outside the app's borrow, since `AppKit` calls back into the app.
+pub(crate) fn run_command(command: Command) {
+    match command {
+        Command::Open => show_open_panel(),
+        Command::Reload => with_key_doc(|doc| doc.reload(drain_doc)),
+        Command::CopyRows => with_key_doc(|doc| doc.copy_active_row()),
+        Command::GoTo => with_key_doc(|doc| {
+            doc.window.makeFirstResponder(Some(&doc.goto));
+        }),
+        Command::Find => with_key_doc(|doc| {
+            doc.window.makeFirstResponder(Some(&doc.find));
+        }),
+        Command::FindNext => with_key_doc(|doc| doc.find(QueryDirection::Next)),
+        Command::FindPrevious => with_key_doc(|doc| doc.find(QueryDirection::Previous)),
+        Command::ZoomIn => change_zoom(1),
+        Command::ZoomOut => change_zoom(-1),
+        Command::ActualSize => change_zoom(0),
+        Command::ChangeTheme => {
+            let _ = with_app(|app| app.set_theme(app.prefs.theme.next()));
+        }
+        Command::Settings => show_settings(),
+        Command::NextTab | Command::PreviousTab | Command::LastTab | Command::CloseTab => {
+            let Some(window) = key_window() else {
+                return;
+            };
+            match command {
+                Command::NextTab => window.selectNextTab(None),
+                Command::PreviousTab => window.selectPreviousTab(None),
+                Command::LastTab => select_tab(usize::MAX),
+                _ => window.performClose(None),
+            }
+        }
+    }
+}
+
+fn key_window() -> Option<Retained<objc2_app_kit::NSWindow>> {
+    let mtm = MainThreadMarker::new()?;
+    let application = NSApplication::sharedApplication(mtm);
+    application
+        .keyWindow()
+        .or_else(|| with_app(|app| app.docs.first().map(|doc| doc.window.clone())).flatten())
+}
+
+/// Shows tab `position` of the key window's group, counted from 0; past
+/// the end means the last tab.
+fn select_tab(position: usize) {
+    let Some(window) = key_window() else {
+        return;
+    };
+    let tabs = window
+        .tabbedWindows()
+        .map_or_else(|| vec![window.clone()], |tabs| tabs.to_vec());
+    if let Some(tab) = tabs.get(position.min(tabs.len().saturating_sub(1))) {
+        tab.makeKeyAndOrderFront(None);
+    }
+}
+
+fn change_zoom(direction: i32) {
+    let _ = with_app(|app| app.set_zoom(step_zoom(app.prefs.zoom, direction)));
+}
+
+fn choose_theme(index: usize) {
+    if let Some(theme) = ThemeMode::ALL.get(index).copied() {
+        let _ = with_app(|app| app.set_theme(theme));
+    }
+}
+
+fn choose_language(index: usize) {
+    if let Some(language) = LanguageSetting::ALL.get(index).copied() {
+        // The settings window is rebuilt, so this runs after its pop-up
+        // has finished with the click.
+        DispatchQueue::main().exec_async(move || {
+            let _ = with_app(|app| app.set_language(language));
+        });
+    }
+}
+
+fn show_settings() {
+    let shown = with_app(|app| {
+        if app.settings.is_none() {
+            let target: &AnyObject = &app.delegate;
+            app.settings = Some(SettingsWindow::new(app.mtm, target, app.prefs));
+        }
+        app.settings.as_ref().map(|settings| settings.panel.clone())
+    })
+    .flatten();
+    if let Some(panel) = shown {
+        panel.makeKeyAndOrderFront(None);
+    }
+}
+
+/// A click on display row `row` of document `doc`'s grid.
+pub fn row_clicked(doc: u32, row: u64) {
+    if with_doc(doc, |doc| doc.select_row(row)).is_none() {
+        DispatchQueue::main().exec_async(move || row_clicked(doc, row));
+    }
+}
+
+/// A file dropped on a grid opens in a tab, as on Windows.
+pub fn open_dropped(path: &Path) {
+    let path = path.to_path_buf();
+    DispatchQueue::main().exec_async(move || open_path(&path));
+}
+
+/// The system appearance changed: a grid that follows it is drawn again.
+pub fn appearance_changed() {
+    DispatchQueue::main().exec_async(|| {
+        let _ = with_app(App::apply_theme);
+    });
+}
+
+/// Whether macOS is in Dark Mode.
+fn system_is_dark(mtm: MainThreadMarker) -> bool {
+    // SAFETY: AppKit constants naming the two system appearances.
+    #[allow(unsafe_code)]
+    let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    NSApplication::sharedApplication(mtm)
+        .effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]))
+        .is_some_and(|name| &*name == dark)
+}
+
 fn shut_down() {
     APP.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut()
@@ -627,6 +673,85 @@ pub(crate) fn quit(code: i32) {
 }
 
 impl App {
+    fn save_prefs(&self) {
+        if let Some(store) = &self.store {
+            self.prefs.save(store);
+        }
+    }
+
+    /// Draws every grid in the theme, and gives each window the matching
+    /// light or dark chrome.
+    pub(crate) fn apply_theme(&mut self) {
+        let effective = self.prefs.theme.effective(system_is_dark(self.mtm));
+        let palette = Palette::for_theme(effective);
+        // SAFETY: AppKit constants naming the two system appearances.
+        #[allow(unsafe_code)]
+        let name = unsafe {
+            if effective.is_dark() {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        };
+        let appearance = (self.prefs.theme != ThemeMode::System)
+            .then(|| NSAppearance::appearanceNamed(name))
+            .flatten();
+        for doc in &self.docs {
+            doc.grid.set_palette(palette);
+            doc.window.setAppearance(appearance.as_deref());
+        }
+        if let Some(settings) = &self.settings {
+            settings.panel.setAppearance(appearance.as_deref());
+        }
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: ThemeMode) {
+        self.prefs.theme = theme;
+        self.save_prefs();
+        self.apply_theme();
+        if let Some(settings) = &self.settings {
+            settings.set_theme(theme);
+        }
+        // The Window menu's theme item names the theme.
+        crate::menus::install(self.mtm, &self.delegate, theme);
+    }
+
+    pub(crate) fn set_zoom(&mut self, zoom: u32) {
+        self.prefs.zoom = zoom;
+        self.save_prefs();
+        for doc in &self.docs {
+            doc.grid.set_zoom(zoom);
+        }
+        for doc in &mut self.docs {
+            doc.ensure_viewport();
+        }
+        if let Some(settings) = &self.settings {
+            settings.set_zoom(zoom);
+        }
+    }
+
+    /// Shows the interface in `language`: the menus, every window's fields
+    /// and status, and the settings window, which is built again.
+    pub(crate) fn set_language(&mut self, language: LanguageSetting) {
+        self.prefs.language = language;
+        self.save_prefs();
+        set_current(language.resolve(&system_language_tag()));
+        crate::menus::install(self.mtm, &self.delegate, self.prefs.theme);
+        for doc in &self.docs {
+            doc.relabel();
+        }
+        if let Some(old) = self.settings.take() {
+            let visible = old.panel.isVisible();
+            old.panel.orderOut(None);
+            let target: &AnyObject = &self.delegate;
+            let settings = SettingsWindow::new(self.mtm, target, self.prefs);
+            if visible {
+                settings.show();
+            }
+            self.settings = Some(settings);
+        }
+    }
+
     /// Adds an empty document window and returns its index.
     pub(crate) fn new_doc(&mut self) -> usize {
         let id = self.next_id;
@@ -636,6 +761,9 @@ impl App {
         if self.docs.is_empty() {
             doc.window.center();
         }
+        doc.grid.set_zoom(self.prefs.zoom);
+        let effective = self.prefs.theme.effective(system_is_dark(self.mtm));
+        doc.grid.set_palette(Palette::for_theme(effective));
         doc.window.makeKeyAndOrderFront(None);
         self.docs.push(doc);
         self.docs.len() - 1

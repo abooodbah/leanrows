@@ -198,7 +198,7 @@ const fn usize_to_f64(value: usize) -> f64 {
     clippy::cast_sign_loss,
     reason = "the value is finite, not negative and checked against u64::MAX"
 )]
-fn f64_to_u64(value: f64) -> u64 {
+pub(crate) fn f64_to_u64(value: f64) -> u64 {
     if !value.is_finite() || value <= 0.0 {
         0
     } else if value >= u64_to_f64(u64::MAX) {
