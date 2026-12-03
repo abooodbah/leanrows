@@ -385,7 +385,9 @@ fn header_clicks_and_menu_entries_sort_and_go_to_row_finds_the_file_row() -> Res
     assert_eq!(row_numbers(&opened), ["1", "2", "3", "4"]);
 
     // A click on the first data header sorts it as text, ascending; a
-    // second click flips the direction. The header shows the direction.
+    // second click flips the direction. The header shows the direction, and
+    // the new order shows from its first row.
+    app.run("select 2", "select")?;
     let clicked = app.run("header-click 1", "header-click")?;
     assert_eq!(
         text(&clicked, "status"),
@@ -510,6 +512,22 @@ fn a_sort_finishes_in_a_background_tab_and_cancel_stops_a_waiting_sort() -> Resu
         "Sort cancelled | previous order retained"
     );
     app.run("release-sort", "release-sort")?;
+
+    // Two clicks before the worker answers: the second flips the sort the
+    // first asked for.
+    app.run("hold-sort", "hold-sort")?;
+    app.run("header-click 1", "header-click")?;
+    app.run("header-click 1", "header-click")?;
+    app.run("release-sort", "release-sort")?;
+    app.until_sorted("Complete 0:Text:Descending", &[0, 2, 3, 1])?;
+    // A More menu sort entry sorts the column whose header was clicked
+    // last, and the Row header restores source order.
+    app.run("header-click 2", "header-click")?;
+    app.until_sorted("Complete 1:Text:Ascending", &[0, 1, 3, 2])?;
+    app.more("sort-numbers-descending")?;
+    app.until_sorted("Complete 1:Numeric:Descending", &[2, 3, 0, 1])?;
+    app.run("header-click 0", "header-click")?;
+    app.until_sorted("Complete source", &[0, 1, 2, 3])?;
     app.finish()?;
     scratch.check_left_clean(&[
         (&sort, SORT_CSV.as_bytes()),
@@ -548,6 +566,8 @@ fn hidden_columns_keep_their_data_sort_find_and_tab_and_reload_shows_them() -> R
     // the text order of 10, 2, ...993, ...992 is rows 1, 2, 4, 3.
     app.run("header-click 2", "header-click")?;
     let sorted = app.until_sorted("Complete 2:Text:Ascending", &[0, 1, 3, 2])?;
+    // The rows fetched for the new order leave the hidden column out.
+    assert!(sorted.contains("\"skipped\":[2]"), "{sorted}");
     assert_eq!(cell(&sorted, 1, 2), "2");
     assert_eq!(
         strings(&sorted, "headers"),
