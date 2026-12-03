@@ -6,7 +6,7 @@
 
 [![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
 
-<a href="https://alternativeto.net/software/leanrows/about/?utm_source=badge&utm_medium=referral"><img src="site/assets/alternativeto-badge.svg" width="171" height="55" alt="LeanRows is listed on AlternativeTo"></a>
+<a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0"><img src="site/assets/microsoft-store-badge.svg" width="201" height="55" alt="Download LeanRows from the Microsoft Store"></a> <a href="https://alternativeto.net/software/leanrows/about/?utm_source=badge&utm_medium=referral"><img src="site/assets/alternativeto-badge.svg" width="171" height="55" alt="LeanRows is listed on AlternativeTo"></a>
 
 ![LeanRows in the Dark theme with a generated 20 million row CSV open and fully indexed](docs/images/leanrows-20m-rows.png)
 
