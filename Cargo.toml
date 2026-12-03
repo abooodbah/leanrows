@@ -2,6 +2,7 @@
 members = [
     "crates/leanrows-app",
     "crates/leanrows-core",
+    "crates/leanrows-gtk",
     "crates/leanrows-linux-bootstrap",
     "crates/leanrows-shell",
     "crates/leanrows-spike",

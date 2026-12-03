@@ -77,3 +77,82 @@ jobs:
 
       - name: Run strict Clippy
         run: cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
+
+  gtk:
+    name: GTK window and grid (ubuntu-24.04, Xvfb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, Xvfb and D-Bus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11
+          pkg-config --modversion gtk4
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Build the release binary and its display tests
+        run: cargo +1.97.1 test --release --locked -p leanrows-gtk --no-run
+
+      - name: Document smoke and file handover on the committed fixtures
+        run: |
+          timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_smoke -- \
+            --ignored --test-threads=1 --nocapture
+
+      - name: Write the large fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          cat > "$RUNNER_TEMP/write_fixtures.py" <<'PY'
+          import os
+          import sys
+
+          out_dir = sys.argv[1]
+
+          # The 10M-row fixture benchmark.yml writes:
+          # D9((row*97+13)%N),row-D9(row) with CRLF, 250,000,000 bytes.
+          n = 10_000_000
+          with open(os.path.join(out_dir, "shuffled-10000000.csv"), "wb", buffering=1 << 20) as out:
+              rows = []
+              for row in range(n):
+                  rows.append(b"%09d,row-%09d\r\n" % ((row * 97 + 13) % n, row))
+                  if len(rows) == 100_000:
+                      out.write(b"".join(rows))
+                      rows = []
+              out.write(b"".join(rows))
+
+          # 1,000,000 rows of 63 fields, r<row>_c<column>, CRLF: 64 columns
+          # with the row number.
+          with open(os.path.join(out_dir, "wide_1m_64cols.csv"), "wb", buffering=1 << 20) as out:
+              rows = []
+              for row in range(1_000_000):
+                  prefix = b"r%d_c" % row
+                  rows.append(b",".join(prefix + b"%d" % column for column in range(63)) + b"\r\n")
+                  if len(rows) == 20_000:
+                      out.write(b"".join(rows))
+                      rows = []
+              out.write(b"".join(rows))
+          PY
+          python3 "$RUNNER_TEMP/write_fixtures.py" "$RUNNER_TEMP/fixtures"
+          ls -l "$RUNNER_TEMP/fixtures"
+          sha256sum "$RUNNER_TEMP/fixtures/shuffled-10000000.csv"
+
+      - name: Memory and scroll budget on X11
+        if: success() || failure()
+        env:
+          LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
+        run: |
+          timeout 1500 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget -- \
+            --ignored --test-threads=1 --nocapture
