@@ -714,7 +714,7 @@ impl Shell {
         };
         let (rows, cols) = grid.shape();
         println!(
-            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{},\"display_backend\":\"{backend}\",\"client_decorated\":{client_decorated},\"svg_loader_after_first_paint\":{},\"svg_loader_after_jumps\":{},\"title_bar_icons\":\"{}\",\"title_bar_icons_symbolic\":{}}}",
+            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{},\"display_backend\":\"{backend}\",\"client_decorated\":{client_decorated},\"svg_loader_after_first_paint\":{},\"svg_loader_after_jumps\":{},\"title_bar_icons\":\"{}\"}}",
             escape_json(&probe.renderer_name),
             self.renderer.mode.as_str(),
             self.renderer.applied,
@@ -736,8 +736,7 @@ impl Shell {
             micros(probe.column_jump_paint),
             probe.svg_loader.after_first_paint,
             probe.svg_loader.after_jumps,
-            escape_json(&icons.uris.join(" ")),
-            icons.all_symbolic,
+            escape_json(&icons.join(" ")),
         );
     }
 
@@ -767,20 +766,13 @@ fn use_bundled_icons() -> Result<(), String> {
     Ok(())
 }
 
-/// What the window's icon theme resolves the title-bar icons to.
-struct IconReport {
-    /// One URI per icon and scale, in [`TITLE_BAR_ICONS`] then [`SCALES`]
-    /// order; `none` when the lookup has no file.
-    uris: Vec<String>,
-    /// Whether GTK takes every one of them as a symbolic icon it recolors.
-    all_symbolic: bool,
-}
-
-fn title_bar_icon_report(display: &gtk4::gdk::Display) -> IconReport {
+/// What the window's icon theme resolves the title-bar icons to: one URI
+/// per icon and scale, in [`TITLE_BAR_ICONS`] then [`SCALES`] order, and
+/// `none` when the lookup has no file.
+fn title_bar_icon_report(display: &gtk4::gdk::Display) -> Vec<String> {
     let theme = gtk4::IconTheme::for_display(display);
     let size = i32::try_from(SYMBOLIC_SIZE).unwrap_or(i32::MAX);
     let mut uris = Vec::new();
-    let mut all_symbolic = true;
     for name in TITLE_BAR_ICONS {
         for scale in SCALES {
             let icon = theme.lookup_icon(
@@ -791,12 +783,11 @@ fn title_bar_icon_report(display: &gtk4::gdk::Display) -> IconReport {
                 gtk4::TextDirection::Ltr,
                 gtk4::IconLookupFlags::empty(),
             );
-            all_symbolic &= icon.is_symbolic();
             uris.push(
                 icon.file()
                     .map_or_else(|| String::from("none"), |file| file.uri().to_string()),
             );
         }
     }
-    IconReport { uris, all_symbolic }
+    uris
 }

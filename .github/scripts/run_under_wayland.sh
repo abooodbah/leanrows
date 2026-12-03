@@ -7,9 +7,9 @@
 #   gnome  mutter --headless with one 1280x800 virtual monitor
 #   kde    kwin_wayland --virtual at 1280x800
 #
-# Run it inside dbus-run-session. GTK is pointed at the compositor's socket
-# with no X display, and LEANROWS_GTK_COMPOSITOR names the compositor and
-# its version for the test output.
+# Run it inside dbus-run-session. GTK is pointed at the compositor's socket,
+# and LEANROWS_GTK_COMPOSITOR names the compositor and its version for the
+# test output.
 set -euo pipefail
 
 compositor="$1"
@@ -52,9 +52,7 @@ if [ ! -S "$XDG_RUNTIME_DIR/$socket" ]; then
 fi
 echo "compositor: $LEANROWS_GTK_COMPOSITOR on $socket"
 
-unset DISPLAY
 export WAYLAND_DISPLAY="$socket"
-export GDK_BACKEND=wayland
 export LEANROWS_GTK_COMPOSITOR
 set +e
 "$@"

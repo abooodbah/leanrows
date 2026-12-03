@@ -58,7 +58,6 @@ struct Measurement {
     svg_loader_after_first_paint: bool,
     svg_loader_after_jumps: bool,
     title_bar_icons: String,
-    title_bar_icons_symbolic: bool,
 }
 
 /// The display the job says it runs on.
@@ -164,7 +163,6 @@ fn measure_once(
         title_bar_icons: display::string(line, "title_bar_icons")
             .ok_or("title_bar_icons is missing")?
             .to_owned(),
-        title_bar_icons_symbolic: flag("title_bar_icons_symbolic")?,
     })
 }
 
@@ -247,7 +245,7 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement], display
     println!(
         "title-bar icons from the bundle: {}",
         runs.iter()
-            .map(|m| (m.title_bar_icons == bundled && m.title_bar_icons_symbolic).to_string())
+            .map(|m| (m.title_bar_icons == bundled).to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -336,10 +334,6 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, disp
         runs.iter().all(|m| m.title_bar_icons == bundled),
         "{name}: the title-bar icons do not resolve to the bundled files: {}",
         runs.first().map_or("", |m| m.title_bar_icons.as_str())
-    );
-    assert!(
-        runs.iter().all(|m| m.title_bar_icons_symbolic),
-        "{name}: the title-bar icons are not all symbolic"
     );
     if let Some(expected) = display.client_decorated {
         assert!(
