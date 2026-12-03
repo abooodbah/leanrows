@@ -1,0 +1,211 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$BinaryPath,
+    # Files to open, in tab order.
+    [Parameter(Mandatory = $true)][string[]]$Files,
+    [Parameter(Mandatory = $true)][string]$OutputPng,
+    # The size of the visible window frame, which is the size of the PNG.
+    [int]$Width = 1400,
+    [int]$Height = 792,
+    [ValidateSet('light', 'dark', 'system', 'dim', 'dusk')][string]$Theme = 'dark',
+    [ValidateRange(10, 1800)][int]$TimeoutSeconds = 900
+)
+
+# Starts LeanRows on Windows with the given files, sizes its window, waits
+# until the status bar reads "Ready | ... | 100%" (the file is fully indexed),
+# then saves the window as a PNG with PrintWindow and writes a JSON file next
+# to it with the status text, the time to a full index and the process's peak
+# working set at that moment. The theme is saved where the settings panel
+# saves it (HKCU\Software\LeanRows, Theme) and the earlier value is put back.
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class LeanRowsCapture
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
+    private delegate bool EnumProc(IntPtr window, IntPtr parameter);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr window, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr window, StringBuilder text, int count);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr hdc, uint flags);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out RECT rect, int size);
+
+    public static IntPtr MainWindow(int processId)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, parameter) =>
+        {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != (uint)processId || !IsWindowVisible(window)) return true;
+            var name = new StringBuilder(64);
+            GetClassNameW(window, name, name.Capacity);
+            if (name.ToString() == "LeanRows.NativeWindow") { found = window; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static string WindowText(IntPtr window)
+    {
+        var text = new StringBuilder(1024);
+        GetWindowTextW(window, text, text.Capacity);
+        return text.ToString();
+    }
+
+    public static string[] StaticTexts(IntPtr parent)
+    {
+        var texts = new List<string>();
+        EnumChildWindows(parent, (window, parameter) =>
+        {
+            var name = new StringBuilder(64);
+            GetClassNameW(window, name, name.Capacity);
+            if (name.ToString() == "Static") texts.Add(WindowText(window));
+            return true;
+        }, IntPtr.Zero);
+        return texts.ToArray();
+    }
+
+    // The visible frame, without the invisible resize border Windows adds.
+    public static RECT FrameBounds(IntPtr window)
+    {
+        RECT rect;
+        if (DwmGetWindowAttribute(window, 9, out rect, Marshal.SizeOf(typeof(RECT))) != 0)
+            GetWindowRect(window, out rect);
+        return rect;
+    }
+}
+'@
+
+function Set-SavedTheme {
+    param([AllowNull()][string]$Value)
+    if ($null -eq $Value) {
+        Remove-ItemProperty -LiteralPath 'HKCU:\Software\LeanRows' -Name 'Theme' -ErrorAction SilentlyContinue
+        return
+    }
+    $null = New-Item -Path 'HKCU:\Software\LeanRows' -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -LiteralPath 'HKCU:\Software\LeanRows' -Name 'Theme' -Value $Value -Type String
+}
+
+$binary = (Resolve-Path -LiteralPath $BinaryPath).Path
+$paths = @($Files | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+$output = [System.IO.Path]::GetFullPath($OutputPng)
+$null = New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($output)) -Force
+
+$savedKey = Get-Item -LiteralPath 'HKCU:\Software\LeanRows' -ErrorAction SilentlyContinue
+$savedTheme = if ($null -ne $savedKey) { $savedKey.GetValue('Theme', $null) } else { $null }
+Set-SavedTheme -Value $Theme
+
+$arguments = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+$process = Start-Process -FilePath $binary -ArgumentList $arguments -PassThru
+try {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $window = [IntPtr]::Zero
+    while ($window -eq [IntPtr]::Zero) {
+        if ($watch.Elapsed.TotalSeconds -gt 60) { throw 'The LeanRows window did not appear.' }
+        Start-Sleep -Milliseconds 100
+        $window = [LeanRowsCapture]::MainWindow($process.Id)
+    }
+
+    # Size the window so that its visible frame is exactly Width x Height.
+    $null = [LeanRowsCapture]::ShowWindow($window, 9)
+    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 40, 40, $Width, $Height, 0x0014)
+    Start-Sleep -Milliseconds 300
+    $outer = New-Object LeanRowsCapture+RECT
+    $null = [LeanRowsCapture]::GetWindowRect($window, [ref]$outer)
+    $frame = [LeanRowsCapture]::FrameBounds($window)
+    $extraWidth = ($outer.Right - $outer.Left) - ($frame.Right - $frame.Left)
+    $extraHeight = ($outer.Bottom - $outer.Top) - ($frame.Bottom - $frame.Top)
+    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 40, 40,
+        $Width + $extraWidth, $Height + $extraHeight, 0x0014)
+    $null = [LeanRowsCapture]::SetForegroundWindow($window)
+
+    $status = ''
+    $readyMs = $null
+    while ($true) {
+        if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
+            throw "LeanRows did not finish indexing in $TimeoutSeconds s. Last status: $status"
+        }
+        $status = @([LeanRowsCapture]::StaticTexts($window) |
+            Where-Object { $_ -match '^Ready \|.*\| 100%' -or $_ -match '\| \d+ rows \|' }) | Select-Object -First 1
+        if ($null -eq $status) { $status = '' }
+        if ($status -match '^Ready \|.*\| 100%') {
+            $readyMs = [long]$watch.ElapsedMilliseconds
+            break
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    $process.Refresh()
+    $peakWorkingSet = [long]$process.PeakWorkingSet64
+    $workingSet = [long]$process.WorkingSet64
+    Start-Sleep -Milliseconds 1500
+
+    $outer = New-Object LeanRowsCapture+RECT
+    $null = [LeanRowsCapture]::GetWindowRect($window, [ref]$outer)
+    $frame = [LeanRowsCapture]::FrameBounds($window)
+    $fullWidth = $outer.Right - $outer.Left
+    $fullHeight = $outer.Bottom - $outer.Top
+    $bitmap = New-Object System.Drawing.Bitmap($fullWidth, $fullHeight, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $hdc = $graphics.GetHdc()
+    # PW_RENDERFULLCONTENT: ask DWM for the composed window, frame included.
+    $printed = [LeanRowsCapture]::PrintWindow($window, $hdc, 2)
+    $graphics.ReleaseHdc($hdc)
+    $graphics.Dispose()
+    if (-not $printed) { throw 'PrintWindow failed.' }
+    $crop = New-Object System.Drawing.Rectangle(($frame.Left - $outer.Left), ($frame.Top - $outer.Top),
+        ($frame.Right - $frame.Left), ($frame.Bottom - $frame.Top))
+    $image = $bitmap.Clone($crop, $bitmap.PixelFormat)
+    $bitmap.Dispose()
+    $image.Save($output, [System.Drawing.Imaging.ImageFormat]::Png)
+    $size = "$($image.Width)x$($image.Height)"
+    $image.Dispose()
+
+    $record = [ordered]@{
+        image = [System.IO.Path]::GetFileName($output)
+        size = $size
+        theme = $Theme
+        window_title = [LeanRowsCapture]::WindowText($window)
+        status = $status
+        files = @($paths | ForEach-Object {
+            [ordered]@{ name = [System.IO.Path]::GetFileName($_); bytes = (Get-Item -LiteralPath $_).Length }
+        })
+        executable_bytes = (Get-Item -LiteralPath $binary).Length
+        executable_sha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+        fully_indexed_after_ms = $readyMs
+        peak_working_set_bytes = $peakWorkingSet
+        peak_working_set_mib = [math]::Round($peakWorkingSet / 1MB, 2)
+        working_set_bytes = $workingSet
+        windows = [System.Environment]::OSVersion.VersionString
+        logical_processors = [System.Environment]::ProcessorCount
+        png_sha256 = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
+    }
+    $json = $record | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($output, '.json'), $json)
+    $json
+}
+finally {
+    if (-not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        $null = $process.WaitForExit(10000)
+    }
+    Set-SavedTheme -Value $savedTheme
+}
