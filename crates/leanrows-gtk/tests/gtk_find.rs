@@ -527,6 +527,22 @@ const SCRIPT_ROWS: [(u64, &str, &str); 6] = [
     (6, "ltr", "rtl"),
 ];
 
+/// Row 7's last cell holds a letter under and over 54 stacked marks each
+/// way, much taller than a row. Its neighbours are empty: row 6's and row
+/// 8's last cells and row 7's other fields. Each cell clips its text, so
+/// none of the stack reaches them. The stacked cell itself is not checked.
+const STACK_NEIGHBOURS: [&str; 9] = [
+    "7:0:ltr",
+    "7:1:ltr",
+    "7:2:empty",
+    "7:3:empty",
+    "8:0:ltr",
+    "8:1:ltr",
+    "8:2:empty",
+    "8:3:empty",
+    "8:4:empty",
+];
+
 fn ink_cells() -> String {
     let mut cells = Vec::new();
     for (row, short, long) in SCRIPT_ROWS {
@@ -536,6 +552,7 @@ fn ink_cells() -> String {
         cells.push(format!("{row}:3:{long}"));
         cells.push(format!("{row}:4:empty"));
     }
+    cells.extend(STACK_NEIGHBOURS.iter().map(|cell| (*cell).to_owned()));
     cells.join(" ")
 }
 
@@ -544,7 +561,11 @@ fn ink_cells() -> String {
 fn assert_ink(report: &str, zoom: u64) {
     assert_eq!(count(report, "zoom"), zoom, "{report}");
     let cells = report.matches("\"cell\":").count();
-    assert_eq!(cells, SCRIPT_ROWS.len() * 5, "{report}");
+    assert_eq!(
+        cells,
+        SCRIPT_ROWS.len() * 5 + STACK_NEIGHBOURS.len(),
+        "{report}"
+    );
     assert!(!report.contains("\"ok\":false"), "zoom {zoom}: {report}");
     assert_eq!(
         report.matches("\"unknown_glyphs\":0,").count(),
