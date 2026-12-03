@@ -948,6 +948,15 @@ impl GridView {
         };
         if rebuild {
             let widget = self.upcast_ref::<gtk4::Widget>();
+            // A screen reader keeps the rows it has read. Hiding the old
+            // rows sends it children-changed (removed) for each, so it drops
+            // them; GTK 4.14 has no other way for an accessible that is not a
+            // widget to say so. The grid is not borrowed here: GTK walks the
+            // grid's children to find each row's index.
+            let old = imp.accessible.borrow().rows.clone();
+            for row in &old {
+                row.update_state(&[gtk4::accessible::State::Hidden(true)]);
+            }
             let rows: Vec<GridRowAccessible> = (0..span.row_slots())
                 .map(|_| GridRowAccessible::new(widget, &roles))
                 .collect();
@@ -956,9 +965,19 @@ impl GridView {
             }
             // The old objects are dropped outside the borrow: their
             // finalization may call back into the grid.
-            let old = std::mem::replace(&mut imp.accessible.borrow_mut().rows, rows);
+            let replaced = std::mem::replace(&mut imp.accessible.borrow_mut().rows, rows);
+            drop(replaced);
             drop(old);
             imp.accessible.borrow_mut().roles = roles;
+            // Each new row is hidden, given the grid as parent (which makes
+            // its context live when the grid's is), then shown, which sends
+            // children-changed (added).
+            let rows = imp.accessible.borrow().rows.clone();
+            for (index, row) in rows.iter().enumerate() {
+                row.update_state(&[gtk4::accessible::State::Hidden(true)]);
+                row.set_accessible_parent(Some(self), rows.get(index + 1));
+                row.update_state(&[gtk4::accessible::State::Hidden(false)]);
+            }
         }
 
         let rows = imp.accessible.borrow().rows.clone();
