@@ -1182,3 +1182,11 @@ pre {
   font-size: 1.125rem;
   line-height: 1.6;
 }
+
+.footer-badge {
+  margin-top: var(--space-6);
+}
+
+.footer-badge img {
+  display: block;
+}
