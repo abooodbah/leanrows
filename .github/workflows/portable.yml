@@ -87,13 +87,18 @@ jobs:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install GTK 4, Xvfb and D-Bus
+      - name: Install GTK 4, Xvfb, D-Bus and the accessibility bus
         run: |
           sudo apt-get update
           # librsvg2-common is the gdk-pixbuf SVG loader a desktop has; the
-          # budget test checks that it is never loaded.
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11 librsvg2-common
+          # budget test checks that it is never loaded. at-spi2-core is the
+          # accessibility bus a desktop runs; python3-gi, gir1.2-atspi-2.0
+          # and xdotool are the screen reader test's client and keyboard;
+          # xsettingsd gives the display a high contrast theme name.
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11 librsvg2-common \
+            at-spi2-core python3-gi gir1.2-atspi-2.0 xdotool xsettingsd
           pkg-config --modversion gtk4
+          dpkg-query -W at-spi2-core libatspi2.0-0t64 xdotool
 
       - name: Install the pinned Rust toolchain
         run: |
@@ -119,6 +124,16 @@ jobs:
           python3 .github/scripts/write_gtk_fixtures.py "$RUNNER_TEMP/fixtures"
           ls -l "$RUNNER_TEMP/fixtures"
           sha256sum "$RUNNER_TEMP/fixtures/shuffled-10000000.csv"
+
+      - name: Screen reader, keyboard and high contrast on X11
+        if: success() || failure()
+        env:
+          LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
+          LEANROWS_GTK_BACKEND: x11
+        run: |
+          timeout 1500 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_accessibility -- \
+            --ignored --test-threads=1 --nocapture
 
       - name: Memory and scroll budget on X11
         if: success() || failure()
@@ -155,12 +170,15 @@ jobs:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install GTK 4, D-Bus and the compositor
+      - name: Install GTK 4, D-Bus, the accessibility bus and the compositor
         run: |
           sudo apt-get update
           # librsvg2-common is the gdk-pixbuf SVG loader a desktop has; the
-          # budget test checks that it is never loaded.
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev dbus-x11 librsvg2-common ${{ matrix.package }}
+          # budget test checks that it is never loaded. at-spi2-core is the
+          # accessibility bus a desktop runs; python3-gi and
+          # gir1.2-atspi-2.0 are the screen reader test's client.
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev dbus-x11 librsvg2-common \
+            at-spi2-core python3-gi gir1.2-atspi-2.0 ${{ matrix.package }}
           pkg-config --modversion gtk4
 
       - name: Install the pinned Rust toolchain
@@ -191,3 +209,14 @@ jobs:
           timeout 1500 dbus-run-session -- bash .github/scripts/run_under_wayland.sh ${{ matrix.compositor }} \
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget -- \
             --ignored --test-threads=1 --nocapture
+
+      - name: Memory budget under Wayland with a screen reader reading the grid
+        if: success() || failure()
+        env:
+          LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
+          LEANROWS_GTK_BACKEND: wayland
+        run: |
+          timeout 1500 dbus-run-session -- bash .github/scripts/run_under_wayland.sh ${{ matrix.compositor }} \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_accessibility -- \
+            --ignored --exact the_memory_budget_holds_while_a_screen_reader_reads_the_grid \
+            --test-threads=1 --nocapture
