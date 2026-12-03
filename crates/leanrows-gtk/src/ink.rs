@@ -95,7 +95,9 @@ pub fn ink_bounds(pixels: &Pixels<'_>, cell: Cell) -> Option<Ink> {
 /// cell's first and last pixel rows are clean, so no glyph is cut at the
 /// top or bottom; and text that fits starts at its start edge: the left for
 /// left-to-right text, the right for right-to-left text. Text that was
-/// shortened with an ellipsis must reach both edges of the text box.
+/// shortened with an ellipsis also starts at its start edge, and its other
+/// end comes within [`ellipsis_gap`] of the other edge: Pango drops whole
+/// characters, so the ellipsis can stop up to one character short.
 ///
 /// # Errors
 /// What is wrong with the cell.
@@ -124,10 +126,12 @@ pub fn check_text_cell(
     }
     let starts_left = ink.left <= box_left + OVERHANG + 1;
     let ends_right = ink.right + OVERHANG + 1 >= box_right;
+    let gap = ellipsis_gap(cell);
     let placed = match (ellipsized, direction) {
-        (true, _) => starts_left && ends_right,
         (false, Direction::LeftToRight) => starts_left,
         (false, Direction::RightToLeft) => ends_right,
+        (true, Direction::LeftToRight) => starts_left && ink.right + gap >= box_right,
+        (true, Direction::RightToLeft) => ends_right && ink.left <= box_left + gap,
     };
     if !placed {
         return Err(format!(
@@ -138,6 +142,14 @@ pub fn check_text_cell(
         ));
     }
     Ok(ink)
+}
+
+/// How far short of the text box's far edge shortened text may stop: three
+/// quarters of the row height, a little more than one character of the
+/// grid's font, the widest a dropped character can be.
+#[must_use]
+pub const fn ellipsis_gap(cell: Cell) -> usize {
+    cell.height * 3 / 4
 }
 
 /// Checks a cell with no text: no ink at all.
@@ -224,13 +236,26 @@ mod tests {
     }
 
     #[test]
-    fn shortened_text_fills_the_text_box() {
+    fn shortened_text_starts_at_its_edge_and_stops_within_a_character_of_the_other() {
+        // The text box is x 6 to 33 and the gap allowed is 15.
+        assert_eq!(super::ellipsis_gap(CELL), 15);
+        let ltr = Direction::LeftToRight;
+        let rtl = Direction::RightToLeft;
         let full = image(Some((6, 32, 5, 14)));
-        let half = image(Some((6, 20, 5, 14)));
-        for direction in [Direction::LeftToRight, Direction::RightToLeft] {
-            assert!(check_text_cell(&pixels(&full), CELL, 6, direction, true).is_ok());
-            assert!(check_text_cell(&pixels(&half), CELL, 6, direction, true).is_err());
-        }
+        assert!(check_text_cell(&pixels(&full), CELL, 6, ltr, true).is_ok());
+        assert!(check_text_cell(&pixels(&full), CELL, 6, rtl, true).is_ok());
+        // Stopping 15 short is one character; 16 short is more.
+        let ltr_short = image(Some((6, 18, 5, 14)));
+        let ltr_shorter = image(Some((6, 17, 5, 14)));
+        assert!(check_text_cell(&pixels(&ltr_short), CELL, 6, ltr, true).is_ok());
+        assert!(check_text_cell(&pixels(&ltr_shorter), CELL, 6, ltr, true).is_err());
+        let rtl_short = image(Some((21, 33, 5, 14)));
+        let rtl_shorter = image(Some((22, 33, 5, 14)));
+        assert!(check_text_cell(&pixels(&rtl_short), CELL, 6, rtl, true).is_ok());
+        assert!(check_text_cell(&pixels(&rtl_shorter), CELL, 6, rtl, true).is_err());
+        // Shortened text anchored at the wrong edge fails.
+        assert!(check_text_cell(&pixels(&rtl_short), CELL, 6, ltr, true).is_err());
+        assert!(check_text_cell(&pixels(&ltr_short), CELL, 6, rtl, true).is_err());
     }
 
     #[test]
