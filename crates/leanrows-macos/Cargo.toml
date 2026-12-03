@@ -1,0 +1,29 @@
+[package]
+name = "leanrows-macos"
+description = "AppKit window and Core Text grid for LeanRows on macOS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "leanrows-macos"
+path = "src/main.rs"
+
+[dependencies]
+leanrows-shell = { path = "../leanrows-shell" }
+
+# The workspace forbids unsafe code. AppKit and Core Text are reached through
+# Objective-C and C calls, so this crate denies it instead and allows each
+# call on its own line, with a SAFETY comment, as leanrows-win32 does.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
