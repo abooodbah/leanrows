@@ -31,7 +31,7 @@ public static class LeanRowsDisplay
         public int dmPanningWidth, dmPanningHeight;
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool EnumDisplaySettingsW(string device, int mode, ref DEVMODE devMode);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -39,10 +39,27 @@ public static class LeanRowsDisplay
 }
 '@
 
+Add-Type -AssemblyName System.Windows.Forms
+"Screen before: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Size)"
+$cmdlet = Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue
+if ($null -ne $cmdlet) {
+    try {
+        Set-DisplayResolution -Width $Width -Height $Height -Force
+        "Screen after Set-DisplayResolution: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Size)"
+        if ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -ge $Width) { return }
+    }
+    catch {
+        "Set-DisplayResolution failed: $_"
+    }
+}
+
 $mode = New-Object LeanRowsDisplay+DEVMODE
 $mode.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mode)
 if (-not [LeanRowsDisplay]::EnumDisplaySettingsW($null, -1, [ref]$mode)) {
-    throw 'EnumDisplaySettings failed.'
+    "EnumDisplaySettings(current) failed with $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()); trying mode 0."
+    if (-not [LeanRowsDisplay]::EnumDisplaySettingsW($null, 0, [ref]$mode)) {
+        throw 'EnumDisplaySettings failed.'
+    }
 }
 "Before: $($mode.dmPelsWidth)x$($mode.dmPelsHeight)"
 $mode.dmPelsWidth = $Width
@@ -54,3 +71,4 @@ if ($result -ne 0) {
 }
 $null = [LeanRowsDisplay]::EnumDisplaySettingsW($null, -1, [ref]$mode)
 "After: $($mode.dmPelsWidth)x$($mode.dmPelsHeight)"
+"Screen after: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Size)"
