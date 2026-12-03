@@ -17,21 +17,22 @@ use gtk4::subclass::prelude::*;
 use leanrows_shell::ImmutableRowCache;
 use leanrows_shell::zoom::{DEFAULT_ZOOM, normalize_zoom};
 
+use crate::column_view::ColumnView;
 use crate::contrast::{ActiveBorder, GridPalette, grid_palette, high_contrast};
 use crate::frame::FrameRecord;
 use crate::grid_a11y::{
     AccessibleSpan, CellRole, active_cell_name, cell_facts, grid_facts, row_facts,
 };
 use crate::grid_accessible::GridRowAccessible;
-use crate::grid_layout::{
-    CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows, write_column_header,
-};
+use crate::grid_layout::{CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows};
 use crate::ink;
 
 const ACTIVE_CELL_BORDER_COLOR: gdk::RGBA = gdk::RGBA::new(0.16, 0.45, 0.85, 1.0);
 
 struct GridState {
     cache: Arc<ImmutableRowCache>,
+    /// Which file column each grid column shows, and the sort.
+    columns: ColumnView,
     geometry: GridGeometry,
     font_height_px: f32,
     pango_layout: Option<pango::Layout>,
@@ -63,6 +64,7 @@ struct AccessibleTree {
 struct AppliedView {
     span: AccessibleSpan,
     cache: usize,
+    columns: ColumnView,
     active: (u64, usize),
     origin_bits: (u32, u32),
     size: (i32, i32),
@@ -72,6 +74,7 @@ impl Default for GridState {
     fn default() -> Self {
         Self {
             cache: Arc::new(ImmutableRowCache::default()),
+            columns: ColumnView::EMPTY,
             geometry: GridGeometry::new(0, 0, MIN_ROW_HEIGHT),
             font_height_px: 16.0,
             pango_layout: None,
@@ -542,8 +545,9 @@ fn paint_body_cells(
             }
 
             // Column 0 is the row number the worker wrote; the others are
-            // the file's fields. A row not yet in the cache stays empty.
-            let Some(text) = cache.cell_utf8(row, col) else {
+            // the file's shown fields. A row not yet in the cache stays
+            // empty.
+            let Some(text) = ctx.state.columns.cell_text(&cache, row, col) else {
                 continue;
             };
             frame.record_cached_cell(row, col);
@@ -594,7 +598,9 @@ fn paint_header_band(ctx: &mut PaintCtx<'_>, visible_cols: Option<std::ops::Rang
             sync_layout_width(ctx.pango_layout, col_w, ctx.last_layout_w);
 
             ctx.snapshot.push_clip(&cell_rect);
-            write_column_header(&mut ctx.state.scratch, col);
+            ctx.state.scratch.clear();
+            let header = ctx.state.columns.header(col);
+            ctx.state.scratch.push_str(&header);
             ctx.pango_layout.set_text(&ctx.state.scratch);
             ctx.snapshot.save();
             ctx.snapshot
@@ -637,31 +643,82 @@ impl GridView {
 
     /// Sets the number of rows and columns (column 0 is the row number). The
     /// selection and the scroll position are kept, clamped to the new size,
-    /// so rows arriving during the scan do not move the view.
-    pub fn set_shape(&self, total_rows: u64, total_cols: usize) {
-        let changed = {
+    /// so rows arriving during the scan do not move the view. `columns`
+    /// says which file column each grid column shows.
+    pub fn set_shape(&self, total_rows: u64, columns: ColumnView) {
+        let total_cols = columns.grid_columns();
+        let (resized, changed) = {
             let mut state = self.imp().state.borrow_mut();
             let geometry = &state.geometry;
-            if geometry.row_count() == total_rows && geometry.col_count() == total_cols {
-                false
-            } else {
+            let resized = geometry.row_count() != total_rows || geometry.col_count() != total_cols;
+            if resized {
                 let row_h = geometry.row_height();
                 state.geometry = GridGeometry::with_zoom(total_rows, total_cols, row_h, state.zoom);
                 state.active_row = state.active_row.min(total_rows.saturating_sub(1));
                 state.active_col = state.active_col.min(total_cols.saturating_sub(1));
-                true
             }
+            let changed = resized || state.columns != columns;
+            state.columns = columns;
+            (resized, changed)
         };
-        if changed {
+        if resized {
             let facts = grid_facts(total_rows, total_cols);
             self.update_relation(&[
                 gtk4::accessible::Relation::RowCount(facts.row_count),
                 gtk4::accessible::Relation::ColCount(facts.col_count),
             ]);
             self.imp().sync_adjustments(self.width(), self.height());
+        }
+        if changed {
+            let (row, col) = self.active_cell();
+            self.update_accessible_for_cell(row, col);
             self.queue_draw();
             self.sync_accessible_children();
         }
+    }
+
+    /// Which file column each grid column shows, and the sort.
+    #[must_use]
+    pub fn columns(&self) -> ColumnView {
+        self.imp().state.borrow().columns
+    }
+
+    /// The grid column whose header is at `(x, y)` in the widget, or `None`
+    /// when the point is not on a header.
+    #[must_use]
+    pub fn header_at(&self, x: f64, y: f64) -> Option<usize> {
+        let h_scroll = self
+            .imp()
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let state = self.imp().state.borrow();
+        #[allow(clippy::cast_possible_truncation)]
+        state
+            .geometry
+            .hit_test_header(x as f32, y as f32, h_scroll.max(0.0) as f32)
+    }
+
+    /// The middle of grid column `col`'s header in the widget, when it is
+    /// in view.
+    #[must_use]
+    pub fn header_point(&self, col: usize) -> Option<(f64, f64)> {
+        let h_scroll = self
+            .imp()
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let state = self.imp().state.borrow();
+        let (col_x, col_w) = state.geometry.col_bounds(col)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let x = col_x - h_scroll.max(0.0) as f32 + col_w / 2.0;
+        let width = i32_to_nonneg_f32(self.width());
+        if x < 0.0 || x >= width {
+            return None;
+        }
+        Some((f64::from(x), f64::from(state.geometry.row_height() / 2.0)))
     }
 
     /// Replaces the row cache the cells are drawn from.
@@ -979,7 +1036,7 @@ impl GridView {
     #[must_use]
     pub fn unknown_glyphs(&self, row: u64, col: usize) -> Option<i32> {
         let state = self.imp().state.borrow();
-        let text = state.cache.cell_utf8(row, col)?;
+        let text = state.columns.cell_text(&state.cache, row, col)?;
         let (_, col_w) = state.geometry.col_bounds(col)?;
         let layout = self.create_pango_layout(Some(text));
         layout.set_single_paragraph_mode(true);
@@ -993,7 +1050,7 @@ impl GridView {
     fn update_accessible_for_cell(&self, row: u64, col: usize) {
         let label = {
             let state = self.imp().state.borrow();
-            active_cell_name(&state.cache, row, col)
+            active_cell_name(&state.cache, row, col, &state.columns)
         };
         if label == self.imp().state.borrow().accessible_label {
             return;
@@ -1024,7 +1081,7 @@ impl GridView {
             .map_or(0.0, gtk4::Adjustment::value);
         let width = i32_to_nonneg_f32(self.width());
         let height = i32_to_nonneg_f32(self.height());
-        let (visible, span, cache, geometry, active) = {
+        let (visible, span, cache, columns, geometry, active) = {
             let state = imp.state.borrow();
             let visible = state.geometry.visible_rows(v_scroll, height);
             let span = AccessibleSpan::new(
@@ -1035,6 +1092,7 @@ impl GridView {
                 visible,
                 span,
                 Arc::clone(&state.cache),
+                state.columns,
                 state.geometry.clone(),
                 (state.active_row, state.active_col),
             )
@@ -1045,6 +1103,7 @@ impl GridView {
         let view = AppliedView {
             span: span.clone(),
             cache: Arc::as_ptr(&cache) as usize,
+            columns,
             active,
             origin_bits: (h_offset.to_bits(), subrow.to_bits()),
             size: (self.width(), self.height()),
@@ -1111,7 +1170,7 @@ impl GridView {
                     round_px(row_h),
                 );
                 cell.apply(
-                    &cell_facts(&cache, row, col),
+                    &cell_facts(&cache, row, col, &columns),
                     facts.row_index,
                     bounds,
                     (row, col) == active,

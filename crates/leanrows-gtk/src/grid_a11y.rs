@@ -7,13 +7,17 @@
 //! and the size of the table, as GTK's accessible relations expect.
 //!
 //! Column 0 of the grid is the row number. It is a row header, and the
-//! data columns keep the numbers the column headers show, so "Column 3" is
-//! column 3 of the file's columns.
+//! data columns keep the titles the column headers show, so "Column 3" is
+//! column 3 of the file's columns even while columns before it are hidden.
+//! Under a sort, a row's number is its row in the file, as the Row column
+//! shows it, and its position is where the sort put it.
 
 use std::ops::Range;
 
 use leanrows_shell::ImmutableRowCache;
-use leanrows_shell::localization::{around, fill, strings};
+use leanrows_shell::localization::{around, strings};
+
+use crate::column_view::ColumnView;
 
 /// The longest cell value, in bytes, put into a cell's accessible name.
 pub const MAX_CELL_NAME_BYTES: usize = 256;
@@ -47,19 +51,21 @@ pub fn grid_facts(total_rows: u64, total_cols: usize) -> GridFacts {
 /// One visible row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowFacts {
-    /// The one-based row number.
+    /// The one-based position of the row in the grid.
     pub row_index: i32,
-    /// The row number as text, as the row number column shows it.
+    /// The row number as text, as the row number column shows it: the
+    /// row's number in the file.
     pub index_text: String,
     /// The shared row name ("Row 5; Column 1: ..."), or "Row 5" while the
     /// worker has not sent the row yet.
     pub name: String,
 }
 
-/// The facts for row `row` (zero-based) from `cache`.
+/// The facts for display row `row` (zero-based) from `cache`.
 #[must_use]
 pub fn row_facts(cache: &ImmutableRowCache, row: u64) -> RowFacts {
     let number = row.saturating_add(1);
+    let source_number = file_row_number(cache, row);
     let name = cache.accessible_name(row).map_or_else(
         || {
             let (before, after) = around(strings().accessible_row, "row");
@@ -72,9 +78,15 @@ pub fn row_facts(cache: &ImmutableRowCache, row: u64) -> RowFacts {
     );
     RowFacts {
         row_index: relation_int(number),
-        index_text: number.to_string(),
+        index_text: source_number.to_string(),
         name,
     }
+}
+
+/// The one-based number in the file of display row `row`: its position
+/// until the worker sends it.
+fn file_row_number(cache: &ImmutableRowCache, row: u64) -> u64 {
+    cache.source_row(row).unwrap_or(row).saturating_add(1)
 }
 
 /// What a cell is to a screen reader.
@@ -90,33 +102,28 @@ pub enum CellRole {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellFacts {
     pub role: CellRole,
-    /// The one-based data column number; `None` for the row number column.
+    /// The one-based position among the shown data columns; `None` for the
+    /// row number column.
     pub col_index: Option<i32>,
-    /// The column's header text ("Row" or "Column 3") in the language shown.
+    /// The column's title ("Row", "Column 3" or "C") in the language shown.
     pub index_text: String,
     /// The cell's text, cut at [`MAX_CELL_NAME_BYTES`]; "(empty)" for an
     /// empty cell and nothing while the worker has not sent the row.
     pub name: String,
 }
 
-/// The facts for the cell at grid column `col` of row `row`.
+/// The facts for the cell at grid column `col` of row `row`, in `view`.
 #[must_use]
-pub fn cell_facts(cache: &ImmutableRowCache, row: u64, col: usize) -> CellFacts {
+pub fn cell_facts(cache: &ImmutableRowCache, row: u64, col: usize, view: &ColumnView) -> CellFacts {
     let text = strings();
-    let (role, col_index, index_text) = if col == 0 {
-        (CellRole::RowHeader, None, text.row_column.to_owned())
+    let index_text = view.title(col).unwrap_or_default();
+    let (role, col_index) = if col == 0 {
+        (CellRole::RowHeader, None)
     } else {
         let number = u64::try_from(col).unwrap_or(u64::MAX);
-        (
-            CellRole::GridCell,
-            Some(relation_int(number)),
-            fill(
-                text.data_column,
-                &[("number", &col as &dyn std::fmt::Display)],
-            ),
-        )
+        (CellRole::GridCell, Some(relation_int(number)))
     };
-    let name = match cache.cell_utf8(row, col) {
+    let name = match view.cell_text(cache, row, col) {
         None => String::new(),
         Some("") => text.accessible_empty.to_owned(),
         Some(value) => truncate_utf8(value, MAX_CELL_NAME_BYTES).to_owned(),
@@ -131,19 +138,26 @@ pub fn cell_facts(cache: &ImmutableRowCache, row: u64, col: usize) -> CellFacts 
 
 /// The name the grid itself carries for its active cell, which a screen
 /// reader speaks when the keyboard moves it: "Row 5; Column 3: value", in
-/// the same words as the shared row names.
+/// the same words as the shared row names: the row's number in the file
+/// and the column's number in the file.
 #[must_use]
-pub fn active_cell_name(cache: &ImmutableRowCache, row: u64, col: usize) -> String {
+pub fn active_cell_name(
+    cache: &ImmutableRowCache,
+    row: u64,
+    col: usize,
+    view: &ColumnView,
+) -> String {
     let text = strings();
     let (row_before, row_after) = around(text.accessible_row, "row");
-    let mut name = format!("{row_before}{}{row_after}", row.saturating_add(1));
-    if col > 0 {
+    let mut name = format!("{row_before}{}{row_after}", file_row_number(cache, row));
+    if col > 0
+        && let Some(file_column) = view.file_column(col)
+    {
         let (col_before, col_after) = around(text.accessible_column, "number");
         name.push_str(col_before);
-        name.push_str(&col.to_string());
+        name.push_str(&file_column.to_string());
         name.push_str(col_after);
-        let cell = cell_facts(cache, row, col);
-        name.push_str(&cell.name);
+        name.push_str(&cell_facts(cache, row, col, view).name);
     }
     name
 }
@@ -211,7 +225,11 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use leanrows_shell::columns::HiddenColumns;
+    use leanrows_shell::document_engine::UiColumnLayout;
     use leanrows_shell::{CachedRow, DisplayCell, ImmutableRowCache};
+
+    use crate::column_view::ColumnView;
 
     use super::{
         AccessibleSpan, CellRole, GridFacts, MAX_CELL_NAME_BYTES, active_cell_name, cell_facts,
@@ -224,6 +242,14 @@ mod tests {
             .map(|text| DisplayCell::new_utf8(text))
             .collect();
         ImmutableRowCache::new(vec![CachedRow::new(4, cells)])
+    }
+
+    fn view(data_columns: u8, hidden: &[usize]) -> ColumnView {
+        let mut set = HiddenColumns::NONE;
+        for column in hidden {
+            assert!(set.hide(*column, data_columns));
+        }
+        ColumnView::new(UiColumnLayout::fields(data_columns), set, None)
     }
 
     #[test]
@@ -276,7 +302,7 @@ mod tests {
 
     #[test]
     fn the_row_number_column_is_a_row_header_without_a_data_column_number() {
-        let facts = cell_facts(&cache(), 4, 0);
+        let facts = cell_facts(&cache(), 4, 0, &view(3, &[]));
         assert_eq!(facts.role, CellRole::RowHeader);
         assert_eq!(facts.col_index, None);
         assert_eq!(facts.index_text, "Row");
@@ -286,13 +312,42 @@ mod tests {
     #[test]
     fn data_cells_keep_the_column_number_the_header_shows() {
         let cache = cache();
-        let third = cell_facts(&cache, 4, 3);
+        let all = view(3, &[]);
+        let third = cell_facts(&cache, 4, 3, &all);
         assert_eq!(third.role, CellRole::GridCell);
         assert_eq!(third.col_index, Some(3));
         assert_eq!(third.index_text, "Column 3");
         assert_eq!(third.name, "omega");
-        assert_eq!(cell_facts(&cache, 4, 2).name, "(empty)");
-        assert_eq!(cell_facts(&cache, 7, 2).name, "");
+        assert_eq!(cell_facts(&cache, 4, 2, &all).name, "(empty)");
+        assert_eq!(cell_facts(&cache, 7, 2, &all).name, "");
+        // Column 2 hidden: grid column 2 is the second shown column and
+        // keeps the title and the text of file column 3.
+        let hidden = cell_facts(&cache, 4, 2, &view(3, &[2]));
+        assert_eq!(hidden.col_index, Some(2));
+        assert_eq!(hidden.index_text, "Column 3");
+        assert_eq!(hidden.name, "omega");
+        assert_eq!(
+            active_cell_name(&cache, 4, 2, &view(3, &[2])),
+            "Row 5; Column 3: omega"
+        );
+    }
+
+    #[test]
+    fn a_sorted_row_keeps_its_number_in_the_file_at_its_new_position() {
+        let cells = ["9", "late"]
+            .iter()
+            .map(|text| DisplayCell::new_utf8(text))
+            .collect();
+        let cache = ImmutableRowCache::new(vec![CachedRow::new_at_rank(0, 8, cells)]);
+        let facts = row_facts(&cache, 0);
+        assert_eq!(facts.row_index, 1);
+        assert_eq!(facts.index_text, "9");
+        assert!(facts.name.starts_with("Row 9;"), "{}", facts.name);
+        assert_eq!(
+            active_cell_name(&cache, 0, 1, &view(1, &[])),
+            "Row 9; Column 1: late"
+        );
+        assert_eq!(active_cell_name(&cache, 0, 0, &view(1, &[])), "Row 9");
     }
 
     #[test]
@@ -302,21 +357,28 @@ mod tests {
         let long = format!("a{}", "é".repeat(MAX_CELL_NAME_BYTES));
         let cells = vec![DisplayCell::new_utf8("1"), DisplayCell::new_utf8(&long)];
         let cache = ImmutableRowCache::new(vec![CachedRow::new(0, cells)]);
-        let name = cell_facts(&cache, 0, 1).name;
+        let name = cell_facts(&cache, 0, 1, &view(1, &[])).name;
         assert_eq!(name.len(), MAX_CELL_NAME_BYTES - 1);
         assert!(long.starts_with(&name));
         let fits = "b".repeat(MAX_CELL_NAME_BYTES);
         let cells = vec![DisplayCell::new_utf8("1"), DisplayCell::new_utf8(&fits)];
         let cache = ImmutableRowCache::new(vec![CachedRow::new(0, cells)]);
-        assert_eq!(cell_facts(&cache, 0, 1).name, fits);
+        assert_eq!(cell_facts(&cache, 0, 1, &view(1, &[])).name, fits);
     }
 
     #[test]
     fn the_active_cell_name_uses_the_shared_row_and_column_words() {
         let cache = cache();
-        assert_eq!(active_cell_name(&cache, 4, 1), "Row 5; Column 1: alpha");
-        assert_eq!(active_cell_name(&cache, 4, 2), "Row 5; Column 2: (empty)");
-        assert_eq!(active_cell_name(&cache, 4, 0), "Row 5");
+        let all = view(3, &[]);
+        assert_eq!(
+            active_cell_name(&cache, 4, 1, &all),
+            "Row 5; Column 1: alpha"
+        );
+        assert_eq!(
+            active_cell_name(&cache, 4, 2, &all),
+            "Row 5; Column 2: (empty)"
+        );
+        assert_eq!(active_cell_name(&cache, 4, 0, &all), "Row 5");
     }
 
     #[test]

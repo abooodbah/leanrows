@@ -26,10 +26,19 @@ pub const FIND_PREVIOUS_ICON: &str = "pan-start-symbolic";
 /// The toolbar's Find next button, as the Windows toolbar shows ">".
 pub const FIND_NEXT_ICON: &str = "pan-end-symbolic";
 
-/// The icons the window's own chrome draws: the tab close button, and the
-/// tab strip's scroll arrows, which the GTK theme names and the Find
-/// previous and next buttons share.
-pub const CHROME_ICONS: [&str; 3] = [TAB_CLOSE_ICON, FIND_PREVIOUS_ICON, FIND_NEXT_ICON];
+/// The toolbar's More menu button, as the Windows toolbar shows "...".
+pub const MORE_ICON: &str = "view-more-symbolic";
+
+/// The icons the window's own chrome draws: the tab close button, the tab
+/// strip's scroll arrows, which the GTK theme names and the Find previous
+/// and next buttons share (the More menu's submenus show the right arrow
+/// too), and the More menu button.
+pub const CHROME_ICONS: [&str; 4] = [
+    TAB_CLOSE_ICON,
+    FIND_PREVIOUS_ICON,
+    FIND_NEXT_ICON,
+    MORE_ICON,
+];
 
 /// The icons GTK's own Open dialog names when no desktop portal answers and
 /// GTK shows its chooser in this process: its sidebar, path bar, search bar,

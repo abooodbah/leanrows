@@ -1,6 +1,6 @@
-//! The window's chrome around the grid: the toolbar with the Find box, the
-//! progress rule, the tab strip, the empty state and the status strip, and
-//! the Go to row box.
+//! The window's chrome around the grid: the toolbar with the Find box and
+//! the More menu button, the progress rule, the tab strip, the empty state
+//! and the status strip, and the Go to row box.
 //!
 //! The words come from the shared interface strings; nothing here is new
 //! text. The tab strip is a `GtkNotebook` whose pages are empty: the one
@@ -16,7 +16,7 @@ use leanrows_shell::tabs::TabId;
 
 use crate::find_input::{gtk_mnemonic, plain_label};
 use crate::grid_widget::GridView;
-use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, TAB_CLOSE_ICON};
+use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, MORE_ICON, TAB_CLOSE_ICON};
 
 /// The chrome's own rules, on top of the system theme; the themes of a
 /// later story replace the colours. The progress node also gets
@@ -95,6 +95,9 @@ pub struct Chrome {
     pub reload: gtk4::Button,
     pub goto: gtk4::Button,
     pub open: gtk4::Button,
+    /// The More menu, as the Windows toolbar's "..." button: its menu is
+    /// made each time it opens.
+    pub more: gtk4::MenuButton,
     pub progress: gtk4::ProgressBar,
     pub tabs: gtk4::Notebook,
     pub scrolled: gtk4::ScrolledWindow,
@@ -113,27 +116,14 @@ impl Chrome {
         let text = strings();
         install_css();
 
-        let wordmark = gtk4::Label::new(Some("LR"));
-        wordmark.add_css_class("lr-wordmark");
-        let file_name = label("lr-file-name");
-        file_name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-        let file_meta = label("lr-file-meta");
-        let identity = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        identity.append(&file_name);
-        identity.append(&file_meta);
-        identity.set_hexpand(true);
-        let controls = FindControls::new();
-        let open = gtk4::Button::with_label(text.open_button);
-        let toolbar = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
-            .accessible_role(gtk4::AccessibleRole::Toolbar)
-            .css_classes(["lr-toolbar"])
-            .build();
-        toolbar.append(&wordmark);
-        toolbar.append(&identity);
-        controls.append_to(&toolbar);
-        toolbar.append(&open);
+        let ToolbarParts {
+            toolbar,
+            file_name,
+            file_meta,
+            controls,
+            open,
+            more,
+        } = ToolbarParts::new();
         let FindControls {
             find,
             match_case,
@@ -206,6 +196,7 @@ impl Chrome {
             reload,
             goto,
             open,
+            more,
             progress,
             tabs,
             scrolled,
@@ -266,6 +257,58 @@ impl Chrome {
         let name = tab.first_child()?.downcast::<gtk4::Label>().ok()?;
         let close = name.next_sibling()?.downcast::<gtk4::Button>().ok()?;
         Some((name.text().to_string(), close))
+    }
+}
+
+/// The toolbar: the wordmark, the file's name and size, the Find
+/// controls, Open and More.
+struct ToolbarParts {
+    toolbar: gtk4::Box,
+    file_name: gtk4::Label,
+    file_meta: gtk4::Label,
+    controls: FindControls,
+    open: gtk4::Button,
+    more: gtk4::MenuButton,
+}
+
+impl ToolbarParts {
+    fn new() -> Self {
+        let text = strings();
+        let wordmark = gtk4::Label::new(Some("LR"));
+        wordmark.add_css_class("lr-wordmark");
+        let file_name = label("lr-file-name");
+        file_name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        let file_meta = label("lr-file-meta");
+        let identity = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        identity.append(&file_name);
+        identity.append(&file_meta);
+        identity.set_hexpand(true);
+        let controls = FindControls::new();
+        let open = gtk4::Button::with_label(text.open_button);
+        let more = gtk4::MenuButton::builder()
+            .icon_name(MORE_ICON)
+            .tooltip_text(text.gesture_more_menu)
+            .build();
+        more.update_property(&[gtk4::accessible::Property::Label(text.gesture_more_menu)]);
+        let toolbar = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .accessible_role(gtk4::AccessibleRole::Toolbar)
+            .css_classes(["lr-toolbar"])
+            .build();
+        toolbar.append(&wordmark);
+        toolbar.append(&identity);
+        controls.append_to(&toolbar);
+        toolbar.append(&open);
+        toolbar.append(&more);
+        Self {
+            toolbar,
+            file_name,
+            file_meta,
+            controls,
+            open,
+            more,
+        }
     }
 }
 

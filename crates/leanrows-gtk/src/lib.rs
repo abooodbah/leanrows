@@ -8,6 +8,7 @@
 
 pub mod args;
 pub mod budget;
+pub mod column_view;
 pub mod contrast;
 pub mod find_input;
 pub mod frame;
@@ -18,7 +19,6 @@ pub mod ink;
 pub mod keys;
 pub mod memory;
 pub mod smoke;
-pub mod status;
 pub mod viewport;
 
 #[cfg(target_os = "linux")]

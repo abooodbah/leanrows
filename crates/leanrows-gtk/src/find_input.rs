@@ -40,7 +40,8 @@ pub fn goto_row(text: &str, indexed_rows: u64) -> Result<u64, String> {
 
 /// One row as Copy puts it on the clipboard: the row number, then each
 /// field, separated by tabs, with no line ending, as the Windows shell
-/// copies a row. `columns` counts the row number column.
+/// copies a row. `columns` are the file columns shown, the row number
+/// column (0) first, so hidden columns are left out.
 ///
 /// # Errors
 /// The message (in English, translated where it is shown) when the row is
@@ -49,13 +50,13 @@ pub fn goto_row(text: &str, indexed_rows: u64) -> Result<u64, String> {
 pub fn copy_row(
     cache: &ImmutableRowCache,
     row: u64,
-    columns: usize,
+    columns: impl IntoIterator<Item = usize>,
 ) -> Result<String, &'static str> {
     if !cache.contains_row(row) {
         return Err(english().copy_not_cached);
     }
     let mut text = String::new();
-    for column in 0..columns {
+    for column in columns {
         if column != 0 {
             push_copy(&mut text, "\t")?;
         }
@@ -185,13 +186,21 @@ mod tests {
     #[test]
     fn a_row_copies_as_its_number_and_fields_separated_by_tabs() {
         let rows = cache(&[(4, &["5", "مرحبا", "", "東京"]), (5, &["6", "only"])]);
-        assert_eq!(copy_row(&rows, 4, 4), Ok(String::from("5\tمرحبا\t\t東京")));
+        assert_eq!(
+            copy_row(&rows, 4, 0..4),
+            Ok(String::from("5\tمرحبا\t\t東京"))
+        );
         // A row with fewer fields than the file has columns copies them
         // empty, as on Windows.
-        assert_eq!(copy_row(&rows, 5, 4), Ok(String::from("6\tonly\t\t")));
-        assert_eq!(copy_row(&rows, 6, 4), Err(english().copy_not_cached));
+        assert_eq!(copy_row(&rows, 5, 0..4), Ok(String::from("6\tonly\t\t")));
+        assert_eq!(copy_row(&rows, 6, 0..4), Err(english().copy_not_cached));
         let no_number = cache(&[(0, &[])]);
-        assert!(copy_row(&no_number, 0, 2).is_err());
+        assert!(copy_row(&no_number, 0, 0..2).is_err());
+        // Column 2 hidden: the copy leaves it out, as the grid does.
+        assert_eq!(
+            copy_row(&rows, 4, [0, 1, 3]),
+            Ok(String::from("5\tمرحبا\t東京"))
+        );
     }
 
     #[test]
@@ -200,12 +209,12 @@ mod tests {
         let field = "x".repeat(MAX_COPY_BYTES - 2);
         let rows = cache(&[(0, &["1", &field])]);
         assert_eq!(
-            copy_row(&rows, 0, 2).map(|text| text.len()),
+            copy_row(&rows, 0, 0..2).map(|text| text.len()),
             Ok(MAX_COPY_BYTES)
         );
         let over = "x".repeat(MAX_COPY_BYTES - 1);
         let rows = cache(&[(0, &["1", &over])]);
-        assert_eq!(copy_row(&rows, 0, 2), Err(english().copy_too_large));
+        assert_eq!(copy_row(&rows, 0, 0..2), Err(english().copy_too_large));
     }
 
     #[test]

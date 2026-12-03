@@ -18,23 +18,29 @@ use leanrows_linux_bootstrap::{
     RendererDecision, RendererPolicy, configure_pre_gtk_env, trim_heap,
 };
 use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text};
+use leanrows_shell::columns::HiddenColumns;
 use leanrows_shell::document_engine::CellEncoding;
 use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::platform::portable_platform;
+use leanrows_shell::sort_coordinator::SortPermit;
+use leanrows_shell::status::worker_status;
 use leanrows_shell::tabs::{
     Closed, MAX_OPEN_TABS, OpenPlan, SUPPORTED_EXTENSIONS, TabId, TabSet,
     is_supported_document_path,
 };
-use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
+use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult, WorkerSortState};
 
 #[path = "app_find.rs"]
 mod find;
+#[path = "app_sort.rs"]
+mod sort;
 
 use find::TabFind;
 
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
 use crate::chrome::{Chrome, GotoBox, TabChrome};
+use crate::column_view::{ColumnView, order_changed};
 use crate::frame::FrameRecord;
 use crate::grid_a11y::active_cell_name;
 use crate::grid_accessible::live_objects;
@@ -46,7 +52,6 @@ use crate::smoke::{
     MAX_DOCUMENT_SMOKE_JSON_BYTES, ShellChecks, document_smoke_json, escape_json, event_is_usable,
     evidence_from_event, required_row_zero_columns,
 };
-use crate::status::event_status;
 use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
 /// The `GApplication` and D-Bus name.
@@ -100,6 +105,10 @@ pub fn run() -> ExitCode {
         late_shortcuts: RefCell::new(None),
         composing: Cell::new(false),
         goto: RefCell::new(None),
+        more_model: RefCell::new(None),
+        header_menu: RefCell::new(None),
+        header_model: RefCell::new(None),
+        held_sort: RefCell::new(None),
         wheel_pending: Cell::new(0),
         dialog: RefCell::new(None),
         waiting: RefCell::new(None),
@@ -252,6 +261,13 @@ struct TabDoc {
     chrome: TabChrome,
     /// The tab's search and the match it last moved to.
     find: TabFind,
+    /// The tab's sort as the worker last told it, or as last asked for.
+    sort: Option<WorkerSortState>,
+    /// The file column the More menu's sort entries sort: the header
+    /// clicked last, 1 at first.
+    sort_column: usize,
+    /// The data columns the tab does not show.
+    hidden: HiddenColumns,
 }
 
 impl Default for TabDoc {
@@ -267,6 +283,9 @@ impl Default for TabDoc {
             view: TabView::default(),
             chrome: TabChrome::welcome(),
             find: TabFind::default(),
+            sort: None,
+            sort_column: 1,
+            hidden: HiddenColumns::NONE,
         }
     }
 }
@@ -276,9 +295,22 @@ impl TabDoc {
         self.path.is_none()
     }
 
-    /// Rows and columns (column 0 included) from the latest event.
-    fn shape(&self) -> (u64, usize) {
-        self.latest.as_ref().map_or((0, 0), event_shape)
+    /// Rows, and the columns the grid shows, from the latest event.
+    fn shape(&self) -> (u64, ColumnView) {
+        let rows = self
+            .latest
+            .as_ref()
+            .map_or(0, |event| event.progress.available_rows);
+        (rows, self.column_view())
+    }
+
+    /// The file's columns under the tab's hidden columns and sort.
+    fn column_view(&self) -> ColumnView {
+        ColumnView::new(
+            self.latest.as_ref().and_then(|event| event.columns),
+            self.hidden,
+            self.sort.as_ref().and_then(|sort| sort.committed),
+        )
     }
 
     /// Whether the tab has nothing more to show without a scroll: its scan
@@ -292,19 +324,6 @@ impl TabDoc {
             .as_ref()
             .is_some_and(|event| event.progress.complete)
     }
-}
-
-/// Rows and columns, column 0 (the row number) included.
-fn event_shape(event: &WorkerEvent) -> (u64, usize) {
-    let data_columns = event
-        .columns
-        .map_or(0, |columns| usize::from(columns.data_columns()));
-    let total_cols = if data_columns == 0 {
-        0
-    } else {
-        data_columns + 1
-    };
-    (event.progress.available_rows, total_cols)
 }
 
 /// `template` with its `{error}` filled in, in the language shown now.
@@ -402,6 +421,15 @@ struct Shell {
     composing: Cell<bool>,
     /// The Go to row box, once Ctrl+G built it.
     goto: RefCell<Option<Rc<GotoBox>>>,
+    /// The More menu as it was made when it last opened.
+    more_model: RefCell<Option<gio::Menu>>,
+    /// The header menu, once a right-click on a header built it, and its
+    /// entries as they were made when it last opened.
+    header_menu: RefCell<Option<gtk4::PopoverMenu>>,
+    header_model: RefCell<Option<gio::Menu>>,
+    /// The sorting permit the sort test holds, as a sort in another tab
+    /// would.
+    held_sort: RefCell<Option<SortPermit>>,
     /// Ctrl+wheel movement not yet a whole notch.
     wheel_pending: Cell<i32>,
     /// The Open dialog's cancel switch while it is open.
@@ -477,6 +505,7 @@ impl Shell {
             });
         });
         self.wire_find_controls(&chrome);
+        self.install_actions(&window);
         window.add_controller(self.shortcut_controller());
         window.add_controller(self.late_shortcut_controller());
         window.add_controller(self.drop_target());
@@ -510,6 +539,7 @@ impl Shell {
         *self.grid.borrow_mut() = Some(grid);
         *self.chrome.borrow_mut() = Some(Rc::clone(&chrome));
         *self.window.borrow_mut() = Some(window.clone());
+        self.wire_sort_controls(&chrome);
         self.show_active();
         window.present();
         self.focus_content();
@@ -907,7 +937,6 @@ impl Shell {
 
     fn apply_event(self: &Rc<Self>, id: TabId, event: WorkerEvent) {
         let rules = event_chrome(&event);
-        let mut status = event_status(&event);
         let mut reveal = None;
         let active = id == self.tabs.borrow().active_id();
         let failure = match &event.result {
@@ -915,6 +944,8 @@ impl Shell {
             WorkerResult::Ready { .. } => None,
         };
         let was_hidden;
+        let changed_order;
+        let view;
         {
             let mut tabs = self.tabs.borrow_mut();
             let Some(tab) = tabs.get_mut(id) else {
@@ -924,12 +955,22 @@ impl Shell {
                 return;
             }
             was_hidden = tab.chrome.empty.is_some();
+            // A new order shows from its first row, as on Windows.
+            changed_order = order_changed(tab.sort.as_ref(), event.sort.as_ref());
+            tab.sort.clone_from(&event.sort);
             if active {
-                let outcome = tab.find.take_event(&event);
-                status = outcome.status.unwrap_or(status);
-                reveal = outcome.reveal;
+                reveal = tab.find.take_event(&event);
+            } else if changed_order {
+                tab.find.revealed = None;
+                tab.view.row = 0;
+                tab.view.vertical = 0.0;
             }
-            tab.chrome.status = status;
+            view = ColumnView::new(
+                event.columns,
+                tab.hidden,
+                tab.sort.as_ref().and_then(|sort| sort.committed),
+            );
+            tab.chrome.status = worker_status(&event, tab.find.active.as_ref(), tab.hidden);
             tab.chrome.file_meta = file_meta_text(rules.source_bytes);
             tab.chrome.empty = if rules.grid_visible {
                 None
@@ -956,11 +997,7 @@ impl Shell {
             }
             return;
         }
-        let (rows, cols) = event_shape(&event);
-        if let Some(grid) = self.grid() {
-            grid.set_shape(rows, cols);
-            grid.set_cache(Arc::clone(&event.cache));
-        }
+        self.show_event_rows(&event, view, changed_order);
         if let Some(reveal) = reveal {
             self.reveal_match(reveal);
         }
@@ -1001,6 +1038,27 @@ impl Shell {
             && self.probe.borrow().stage == Stage::ScanComplete
         {
             self.start_row_jump();
+        }
+    }
+
+    /// Gives the grid the active tab's rows from `event`, shown in `view`.
+    /// A new order shows from its first row; the answer to Go to row under
+    /// a sort moves to where that row is now.
+    fn show_event_rows(&self, event: &WorkerEvent, view: ColumnView, changed_order: bool) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        grid.set_shape(event.progress.available_rows, view);
+        grid.set_cache(Arc::clone(&event.cache));
+        let (_, col) = grid.active_cell();
+        if changed_order {
+            grid.select_cell(0, col, false);
+            if let Some(chrome) = self.chrome() {
+                chrome.scrolled.vadjustment().set_value(0.0);
+            }
+        }
+        if let Some(rank) = event.reveal_rank {
+            grid.select_cell(rank, col, true);
         }
     }
 
@@ -1096,7 +1154,8 @@ impl Shell {
             }
             return;
         }
-        if self.run_find_test_command(verb, argument) {
+        if self.run_find_test_command(verb, argument) || self.run_sort_test_command(verb, argument)
+        {
             return;
         }
         match verb {
@@ -1562,7 +1621,9 @@ impl Shell {
             .active()
             .latest
             .as_ref()
-            .is_some_and(|event| grid.accessible_label() == active_cell_name(&event.cache, 0, 1))
+            .is_some_and(|event| {
+                grid.accessible_label() == active_cell_name(&event.cache, 0, 1, &grid.columns())
+            })
             && grid.accessible_label().ends_with(first_cell);
         let theme_text = grid.color();
         let system_colors = grid.has_css_class("view")
@@ -1605,7 +1666,7 @@ impl Shell {
         let hidden = !chrome.empty.is_visible() && !chrome.tabs.is_visible();
         let words = chrome.open.label().as_deref() == Some(text.open_button)
             && chrome.empty_open.label().as_deref() == Some(text.empty_open_button)
-            && chrome.status.text() == event_status(event);
+            && chrome.status.text() == worker_status(event, None, HiddenColumns::NONE);
         let progress = chrome.progress.is_visible() != event.progress.complete;
         let checks = [mapped, hidden, words, progress];
         if checks.iter().any(|passed| !passed) {
