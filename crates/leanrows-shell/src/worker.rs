@@ -4089,6 +4089,21 @@ mod tests {
         Ok(())
     }
 
+    /// macOS keeps application caches in `~/Library/Caches/<app>`, and the
+    /// macOS app may write nothing else outside the files it opens.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_scratch_directories_live_in_library_caches() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is required")?);
+        let caches = fs::canonicalize(home.join("Library").join("Caches"))?.join("LeanRows");
+        let query = super::prepare_default_query_scratch()?;
+        assert_eq!(query.directory, caches.join(QUERY_CACHE_DIRECTORY));
+        let sort = fs::canonicalize(super::sorting::default_sort_directory()?)?;
+        assert_eq!(sort, caches.join(super::SORT_CACHE_DIRECTORY));
+        Ok(())
+    }
+
     #[test]
     fn unix_and_windows_scratch_directory_rules_match_platform_contract()
     -> Result<(), Box<dyn std::error::Error>> {
