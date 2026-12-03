@@ -297,12 +297,18 @@ mod tests {
 
     #[test]
     fn long_cell_names_are_cut_on_a_character_boundary() {
-        let long = "é".repeat(MAX_CELL_NAME_BYTES);
+        // One ASCII byte, then two-byte characters: the limit falls inside
+        // a character, so the name stops one byte short of it.
+        let long = format!("a{}", "é".repeat(MAX_CELL_NAME_BYTES));
         let cells = vec![DisplayCell::new_utf8("1"), DisplayCell::new_utf8(&long)];
         let cache = ImmutableRowCache::new(vec![CachedRow::new(0, cells)]);
         let name = cell_facts(&cache, 0, 1).name;
-        assert_eq!(name.len(), MAX_CELL_NAME_BYTES);
+        assert_eq!(name.len(), MAX_CELL_NAME_BYTES - 1);
         assert!(long.starts_with(&name));
+        let fits = "b".repeat(MAX_CELL_NAME_BYTES);
+        let cells = vec![DisplayCell::new_utf8("1"), DisplayCell::new_utf8(&fits)];
+        let cache = ImmutableRowCache::new(vec![CachedRow::new(0, cells)]);
+        assert_eq!(cell_facts(&cache, 0, 1).name, fits);
     }
 
     #[test]
@@ -320,8 +326,10 @@ mod tests {
         assert_eq!(span.row_slots(), 30);
         assert_eq!(span.col_slots(), 9);
         assert_eq!(AccessibleSpan::new(None, Some(0..9)).row_slots(), 0);
-        assert_eq!(AccessibleSpan::new(Some((3, 2)), Some(0..9)).row_slots(), 0);
-        assert_eq!(AccessibleSpan::new(Some((0, 0)), Some(0..0)).col_slots(), 0);
+        assert_eq!(AccessibleSpan::new(None, None), AccessibleSpan::default());
+        assert_eq!(AccessibleSpan::new(Some((5, 2)), Some(0..9)).row_slots(), 0);
+        let no_columns = AccessibleSpan::new(Some((0, 0)), Some(0..0));
+        assert_eq!((no_columns.row_slots(), no_columns.col_slots()), (0, 0));
     }
 
     #[test]
