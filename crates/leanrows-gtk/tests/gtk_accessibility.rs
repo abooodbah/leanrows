@@ -309,6 +309,12 @@ fn a_screen_reader_reads_the_visible_rows_and_follows_the_keyboard() -> Result<(
         resized >= 1 && resized < visible,
         "{resized} rows after the resize, {visible} before: {client}"
     );
+    // The grid tells a screen reader its rows were replaced, so the reader
+    // drops the ones it held.
+    assert!(
+        count(client, "children_changed_after_resize") >= 1,
+        "{client}"
+    );
 
     let report = &run.report;
     assert_eq!(count(report, "active_row"), 0, "{report}");
@@ -465,6 +471,11 @@ fn the_memory_budget_holds_while_a_screen_reader_reads_the_grid() -> Result<(), 
                     first_role,
                     "{client}"
                 );
+                // When the row number column scrolls away the rows are made
+                // again, and the reader is told.
+                if !all_columns_shown {
+                    assert!(count(client, "children_changed_events") >= 1, "{client}");
+                }
             }
             assert_objects_match_the_view(report);
             assert_eq!(flag(report, "svg_loader"), Some(false), "{report}");

@@ -39,6 +39,14 @@ WAIT_SECONDS = 60
 RESIZED_WIDTH = 1280
 RESIZED_HEIGHT = 300
 RESIZE_SETTLE_SECONDS = 5
+# What a screen reader listens to: the grid's name, the selected and focused
+# cell, and the grid's children being replaced.
+EVENT_KINDS = (
+    "object:property-change:accessible-name",
+    "object:state-changed:selected",
+    "object:state-changed:focused",
+    "object:children-changed",
+)
 
 
 def pump(seconds):
@@ -152,10 +160,21 @@ def wait_for_cell(app, row_text, column_text):
     return None, None
 
 
-def resize(report, app, window):
+def children_changed(events):
+    """The children-changed events the grid (role table) sent."""
+    return [
+        event
+        for event in events
+        if event["type"].startswith("object:children-changed") and event["role"] == "table"
+    ]
+
+
+def resize(report, app, window, events):
     """Makes the window shorter, so fewer rows show, and records how many
-    row objects the grid has once it settles."""
+    row objects the grid has once it settles and how many children-changed
+    events it sent meanwhile."""
     _, before = read_grid(app)
+    seen = len(children_changed(events))
     subprocess.run(
         ["xdotool", "windowsize", "--sync", window, str(RESIZED_WIDTH), str(RESIZED_HEIGHT)],
         check=True,
@@ -167,9 +186,10 @@ def resize(report, app, window):
         pump(0.1)
         _, rows = read_grid(app)
         count = len(rows)
-        if count != len(before):
+        if count != len(before) and len(children_changed(events)) > seen:
             break
     report["rows_after_resize"] = count
+    report["children_changed_after_resize"] = len(children_changed(events)) - seen
 
 
 def press_keys(report, app, pid, mode, rows, columns):
@@ -198,11 +218,7 @@ def press_keys(report, app, pid, mode, rows, columns):
         )
 
     listener = Atspi.EventListener.new(on_event)
-    for kind in (
-        "object:property-change:accessible-name",
-        "object:state-changed:selected",
-        "object:state-changed:focused",
-    ):
+    for kind in EVENT_KINDS:
         listener.register(kind)
     pump(0.5)
 
@@ -227,13 +243,9 @@ def press_keys(report, app, pid, mode, rows, columns):
             }
         )
     if mode == "all" and not report.get("error"):
-        resize(report, app, window[0])
+        resize(report, app, window[0], events)
     pump(0.5)
-    for kind in (
-        "object:property-change:accessible-name",
-        "object:state-changed:selected",
-        "object:state-changed:focused",
-    ):
+    for kind in EVENT_KINDS:
         listener.deregister(kind)
     report["steps"] = steps
     report["events"] = events
@@ -289,6 +301,8 @@ def flat(report):
         .get("attributes", {})
         .get("colindextext", ""),
         "rows_after_resize": report.get("rows_after_resize", 0),
+        "children_changed_after_resize": report.get("children_changed_after_resize", 0),
+        "children_changed_events": len(children_changed(events)),
         "grid_name_events": "|".join(
             event["name"]
             for event in events
