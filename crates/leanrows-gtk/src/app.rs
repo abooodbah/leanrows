@@ -272,8 +272,9 @@ impl Shell {
         });
         *self.grid.borrow_mut() = Some(grid.clone());
         *self.window.borrow_mut() = Some(window.clone());
+        // GTK gives the first focus to the grid, the window's only
+        // focusable widget; the smoke checks that it holds it.
         window.present();
-        grid.grab_focus();
         if self.mode == Mode::HandoverTest {
             println!("{{\"schema\":\"leanrows.gtk-handover\",\"version\":1,\"state\":\"ready\"}}");
         }
