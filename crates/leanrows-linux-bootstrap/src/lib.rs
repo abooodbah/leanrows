@@ -126,11 +126,11 @@ fn statfs_path(path: &std::ffi::CStr) -> io::Result<libc::statfs> {
     Ok(stats)
 }
 
-/// Asks `statfs` about `path`, or about its nearest existing ancestor when
-/// `path` does not exist yet, and classifies that file system. The real
-/// caller passes [`statfs_path`]; tests pass a file-system type of their own.
+/// Asks `query` (a `statfs` call) about `path`, or about its nearest existing
+/// ancestor when `path` does not exist yet, and classifies that file system.
+/// The real caller passes [`statfs_path`]; tests answer with a type of their own.
 #[cfg(unix)]
-fn ensure_local_volume_with<F>(path: &Path, mut statfs: F) -> io::Result<()>
+fn ensure_local_volume_with<F>(path: &Path, mut query: F) -> io::Result<()>
 where
     F: FnMut(&std::ffi::CStr) -> io::Result<libc::statfs>,
 {
@@ -146,7 +146,7 @@ where
                 "path contains an interior NUL byte",
             )
         })?;
-        let error = match statfs(&c_path) {
+        let error = match query(&c_path) {
             Ok(stats) => return check_statfs_local(&stats),
             Err(error) => error,
         };
