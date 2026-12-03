@@ -11,7 +11,7 @@
 use leanrows_core::{Separator, SortDirection, SortMode, SortPhase, SortRequest, TextEncoding};
 use leanrows_shell::ImmutableRowCache;
 use leanrows_shell::choices::{encoding_kept_on_reload, separator_kept_on_reload};
-use leanrows_shell::columns::{HiddenColumns, MAX_HIDDEN_COLUMN, column_title};
+use leanrows_shell::columns::{HiddenColumns, column_title};
 use leanrows_shell::document_engine::{
     DocumentEncoding, DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout,
 };
@@ -155,6 +155,8 @@ impl ColumnView {
 
     /// The shown columns a Hide column submenu lists, by file column, with
     /// their titles.
+    /// A layout holds at most 64 data columns, the hidden-column limit, so
+    /// every shown column can be hidden.
     #[must_use]
     pub fn hide_entries(&self) -> Vec<(usize, String)> {
         let Some(kind) = self.kind else {
@@ -162,7 +164,6 @@ impl ColumnView {
         };
         self.hidden
             .visible(self.data_columns)
-            .filter(|column| *column <= MAX_HIDDEN_COLUMN)
             .map(|column| (column, column_title(kind, column)))
             .collect()
     }
@@ -170,18 +171,16 @@ impl ColumnView {
     /// Whether a Hide column entry can hide anything now.
     #[must_use]
     pub fn can_hide_any(&self) -> bool {
-        self.kind.is_some()
-            && self
-                .hidden
-                .visible(self.data_columns)
-                .any(|column| self.hidden.can_hide(column, self.data_columns))
+        self.hidden
+            .visible(self.data_columns)
+            .any(|column| self.hidden.can_hide(column, self.data_columns))
     }
 
     /// Whether the header menu of file column `file_column` offers Hide
     /// column.
     #[must_use]
     pub fn can_hide(&self, file_column: usize) -> bool {
-        self.kind.is_some() && self.hidden.can_hide(file_column, self.data_columns)
+        self.hidden.can_hide(file_column, self.data_columns)
     }
 }
 

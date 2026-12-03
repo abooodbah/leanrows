@@ -696,7 +696,7 @@ fn separator_encoding_and_sheet_entries_open_the_file_again_with_the_choice() ->
 
     // A workbook: Next and Previous sheet open its shown sheets in turn,
     // wrapping, with the sheet's column letters.
-    let book = display::committed_fixture("tests/fixtures/xlsx/openpyxl-features.xlsx");
+    let book = display::committed_fixture("xlsx/openpyxl-features.xlsx");
     let types = app.open(&book)?;
     assert!(
         text(&types, "status").starts_with("Sheet 1 of 3: Types | "),

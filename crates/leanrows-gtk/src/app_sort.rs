@@ -422,7 +422,8 @@ impl Shell {
         let model = gio::Menu::new();
         model.append_section(None, &sorts);
         model.append_section(None, &columns);
-        let popover = self.header_menu.borrow().clone().unwrap_or_else(|| {
+        let existing = self.header_menu.borrow().clone();
+        let popover = existing.unwrap_or_else(|| {
             let popover = gtk4::PopoverMenu::from_model(None::<&gio::MenuModel>);
             popover.set_has_arrow(false);
             // The chrome's box lays the popover out; the grid has no layout
@@ -741,7 +742,8 @@ impl Shell {
         if let Some(chrome) = self.chrome() {
             chrome.more.popdown();
         }
-        if let Some(popover) = self.header_menu.borrow().as_ref() {
+        let popover = self.header_menu.borrow().clone();
+        if let Some(popover) = popover {
             popover.popdown();
         }
     }
