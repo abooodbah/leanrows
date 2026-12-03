@@ -101,12 +101,12 @@
             the file.
           </p>
           <p>
-            On the developer's Windows PC, LeanRows fully indexed a generated CSV
-            of 20,000,001 rows and 1,532,454,643 bytes (1.5 GB) with a peak working
-            set of 18.4 MB. The
+            On a GitHub Actions Windows runner, LeanRows 0.8.0 fully indexed a
+            generated CSV of 20,000,001 rows and 1,511,717,002 bytes (1.5 GB) with a
+            peak working set of 22.0 to 23.0 MiB in four runs. The
             <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.2.0.md">0.2.0 release notes</a>
-            record two more runs on a 20,000,001-row CSV at 18.15 to 18.18 MiB.
-            The PC's hardware is not recorded. LeanRows does not edit files,
+            record 18.15 to 18.18 MiB for a 20,000,001-row CSV on the developer's
+            Windows PC, whose hardware is not recorded. LeanRows does not edit files,
             calculate formulas, or run on macOS or Linux. Other large-file viewers
             and text editors exist too, some of them paid; compare their limits
             before you choose.

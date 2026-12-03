@@ -49,11 +49,11 @@ requireMatch(
 );
 requireMatch(html, /<meta name="twitter:card" content="summary_large_image">/, "a large-image Twitter card is required");
 requireMatch(html, /<section class="section capture-section" id="measured"/, "the measured 20 million row run must be on the page");
-requireMatch(html, /20,000,001 rows and 1,532,454,643\s+bytes/, "the measured run must give its exact rows and bytes");
+requireMatch(html, /20,000,001 rows and 1,511,717,002\s+bytes/, "the measured run must give its exact rows and bytes");
 requireMatch(
   html,
-  /<p class="hero-measure">\s*Excel stops at 1,048,576 rows\. LeanRows fully indexed a\s+20,000,001-row, 1\.5 GB CSV at a peak working set of\s+<a href="#measured">18\.4 MB<\/a>\.\s*<\/p>/,
-  "the hero must state Excel's row limit and the measured 20,000,001-row run with its 18.4 MB peak",
+  /<p class="hero-measure">\s*Excel stops at 1,048,576 rows\. LeanRows fully indexed a\s+20,000,001-row, 1\.5 GB CSV at a peak working set of\s+<a href="#measured">22 to 23 MiB<\/a>\.\s*<\/p>/,
+  "the hero must state Excel's row limit and the measured 20,000,001-row run with its 22 to 23 MiB peak",
 );
 requireMatch(html, /src="assets\/leanrows-20m-rows\.webp"/, "the 20 million row capture must be rendered");
 requireMatch(html, /<section class="section faq-section" id="faq"/, "the visible FAQ section is required");
@@ -94,7 +94,7 @@ requireMatch(
 );
 requireMatch(
   html,
-  /System, Light, and Dark/i,
+  /System, Light,\s+Dark, Dim, and Dusk/i,
   "the current interface description must identify the supported appearance choices",
 );
 requireMatch(
@@ -114,18 +114,18 @@ requireMatch(
 );
 requireMatch(
   html,
-  /exact\s+1180&times;720 capture of the frozen v0\.2\.0 release\s+executable in Light appearance/i,
-  "the application capture must identify the exact frozen v0.2.0 release and appearance",
+  /exact 1180&times;720 capture of LeanRows built from\s+<code>main<\/code> in the Light theme on a GitHub Actions Windows runner;\s+the v0\.8\.0 release build gives the same image/i,
+  "the application capture must identify the build it shows, its theme and where it was taken",
 );
 requireMatch(
   html,
-  /Ready \| 120 rows \| 7600 \/ 7600 bytes \| 100%/i,
+  /Separator: semicolon \(detected\) \| Ready \| 1441 rows \| 115427 \/ 115427 bytes \| 100%/i,
   "the application capture must record its exact synthetic-fixture status",
 );
 requireMatch(
   html,
-  /alt="LeanRows v0\.2\.0 frozen Windows release in Light appearance/i,
-  "the application capture alternative text must identify v0.2.0 and Light appearance",
+  /alt="LeanRows in the Light theme with two tabs of synthetic weather data open/i,
+  "the application capture alternative text must identify the Light theme and its synthetic data",
 );
 requireMatch(
   html,
@@ -257,9 +257,11 @@ try {
   if (capture.length < 24 || capture.subarray(0, 8).toString("hex") !== pngSignature) {
     failures.push("the application capture must be a valid PNG file");
   } else {
-    const expectedCaptureBytes = 63395;
+    // Screenshots workflow run 47044005965, main build; see
+    // docs/images/screenshot-source/README.md.
+    const expectedCaptureBytes = 52202;
     const expectedCaptureSha256 =
-      "90de75f43c8dd66ac4ad11a1ef10749cb78bcf5dff45cbbde6b96df72a582650";
+      "c108551345b5203db92a843c78423ee17a3a408c786f0a42eee4e1cce9857b79";
     const captureWidth = capture.readUInt32BE(16);
     const captureHeight = capture.readUInt32BE(20);
     if (captureWidth !== 1180 || captureHeight !== 720) {

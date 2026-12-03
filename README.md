@@ -6,10 +6,11 @@
 
 [![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
 
-![LeanRows with a 20 million row CSV open](docs/images/leanrows-20m-rows.png)
+![LeanRows in the Dark theme with a generated 20 million row CSV open and fully indexed](docs/images/leanrows-20m-rows.png)
 
-**Excel stops at 1,048,576 rows. LeanRows fully indexed a 20,000,001-row, 1.5 GB
-CSV (1,532,454,643 bytes) at a peak working set of 18.4 MB.**
+**Excel stops at 1,048,576 rows. LeanRows 0.8.0 fully indexed a 20,000,001-row,
+1.5 GB CSV (1,511,717,002 bytes) in about 8 seconds, at a peak working set of
+22.0 to 23.0 MiB, on a GitHub Actions Windows runner.**
 
 ```powershell
 winget install abooodbah.LeanRows

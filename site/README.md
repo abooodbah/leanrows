@@ -38,11 +38,14 @@ or accessibility testing.
   constants, not performance results. Reconcile them with `document_engine.rs`
   if those limits change.
 - The measured section near the top quotes the README's 20 million row run
-  (20,000,001 rows, 1,532,454,643 bytes, 18.4 MB peak working set, captured in
+  (20,000,001 rows, 1,511,717,002 bytes, 22.0 to 23.0 MiB peak working set in
+  four runs of v0.8.0, about 8 s to a full index, on a `windows-latest` runner
+  in Screenshots workflow run 47044005965; captured in
   `docs/images/leanrows-20m-rows.png`, shown as `assets/leanrows-20m-rows.webp`)
-  and the 0.2.0 release notes' two runs (18.15 to 18.18 MiB). Re-measure and
-  update both if memory behavior changes. The test machine's hardware is not
-  recorded; say so rather than guess.
+  and the 0.2.0 release notes' two runs on the developer's PC (18.15 to 18.18
+  MiB), whose hardware is not recorded. Re-measure with
+  `.github/workflows/screenshots.yml` and update both if memory behavior
+  changes.
 - `assets/social-preview.png` (1280x640) is rendered from
   `docs/images/social-preview-source/social-preview.html`; its README gives
   the command.
@@ -52,24 +55,23 @@ or accessibility testing.
   and `artifacts/qa/v0.2.0-final-frozen-pass/qa-receipt.json`. Do not present
   this pre-commit evidence as tagged or publicly verified.
 - The architecture visual is intentionally labeled as an explanatory diagram.
-  The separate application figure is a real 1180x720 capture of the frozen
-  v0.2.0 executable in Light appearance using the generated 120-row,
-  six-field `operations-sample.csv` fixture, with a second synthetic file open
-  in another tab. The image is 63,395 bytes with SHA-256
-  `90DE75F43C8DD66AC4AD11A1EF10749CB78BCF5DFF45CBBDE6B96DF72A582650`.
-  It records `Ready | 120 rows | 7600 / 7600 bytes | 100%`; the binary and
-  fixtures remained unchanged, the saved Dark preference was restored, and
-  the application closed cleanly. Never substitute a fabricated screenshot.
-- The application capture is still the v0.2.0 capture above, and its copy and
-  alternative text say so. It was taken before `.xlsx` support; replace it only
-  with a new real capture of a released executable.
+  The separate application figure is a real 1180x720 capture of LeanRows built
+  from `main` in the Light theme on a `windows-latest` runner (Screenshots
+  workflow run 47044005965; the v0.8.0 build in the same run produced the same
+  bytes), with `store/samples/weather-stations.csv` and a semicolon copy of it
+  from `docs/images/screenshot-source/make-samples.py` open as two tabs. The
+  image is 52,202 bytes with SHA-256
+  `C108551345B5203DB92A843C78423EE17A3A408C786F0A42EEE4E1CCE9857B79`. It
+  records `Separator: semicolon (detected) | Ready | 1441 rows | 115427 /
+  115427 bytes | 100%`. Never substitute a fabricated screenshot; make new
+  captures with `docs/images/screenshot-source/`.
 - The v0.6.0 figures in the evidence section (16.4 MiB peak working set with
   a 10,000,000-row CSV open, a sort of it in 12 to 16 s) were measured on
   `windows-2022` GitHub Actions runners in runs 43641129690 and 43641690523 with the v0.6.0
   code (1,062,400 bytes). The 26/26 local QA receipt is
   `artifacts/qa/v0.6.0-post-commit/qa-receipt.json` on the maintainer's laptop.
 - Current interface copy must retain the v0.6.0 boundaries: tabs in one window, a responsive top
-  bar, inline search, the owner-data grid, System/Light/Dark appearance, System
+  bar, inline search, the owner-data grid, the System/Light/Dark/Dim/Dusk themes, System
   resolution from the active Windows app theme, a flat two-DIP progress rule,
   and the Windows high-contrast system-color fallback.
 - Companion-project copy must preserve the separate purposes of LeanRows and
