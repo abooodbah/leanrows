@@ -151,6 +151,15 @@ mod tests {
             Err(UsageError)
         );
         assert_eq!(parse(&["--handover-test", "a.csv"]), Err(UsageError));
+        assert_eq!(
+            parse(&["--accessibility-test", "rows.csv"]).map(|parsed| parsed.mode),
+            Ok(Mode::AccessibilityTest)
+        );
+        assert_eq!(parse(&["--accessibility-test"]), Err(UsageError));
+        assert_eq!(
+            parse(&["--accessibility-test", "a.csv", "b.csv"]),
+            Err(UsageError)
+        );
     }
 
     #[test]
