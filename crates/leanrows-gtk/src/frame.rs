@@ -23,6 +23,12 @@ pub struct FrameRecord {
     pub row_zero_columns: u64,
     /// The colour the frame's cell text was drawn in.
     pub text_rgba: [u32; 4],
+    /// Whether the frame was drawn with the high contrast palette.
+    pub high_contrast: bool,
+    /// The colour the frame's body grid lines were drawn in.
+    pub grid_line_rgba: [u32; 4],
+    /// The colour of the active cell's border, when the frame drew it.
+    pub active_border_rgba: Option<[u32; 4]>,
 }
 
 impl FrameRecord {

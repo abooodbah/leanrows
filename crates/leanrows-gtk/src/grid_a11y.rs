@@ -22,7 +22,7 @@ pub const MAX_CELL_NAME_BYTES: usize = 256;
 /// one-based positions past `i32::MAX` are reported as `i32::MAX`.
 #[must_use]
 pub fn relation_int(value: u64) -> i32 {
-    unimplemented!()
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// The size of the table a screen reader is told: every row of the file,
@@ -37,7 +37,11 @@ pub struct GridFacts {
 /// columns, the row number column included.
 #[must_use]
 pub fn grid_facts(total_rows: u64, total_cols: usize) -> GridFacts {
-    unimplemented!()
+    let data_columns = u64::try_from(total_cols.saturating_sub(1)).unwrap_or(u64::MAX);
+    GridFacts {
+        row_count: relation_int(total_rows),
+        col_count: relation_int(data_columns),
+    }
 }
 
 /// One visible row.
@@ -55,7 +59,22 @@ pub struct RowFacts {
 /// The facts for row `row` (zero-based) from `cache`.
 #[must_use]
 pub fn row_facts(cache: &ImmutableRowCache, row: u64) -> RowFacts {
-    unimplemented!()
+    let number = row.saturating_add(1);
+    let name = cache.accessible_name(row).map_or_else(
+        || {
+            let (before, after) = around(strings().accessible_row, "row");
+            format!("{before}{number}{after}")
+        },
+        |name| {
+            let units = name.as_utf16();
+            String::from_utf16_lossy(units.strip_suffix(&[0]).unwrap_or(units))
+        },
+    );
+    RowFacts {
+        row_index: relation_int(number),
+        index_text: number.to_string(),
+        name,
+    }
 }
 
 /// What a cell is to a screen reader.
@@ -83,7 +102,31 @@ pub struct CellFacts {
 /// The facts for the cell at grid column `col` of row `row`.
 #[must_use]
 pub fn cell_facts(cache: &ImmutableRowCache, row: u64, col: usize) -> CellFacts {
-    unimplemented!()
+    let text = strings();
+    let (role, col_index, index_text) = if col == 0 {
+        (CellRole::RowHeader, None, text.row_column.to_owned())
+    } else {
+        let number = u64::try_from(col).unwrap_or(u64::MAX);
+        (
+            CellRole::GridCell,
+            Some(relation_int(number)),
+            fill(
+                text.data_column,
+                &[("number", &col as &dyn std::fmt::Display)],
+            ),
+        )
+    };
+    let name = match cache.cell_utf8(row, col) {
+        None => String::new(),
+        Some("") => text.accessible_empty.to_owned(),
+        Some(value) => truncate_utf8(value, MAX_CELL_NAME_BYTES).to_owned(),
+    };
+    CellFacts {
+        role,
+        col_index,
+        index_text,
+        name,
+    }
 }
 
 /// The name the grid itself carries for its active cell, which a screen
@@ -91,7 +134,18 @@ pub fn cell_facts(cache: &ImmutableRowCache, row: u64, col: usize) -> CellFacts 
 /// the same words as the shared row names.
 #[must_use]
 pub fn active_cell_name(cache: &ImmutableRowCache, row: u64, col: usize) -> String {
-    unimplemented!()
+    let text = strings();
+    let (row_before, row_after) = around(text.accessible_row, "row");
+    let mut name = format!("{row_before}{}{row_after}", row.saturating_add(1));
+    if col > 0 {
+        let (col_before, col_after) = around(text.accessible_column, "number");
+        name.push_str(col_before);
+        name.push_str(&col.to_string());
+        name.push_str(col_after);
+        let cell = cell_facts(cache, row, col);
+        name.push_str(&cell.name);
+    }
+    name
 }
 
 /// The rows and columns that get accessible objects: the ones the window
@@ -106,27 +160,53 @@ impl AccessibleSpan {
     /// The span for the inclusive visible rows and the visible columns.
     #[must_use]
     pub fn new(visible_rows: Option<(u64, u64)>, visible_cols: Option<Range<usize>>) -> Self {
-        unimplemented!()
+        match (visible_rows, visible_cols) {
+            (Some((first, last)), Some(cols)) if first <= last && !cols.is_empty() => Self {
+                rows: first..last.saturating_add(1),
+                cols,
+            },
+            _ => Self::default(),
+        }
     }
 
     /// The number of row objects.
     #[must_use]
     pub fn row_slots(&self) -> usize {
-        unimplemented!()
+        usize::try_from(self.rows.end - self.rows.start).unwrap_or(usize::MAX)
     }
 
     /// The number of cell objects in each row.
     #[must_use]
     pub fn col_slots(&self) -> usize {
-        unimplemented!()
+        self.cols.len()
     }
 
     /// The role of each cell in a row, left to right: the row number
     /// column is a row header, the others are grid cells.
     #[must_use]
     pub fn cell_roles(&self) -> Vec<CellRole> {
-        unimplemented!()
+        self.cols
+            .clone()
+            .map(|col| {
+                if col == 0 {
+                    CellRole::RowHeader
+                } else {
+                    CellRole::GridCell
+                }
+            })
+            .collect()
     }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[cfg(test)]

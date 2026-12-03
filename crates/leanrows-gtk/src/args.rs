@@ -17,6 +17,11 @@ pub enum Mode {
     /// Wait for one file handed over by a later launch, print a
     /// `leanrows.gtk-handover` JSON line and exit.
     HandoverTest,
+    /// Open one file and print a `leanrows.gtk-accessibility` ready line
+    /// once the rows are drawn and the scan is complete. When standard input
+    /// ends or gives a line, print the grid's accessible state and PSS after
+    /// a heap trim, and exit. A screen reader client runs in between.
+    AccessibilityTest,
 }
 
 /// A parsed command line.
@@ -33,7 +38,7 @@ pub struct Arguments {
 pub struct UsageError;
 
 /// The usage text printed for a command line the shell cannot read.
-pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test] [--] [FILE...]";
+pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test] [--] [FILE...]";
 
 /// Reads the arguments after the program name. Files may follow `--` when
 /// their names start with `--`. The smoke and measure modes take exactly one
@@ -65,6 +70,7 @@ pub fn parse_arguments(
             Some("--document-smoke-test") => Mode::DocumentSmoke,
             Some("--measure-test") => Mode::Measure,
             Some("--handover-test") => Mode::HandoverTest,
+            Some("--accessibility-test") => Mode::AccessibilityTest,
             Some(text) if text.starts_with("--") => return Err(UsageError),
             _ => {
                 parsed.paths.push(PathBuf::from(argument));
@@ -76,7 +82,7 @@ pub fn parse_arguments(
     }
     let files_fit = match parsed.mode {
         Mode::Window => true,
-        Mode::DocumentSmoke | Mode::Measure => parsed.paths.len() == 1,
+        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest => parsed.paths.len() == 1,
         Mode::HandoverTest => parsed.paths.is_empty(),
     };
     if modes > 1 || !files_fit {

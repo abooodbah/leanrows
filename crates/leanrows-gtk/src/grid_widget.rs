@@ -16,10 +16,14 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use leanrows_shell::ImmutableRowCache;
 
+use crate::contrast::{ActiveBorder, GridPalette, grid_palette, high_contrast};
 use crate::frame::FrameRecord;
+use crate::grid_a11y::{
+    AccessibleSpan, CellRole, active_cell_name, cell_facts, grid_facts, row_facts,
+};
+use crate::grid_accessible::GridRowAccessible;
 use crate::grid_layout::{
-    CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows,
-    format_accessible_cell_label, write_column_header,
+    CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows, write_column_header,
 };
 
 const ACTIVE_CELL_BORDER_COLOR: gdk::RGBA = gdk::RGBA::new(0.16, 0.45, 0.85, 1.0);
@@ -34,6 +38,30 @@ struct GridState {
     active_col: usize,
     frame: FrameRecord,
     accessible_label: String,
+    /// Whether GTK's settings ask for high contrast.
+    high_contrast: bool,
+}
+
+/// The accessible rows the grid has made, once a screen reader asked.
+#[derive(Default)]
+struct AccessibleTree {
+    /// Set when a screen reader first asks for the grid's children; until
+    /// then no row or cell object exists.
+    requested: bool,
+    rows: Vec<GridRowAccessible>,
+    /// The roles of each row's cells, left to right.
+    roles: Vec<CellRole>,
+    /// What the objects were last given, so an unchanged view costs nothing.
+    applied: Option<AppliedView>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AppliedView {
+    span: AccessibleSpan,
+    cache: usize,
+    active: (u64, usize),
+    origin_bits: (u32, u32),
+    size: (i32, i32),
 }
 
 impl Default for GridState {
@@ -48,6 +76,7 @@ impl Default for GridState {
             active_col: 0,
             frame: FrameRecord::default(),
             accessible_label: String::new(),
+            high_contrast: false,
         }
     }
 }
@@ -61,8 +90,8 @@ mod imp {
     use gtk4::subclass::prelude::*;
 
     use super::{
-        FrameRecord, GridGeometry, GridState, PaintCtx, i32_to_nonneg_f32, paint_body_cells,
-        paint_header_band, rgba_bits,
+        AccessibleTree, FrameRecord, GridGeometry, GridState, PaintCtx, grid_palette,
+        i32_to_nonneg_f32, paint_body_cells, paint_header_band, rgba_bits,
     };
 
     pub struct GridView {
@@ -73,6 +102,7 @@ mod imp {
         pub(super) hscroll_policy: Cell<gtk4::ScrollablePolicy>,
         pub(super) vscroll_policy: Cell<gtk4::ScrollablePolicy>,
         pub(super) state: RefCell<GridState>,
+        pub(super) accessible: RefCell<AccessibleTree>,
     }
 
     impl Default for GridView {
@@ -85,6 +115,7 @@ mod imp {
                 hscroll_policy: Cell::new(gtk4::ScrollablePolicy::Minimum),
                 vscroll_policy: Cell::new(gtk4::ScrollablePolicy::Minimum),
                 state: RefCell::new(GridState::default()),
+                accessible: RefCell::new(AccessibleTree::default()),
             }
         }
     }
@@ -94,7 +125,7 @@ mod imp {
         const NAME: &'static str = "LeanRowsGridView";
         type Type = super::GridView;
         type ParentType = gtk4::Widget;
-        type Interfaces = (gtk4::Scrollable,);
+        type Interfaces = (gtk4::Scrollable, gtk4::Accessible);
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_accessible_role(gtk4::AccessibleRole::Grid);
@@ -131,6 +162,23 @@ mod imp {
                 glib::Propagation::Proceed
             });
             obj.add_controller(key_ctrl);
+
+            // High contrast comes from GTK's settings: the theme name, and
+            // on GTK 4.20 and newer the interface contrast.
+            if let Some(settings) = gtk4::Settings::default() {
+                obj.follow_contrast(&settings);
+                for property in ["gtk-theme-name", "gtk-interface-contrast"] {
+                    if settings.find_property(property).is_none() {
+                        continue;
+                    }
+                    let weak = obj.downgrade();
+                    settings.connect_notify_local(Some(property), move |settings, _| {
+                        if let Some(grid) = weak.upgrade() {
+                            grid.follow_contrast(settings);
+                        }
+                    });
+                }
+            }
         }
 
         fn properties() -> &'static [glib::ParamSpec] {
@@ -201,6 +249,7 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             self.sync_adjustments(width, height);
+            self.obj().sync_accessible_children();
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -209,6 +258,22 @@ mod imp {
     }
 
     impl ScrollableImpl for GridView {}
+
+    impl AccessibleImpl for GridView {
+        fn first_accessible_child(&self) -> Option<gtk4::Accessible> {
+            let first_request = !self.accessible.borrow().requested;
+            if first_request {
+                self.accessible.borrow_mut().requested = true;
+                self.obj().sync_accessible_children();
+            }
+            self.accessible
+                .borrow()
+                .rows
+                .first()
+                .cloned()
+                .map(Cast::upcast)
+        }
+    }
 
     impl GridView {
         fn set_adjustment(&self, is_horizontal: bool, next_adj: Option<gtk4::Adjustment>) {
@@ -226,6 +291,7 @@ mod imp {
                 let sig_id = adj.connect_value_changed(move |_| {
                     if let Some(grid) = obj_weak.upgrade() {
                         grid.queue_draw();
+                        grid.sync_accessible_children();
                     }
                 });
                 *handler_slot.borrow_mut() = Some((adj.clone(), sig_id));
@@ -338,9 +404,11 @@ mod imp {
             let visible_cols = geo.visible_cols(h_scroll, width);
             let visible_rows = geo.visible_rows(v_scroll, height);
             let mut last_layout_w = -1.0_f32;
+            let palette = grid_palette(state.high_contrast);
             let mut frame = FrameRecord {
                 frames: state.frame.frames.saturating_add(1),
                 text_rgba: rgba_bits(&text_color),
+                high_contrast: state.high_contrast,
                 ..FrameRecord::default()
             };
 
@@ -356,6 +424,7 @@ mod imp {
                     h_offset,
                     text_y_offset,
                     text_color: &text_color,
+                    palette,
                     last_layout_w: &mut last_layout_w,
                 };
                 paint_body_cells(&mut ctx, rows_slice, col_range, height, &mut frame);
@@ -370,6 +439,7 @@ mod imp {
                 h_offset,
                 text_y_offset,
                 text_color: &text_color,
+                palette,
                 last_layout_w: &mut last_layout_w,
             };
             paint_header_band(&mut hdr_ctx, visible_cols);
@@ -387,6 +457,7 @@ struct PaintCtx<'a> {
     h_offset: f32,
     text_y_offset: f32,
     text_color: &'a gdk::RGBA,
+    palette: GridPalette,
     last_layout_w: &'a mut f32,
 }
 
@@ -423,9 +494,14 @@ fn paint_body_cells(
         return;
     }
 
-    let stripe = faded(ctx.text_color, 0.04);
-    let active_row_bg = faded(ctx.text_color, 0.08);
-    let grid_line = faded(ctx.text_color, 0.15);
+    let stripe = faded(ctx.text_color, ctx.palette.stripe_alpha);
+    let active_row_bg = faded(ctx.text_color, ctx.palette.active_row_alpha);
+    let grid_line = faded(ctx.text_color, ctx.palette.grid_line_alpha);
+    frame.grid_line_rgba = rgba_bits(&grid_line);
+    let active_border = match ctx.palette.active_border {
+        ActiveBorder::Accent => ACTIVE_CELL_BORDER_COLOR,
+        ActiveBorder::Text => *ctx.text_color,
+    };
     let cache = Arc::clone(&ctx.state.cache);
     let body_rect = graphene::Rect::new(0.0, row_h, ctx.width, body_h);
     ctx.snapshot.push_clip(&body_rect);
@@ -453,7 +529,8 @@ fn paint_body_cells(
             let cell_rect = graphene::Rect::new(x, y, col_w, row_h);
 
             if is_active_row && col == ctx.state.active_col {
-                paint_border_box(ctx.snapshot, &cell_rect, &ACTIVE_CELL_BORDER_COLOR);
+                paint_border_box(ctx.snapshot, &cell_rect, &active_border);
+                frame.active_border_rgba = Some(rgba_bits(&active_border));
             }
 
             // Column 0 is the row number the worker wrote; the others are
@@ -493,9 +570,11 @@ fn paint_body_cells(
 fn paint_header_band(ctx: &mut PaintCtx<'_>, visible_cols: Option<std::ops::Range<usize>>) {
     let row_h = ctx.geo.row_height();
     let header_rect = graphene::Rect::new(0.0, 0.0, ctx.width, row_h);
-    ctx.snapshot
-        .append_color(&faded(ctx.text_color, 0.07), &header_rect);
-    let grid_line = faded(ctx.text_color, 0.15);
+    ctx.snapshot.append_color(
+        &faded(ctx.text_color, ctx.palette.header_alpha),
+        &header_rect,
+    );
+    let grid_line = faded(ctx.text_color, ctx.palette.grid_line_alpha);
 
     if let Some(col_range) = visible_cols {
         for col in col_range {
@@ -566,8 +645,14 @@ impl GridView {
             }
         };
         if changed {
+            let facts = grid_facts(total_rows, total_cols);
+            self.update_relation(&[
+                gtk4::accessible::Relation::RowCount(facts.row_count),
+                gtk4::accessible::Relation::ColCount(facts.col_count),
+            ]);
             self.imp().sync_adjustments(self.width(), self.height());
             self.queue_draw();
+            self.sync_accessible_children();
         }
     }
 
@@ -577,6 +662,7 @@ impl GridView {
         let (row, col) = self.active_cell();
         self.update_accessible_for_cell(row, col);
         self.queue_draw();
+        self.sync_accessible_children();
     }
 
     /// The rows the viewport shows now, inclusive, from the vertical scroll
@@ -665,6 +751,7 @@ impl GridView {
 
         self.update_accessible_for_cell(clamped_row, clamped_col);
         self.queue_draw();
+        self.sync_accessible_children();
     }
 
     /// Moves the selection to the cell under a click, without scrolling.
@@ -791,8 +878,7 @@ impl GridView {
     fn update_accessible_for_cell(&self, row: u64, col: usize) {
         let label = {
             let state = self.imp().state.borrow();
-            let value = state.cache.cell_utf8(row, col).unwrap_or("");
-            format_accessible_cell_label(row, col, value)
+            active_cell_name(&state.cache, row, col)
         };
         if label == self.imp().state.borrow().accessible_label {
             return;
@@ -800,6 +886,203 @@ impl GridView {
         self.update_property(&[gtk4::accessible::Property::Label(&label)]);
         self.imp().state.borrow_mut().accessible_label = label;
     }
+}
+
+impl GridView {
+    /// Gives the accessible rows and cells the view's rows, columns, names
+    /// and active cell. Does nothing until a screen reader has asked for
+    /// the grid's children, or when nothing changed since the last call.
+    pub fn sync_accessible_children(&self) {
+        let imp = self.imp();
+        if !imp.accessible.borrow().requested {
+            return;
+        }
+        let v_scroll = imp
+            .vadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let h_scroll = imp
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let width = i32_to_nonneg_f32(self.width());
+        let height = i32_to_nonneg_f32(self.height());
+        let (visible, span, cache, geometry, active) = {
+            let state = imp.state.borrow();
+            let visible = state.geometry.visible_rows(v_scroll, height);
+            let span = AccessibleSpan::new(
+                visible.map(|rows| (rows.first_row, rows.last_row)),
+                state.geometry.visible_cols(h_scroll, width),
+            );
+            (
+                visible,
+                span,
+                Arc::clone(&state.cache),
+                state.geometry.clone(),
+                (state.active_row, state.active_col),
+            )
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let h_offset = h_scroll.max(0.0) as f32;
+        let subrow = visible.map_or(0.0, VisibleRows::subrow_offset_px);
+        let view = AppliedView {
+            span: span.clone(),
+            cache: Arc::as_ptr(&cache) as usize,
+            active,
+            origin_bits: (h_offset.to_bits(), subrow.to_bits()),
+            size: (self.width(), self.height()),
+        };
+        if imp.accessible.borrow().applied.as_ref() == Some(&view) {
+            return;
+        }
+
+        // A row or cell object keeps its role for life, so the objects are
+        // made again when the number of rows, the number of columns or the
+        // place of the row header changes; otherwise they are reused.
+        let roles = span.cell_roles();
+        let rebuild = {
+            let tree = imp.accessible.borrow();
+            tree.rows.len() != span.row_slots() || tree.roles != roles
+        };
+        if rebuild {
+            let widget = self.upcast_ref::<gtk4::Widget>();
+            let rows: Vec<GridRowAccessible> = (0..span.row_slots())
+                .map(|_| GridRowAccessible::new(widget, &roles))
+                .collect();
+            for pair in rows.windows(2) {
+                pair[0].set_next(Some(&pair[1]));
+            }
+            // The old objects are dropped outside the borrow: their
+            // finalization may call back into the grid.
+            let old = std::mem::replace(&mut imp.accessible.borrow_mut().rows, rows);
+            drop(old);
+            imp.accessible.borrow_mut().roles = roles;
+        }
+
+        let rows = imp.accessible.borrow().rows.clone();
+        let row_h = geometry.row_height();
+        let base_y = row_h - subrow;
+        for (slot, (row_object, row)) in rows.iter().zip(span.rows.clone()).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = base_y + (slot as f32) * row_h;
+            let facts = row_facts(&cache, row);
+            row_object.apply(&facts, (0, round_px(y), round_px(width), round_px(row_h)));
+            for (cell, col) in row_object.cells().iter().zip(span.cols.clone()) {
+                let (col_x, col_w) = geometry.col_bounds(col).unwrap_or((0.0, 0.0));
+                let bounds = (
+                    round_px(col_x - h_offset),
+                    0,
+                    round_px(col_w),
+                    round_px(row_h),
+                );
+                cell.apply(
+                    &cell_facts(&cache, row, col),
+                    facts.row_index,
+                    bounds,
+                    (row, col) == active,
+                );
+            }
+        }
+        imp.accessible.borrow_mut().applied = Some(view);
+    }
+
+    /// Reads whether `settings` ask for high contrast, and redraws when
+    /// that changed.
+    pub fn follow_contrast(&self, settings: &gtk4::Settings) {
+        let theme = settings.gtk_theme_name();
+        let contrast = settings
+            .find_property("gtk-interface-contrast")
+            .and_then(|_| {
+                settings
+                    .property_value("gtk-interface-contrast")
+                    .transform::<i32>()
+                    .ok()
+            })
+            .and_then(|value| value.get::<i32>().ok());
+        let next = high_contrast(theme.as_deref(), contrast);
+        let changed = {
+            let mut state = self.imp().state.borrow_mut();
+            let changed = state.high_contrast != next;
+            state.high_contrast = next;
+            changed
+        };
+        if changed {
+            self.queue_draw();
+        }
+    }
+
+    /// Whether the grid draws with the high contrast palette.
+    #[must_use]
+    pub fn high_contrast(&self) -> bool {
+        self.imp().state.borrow().high_contrast
+    }
+
+    /// The rows and columns the window shows now: the objects a screen
+    /// reader gets once it asks.
+    #[must_use]
+    pub fn view_span(&self) -> AccessibleSpan {
+        let imp = self.imp();
+        let v_scroll = imp
+            .vadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let h_scroll = imp
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let state = imp.state.borrow();
+        AccessibleSpan::new(
+            state
+                .geometry
+                .visible_rows(v_scroll, i32_to_nonneg_f32(self.height()))
+                .map(|rows| (rows.first_row, rows.last_row)),
+            state
+                .geometry
+                .visible_cols(h_scroll, i32_to_nonneg_f32(self.width())),
+        )
+    }
+
+    /// The accessible row objects the grid holds, and the cells in each.
+    #[must_use]
+    pub fn accessible_shape(&self) -> (usize, usize) {
+        let tree = self.imp().accessible.borrow();
+        let cells = tree.rows.first().map_or(0, |row| row.cells().len());
+        (tree.rows.len(), cells)
+    }
+
+    /// Whether GTK holds the table size relations on the grid, and the
+    /// position relations on the active cell's object (a row index, and a
+    /// column index for a data cell). The values cannot be read back
+    /// through GTK; the `grid_a11y` tests pin them.
+    #[must_use]
+    pub fn accessible_relations_set(&self) -> (bool, bool) {
+        use gtk4::AccessibleRelation as Relation;
+        let grid = gtk4::test_accessible_has_relation(self, Relation::RowCount)
+            && gtk4::test_accessible_has_relation(self, Relation::ColCount);
+        let (_, active_col) = self.active_cell();
+        let tree = self.imp().accessible.borrow();
+        let active = tree
+            .rows
+            .iter()
+            .flat_map(GridRowAccessible::cells)
+            .find(crate::grid_accessible::GridCellAccessible::is_active);
+        let cell = active.is_some_and(|cell| {
+            gtk4::test_accessible_has_relation(&cell, Relation::RowIndex)
+                && gtk4::test_accessible_has_relation(&cell, Relation::ColIndexText)
+                && (active_col == 0
+                    || gtk4::test_accessible_has_relation(&cell, Relation::ColIndex))
+        });
+        (grid, cell)
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn round_px(value: f32) -> i32 {
+    value.round() as i32
 }
 
 impl Default for GridView {

@@ -27,7 +27,8 @@ pub const HIGH_CONTRAST_THEMES: [&str; 5] = [
 /// contrast is [`INTERFACE_CONTRAST_MORE`].
 #[must_use]
 pub fn high_contrast(theme_name: Option<&str>, interface_contrast: Option<i32>) -> bool {
-    unimplemented!()
+    theme_name.is_some_and(|name| HIGH_CONTRAST_THEMES.contains(&name))
+        || interface_contrast == Some(INTERFACE_CONTRAST_MORE)
 }
 
 /// The border the active cell is drawn with.
@@ -60,7 +61,23 @@ pub struct GridPalette {
 /// colour.
 #[must_use]
 pub const fn grid_palette(high_contrast: bool) -> GridPalette {
-    unimplemented!()
+    if high_contrast {
+        GridPalette {
+            stripe_alpha: 0.0,
+            active_row_alpha: 0.25,
+            grid_line_alpha: 0.6,
+            header_alpha: 0.15,
+            active_border: ActiveBorder::Text,
+        }
+    } else {
+        GridPalette {
+            stripe_alpha: 0.04,
+            active_row_alpha: 0.08,
+            grid_line_alpha: 0.15,
+            header_alpha: 0.07,
+            active_border: ActiveBorder::Accent,
+        }
+    }
 }
 
 #[cfg(test)]
