@@ -1,43 +1,42 @@
-//! The application: one window with the grid, and the worker that feeds it.
+//! The application: its menus, its documents, and the test modes.
 //!
-//! The worker (`leanrows_shell::worker::Worker`) owns the document on its own
-//! thread, as in the GTK app. When it has an event it calls the wake
-//! function, which queues one drain on the main dispatch queue; the drain
-//! takes every waiting event, gives the grid its shape and cache, and asks
-//! for the rows the grid shows if they are not cached.
+//! Each document (`crate::doc::Doc`) owns a window and a worker. A worker's
+//! wake function queues one drain of that document on the main dispatch
+//! queue; the drain applies every waiting event and asks for the rows its
+//! grid shows when they are not cached.
 //!
 //! The app makes no network request: there is no update check, telemetry or
 //! account, and nothing a file names is fetched.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use leanrows_shell::document_engine::CellEncoding;
-use leanrows_shell::platform::portable_platform;
-use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
+use leanrows_core::{SortDirection, SortMode, SortRequest};
+use leanrows_shell::localization::strings;
+use leanrows_shell::worker::{QueryDirection, Worker};
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadOnly, msg_send};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSWindow, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSMenu,
+    NSMenuItem, NSOpenPanel, NSView,
 };
-use objc2_foundation::{
-    MainThreadMarker, NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
-};
+use objc2_foundation::{MainThreadMarker, NSString};
 
 use crate::args::{Arguments, Mode};
+use crate::doc::Doc;
+use crate::features::Walk;
 use crate::grid_view::{FrameRecord, GridView, elapsed_us};
 use crate::measure::Measurement;
 use crate::memory::{phys_footprint, trim_heap};
-use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
-/// A measure or hold run that has not finished by then fails.
+/// A test run that has not finished by then fails.
 const TEST_DEADLINE: Duration = Duration::from_mins(5);
+/// At most this many files are open, as on Windows.
+const MAX_DOCUMENTS: usize = 32;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -45,7 +44,7 @@ thread_local! {
 
 /// Where a `--measure-test` run is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Step {
+pub(crate) enum Step {
     /// Waiting for the first rows and the complete index.
     Loading,
     /// Jumped to the last row at this instant; waiting for its rows.
@@ -57,32 +56,38 @@ enum Step {
     Done,
 }
 
-struct App {
-    started: Instant,
-    mode: Mode,
-    window: Retained<NSWindow>,
-    grid: Retained<GridView>,
-    worker: Option<Worker>,
-    serial: u64,
-    cached: CachedRange,
-    pending: Option<u64>,
-    rows: u64,
-    data_columns: usize,
-    scan_complete: bool,
-    woken: Arc<AtomicBool>,
-    measurement: Measurement,
-    step: Step,
+pub(crate) struct App {
+    pub(crate) mtm: MainThreadMarker,
+    pub(crate) started: Instant,
+    pub(crate) mode: Mode,
+    pub(crate) docs: Vec<Doc>,
+    next_id: u32,
+    delegate: Retained<delegate::Delegate>,
+    pub(crate) measurement: Measurement,
+    pub(crate) step: Step,
     drawn_once: bool,
+    pub(crate) walk: Walk,
+    /// The second file of a feature run, opened as a tab during the walk.
+    pub(crate) second: Option<PathBuf>,
 }
+
+/// Sort menu commands, in the order the Windows header menu lists them.
+const SORT_TEXT_ASCENDING: isize = 0;
+const SORT_TEXT_DESCENDING: isize = 1;
+const SORT_NUMBERS_ASCENDING: isize = 2;
+const SORT_NUMBERS_DESCENDING: isize = 3;
+const SORT_SOURCE_ORDER: isize = 4;
+const SORT_CANCEL: isize = 5;
+const SORT_COMMANDS: isize = 8;
 
 #[allow(unsafe_code)]
 mod delegate {
-    use super::{
-        MainThreadMarker, NSApplicationDelegate, NSApplicationTerminateReply, NSArray, NSObject,
-        NSObjectProtocol, NSURL, Retained, msg_send,
-    };
+    use super::{AnyObject, MainThreadMarker, Retained, msg_send};
     use objc2::{MainThreadOnly, define_class};
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSWindowDelegate,
+    };
+    use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and `Delegate`
@@ -98,7 +103,11 @@ mod delegate {
         unsafe impl NSApplicationDelegate for Delegate {
             #[unsafe(method(application:openURLs:))]
             fn open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
-                super::open_urls(urls);
+                for url in urls {
+                    if let Some(path) = url.to_file_path() {
+                        super::open_path(&path);
+                    }
+                }
             }
 
             #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -113,6 +122,64 @@ mod delegate {
             ) -> NSApplicationTerminateReply {
                 super::shut_down();
                 NSApplicationTerminateReply::TerminateNow
+            }
+        }
+
+        // SAFETY: each method's signature is the protocol's.
+        unsafe impl NSWindowDelegate for Delegate {
+            #[unsafe(method(windowWillClose:))]
+            fn window_will_close(&self, notification: &NSNotification) {
+                super::window_closing(notification);
+            }
+        }
+
+        impl Delegate {
+            #[unsafe(method(openDocument:))]
+            fn open_document(&self, _sender: Option<&AnyObject>) {
+                super::show_open_panel();
+            }
+
+            #[unsafe(method(findSubmitted:))]
+            fn find_submitted(&self, _sender: Option<&AnyObject>) {
+                super::find_from_field();
+            }
+
+            #[unsafe(method(goToSubmitted:))]
+            fn go_to_submitted(&self, _sender: Option<&AnyObject>) {
+                super::with_key_doc(crate::doc::Doc::go_to);
+            }
+
+            #[unsafe(method(focusFind:))]
+            fn focus_find(&self, _sender: Option<&AnyObject>) {
+                super::with_key_doc(|doc| {
+                    doc.window.makeFirstResponder(Some(&doc.find));
+                });
+            }
+
+            #[unsafe(method(focusGoTo:))]
+            fn focus_go_to(&self, _sender: Option<&AnyObject>) {
+                super::with_key_doc(|doc| {
+                    doc.window.makeFirstResponder(Some(&doc.goto));
+                });
+            }
+
+            #[unsafe(method(findNext:))]
+            fn find_next(&self, _sender: Option<&AnyObject>) {
+                super::with_key_doc(|doc| doc.find(super::QueryDirection::Next));
+            }
+
+            #[unsafe(method(findPrevious:))]
+            fn find_previous(&self, _sender: Option<&AnyObject>) {
+                super::with_key_doc(|doc| doc.find(super::QueryDirection::Previous));
+            }
+
+            #[unsafe(method(sortMenu:))]
+            fn sort_menu(&self, sender: Option<&AnyObject>) {
+                if let Some(item) =
+                    sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSMenuItem>())
+                {
+                    super::sort_command(item.tag());
+                }
             }
         }
     );
@@ -137,47 +204,34 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
     application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = delegate::Delegate::new(mtm);
     application.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    install_menus(mtm, &delegate);
 
-    let window = make_window(mtm);
-    let content = window.contentView().map_or_else(
-        || NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1100.0, 720.0)),
-        |view| view.bounds(),
-    );
-    let grid = GridView::new(mtm, content);
-    grid.setAutoresizingMask(
-        objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-    window.setContentView(Some(&grid));
-    window.makeFirstResponder(Some(&grid));
-
-    let woken = Arc::new(AtomicBool::new(false));
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
+            mtm,
             started,
             mode: arguments.mode.clone(),
-            window: window.clone(),
-            grid,
-            worker: None,
-            serial: 0,
-            cached: CachedRange::default(),
-            pending: None,
-            rows: 0,
-            data_columns: 0,
-            scan_complete: false,
-            woken,
+            docs: Vec::new(),
+            next_id: 1,
+            delegate,
             measurement: Measurement::default(),
             step: Step::Loading,
             drawn_once: false,
+            walk: Walk::default(),
+            second: arguments.paths.get(1).cloned(),
         });
     });
 
-    window.center();
-    window.makeKeyAndOrderFront(None);
+    // An empty window first, so the window shows before any file is read.
+    let _ = with_app(App::new_doc);
     #[allow(deprecated, reason = "an unbundled launch must activate itself")]
     application.activateIgnoringOtherApps(true);
 
-    if let Some(path) = arguments.paths.first() {
+    let first_only = arguments.mode != Mode::Normal;
+    for (index, path) in arguments.paths.iter().enumerate() {
+        if first_only && index > 0 {
+            break;
+        }
         open_path(path);
     }
     if arguments.mode != Mode::Normal {
@@ -189,123 +243,345 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
     0
 }
 
-fn make_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
-    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1100.0, 720.0));
-    // SAFETY: `releasedWhenClosed` is turned off below, as a window made
-    // outside a window controller must be.
+/// The menu bar. `AppKit` adds the window tab items (Show Next Tab, Merge
+/// All Windows) to the Window menu itself.
+fn install_menus(mtm: MainThreadMarker, delegate: &delegate::Delegate) {
+    let text = strings();
+    let bar = NSMenu::new(mtm);
+    let target: &AnyObject = delegate;
+
+    let app_menu = submenu(mtm, &bar, "LeanRows");
+    add_item(
+        mtm,
+        &app_menu,
+        text.menu_exit,
+        Some(sel!(terminate:)),
+        "q",
+        None,
+    );
+
+    let file = submenu(mtm, &bar, "File");
+    add_item(
+        mtm,
+        &file,
+        text.menu_open,
+        Some(sel!(openDocument:)),
+        "o",
+        Some(target),
+    );
+    add_item(
+        mtm,
+        &file,
+        text.menu_close_tab,
+        Some(sel!(performClose:)),
+        "w",
+        None,
+    );
+
+    let find = submenu(mtm, &bar, "Find");
+    add_item(
+        mtm,
+        &find,
+        text.menu_focus_find,
+        Some(sel!(focusFind:)),
+        "f",
+        Some(target),
+    );
+    // Find next and previous: Cmd+G and Shift+Cmd+G, as in every macOS
+    // app, and F3 and Shift+F3, as on Windows, in hidden items.
+    for (key, hidden) in [("g", false), ("\u{F706}", true)] {
+        let modifiers = if hidden {
+            NSEventModifierFlags::empty()
+        } else {
+            NSEventModifierFlags::Command
+        };
+        let next = add_item(
+            mtm,
+            &find,
+            text.menu_find_next,
+            Some(sel!(findNext:)),
+            key,
+            Some(target),
+        );
+        next.setKeyEquivalentModifierMask(modifiers);
+        let previous = add_item(
+            mtm,
+            &find,
+            text.menu_find_previous,
+            Some(sel!(findPrevious:)),
+            key,
+            Some(target),
+        );
+        previous.setKeyEquivalentModifierMask(modifiers | NSEventModifierFlags::Shift);
+        for item in [next, previous] {
+            item.setHidden(hidden);
+            item.setAllowsKeyEquivalentWhenHidden(hidden);
+        }
+    }
+    // Go to row: Cmd+L, as Go to Line in macOS editors; Cmd+G is Find Next.
+    add_item(
+        mtm,
+        &find,
+        text.menu_goto,
+        Some(sel!(focusGoTo:)),
+        "l",
+        Some(target),
+    );
+
+    let window = submenu(mtm, &bar, "Window");
+    add_item(
+        mtm,
+        &window,
+        "Minimize",
+        Some(sel!(performMiniaturize:)),
+        "m",
+        None,
+    );
+    NSApplication::sharedApplication(mtm).setWindowsMenu(Some(&window));
+    NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
+}
+
+fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let title = NSString::from_str(title);
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
+    let item = NSMenuItem::new(mtm);
+    item.setSubmenu(Some(&menu));
+    bar.addItem(&item);
+    menu
+}
+
+fn add_item(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    target: Option<&AnyObject>,
+) -> Retained<NSMenuItem> {
+    // SAFETY: the action is a selector the target (or the responder chain,
+    // for `None`) answers, taking the sender.
     #[allow(unsafe_code)]
-    let window = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            NSWindowStyleMask::Titled
-                | NSWindowStyleMask::Closable
-                | NSWindowStyleMask::Miniaturizable
-                | NSWindowStyleMask::Resizable,
-            NSBackingStoreType::Buffered,
-            false,
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(&title.replace('&', "")),
+            action,
+            &NSString::from_str(key),
         )
     };
-    // SAFETY: the app keeps a strong reference to the window.
+    // SAFETY: the target is the app delegate, which lives as long as the app.
     #[allow(unsafe_code)]
     unsafe {
-        window.setReleasedWhenClosed(false);
+        item.setTarget(target);
     }
-    window.setTitle(&NSString::from_str("LeanRows"));
-    window.setContentMinSize(NSSize::new(480.0, 320.0));
-    window
+    menu.addItem(&item);
+    item
 }
 
-fn open_urls(urls: &NSArray<NSURL>) {
-    // One window shows one file; the first file of a batch is opened.
-    if let Some(path) = urls.iter().find_map(|url| url.to_file_path()) {
-        open_path(&path);
-    }
-}
-
-fn open_path(path: &Path) {
-    with_app(|app| {
-        if app.worker.is_none() {
-            let woken = Arc::clone(&app.woken);
-            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                if !woken.swap(true, Ordering::AcqRel) {
-                    DispatchQueue::main().exec_async(drain_events);
-                }
-            });
-            match Worker::start_with_platform(wake, CellEncoding::Utf8, portable_platform()) {
-                Ok(worker) => app.worker = Some(worker),
-                Err(error) => {
-                    app.fail(&format!("LeanRows could not start reading files: {error}"));
-                    return;
-                }
+fn show_open_panel() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setAllowsMultipleSelection(true);
+    panel.setCanChooseDirectories(false);
+    if panel.runModal() == objc2_app_kit::NSModalResponseOK {
+        for url in &panel.URLs() {
+            if let Some(path) = url.to_file_path() {
+                open_path(&path);
             }
         }
-        let Some(worker) = &app.worker else {
-            return;
+    }
+}
+
+/// Opens `path` in the empty window if there is one, or in a new window that
+/// macOS adds as a tab of the front one.
+pub(crate) fn open_path(path: &Path) {
+    let _ = with_app(|app| {
+        let reuse = app.docs.iter().position(|doc| doc.path.is_none());
+        let index = match reuse {
+            Some(index) => index,
+            None if app.docs.len() >= MAX_DOCUMENTS => {
+                if let Some(doc) = app.docs.first() {
+                    doc.set_status(strings().status_tabs_limit);
+                }
+                return;
+            }
+            None => app.new_doc(),
         };
-        app.serial = worker.submit_path(PathBuf::from(path));
-        app.cached = CachedRange::default();
-        app.pending = None;
-        app.rows = 0;
-        app.data_columns = 0;
-        app.scan_complete = false;
-        app.grid.set_shape(0, 0);
-        app.grid.set_cache(Arc::default());
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        app.window.setTitle(&NSString::from_str(&name));
+        let doc = &mut app.docs[index];
+        if let Err(error) = doc.open(path, drain_doc) {
+            doc.set_status(&error);
+            doc.last_error = Some(error);
+        }
+        doc.window.makeKeyAndOrderFront(None);
     });
+}
+
+fn window_closing(notification: &objc2_foundation::NSNotification) {
+    let Some(object) = notification.object() else {
+        return;
+    };
+    let closed = |app: &mut App| {
+        if let Some(index) = app.docs.iter().position(|doc| {
+            let window: &AnyObject = &doc.window;
+            let object: &AnyObject = &object;
+            std::ptr::eq(window, object)
+        }) {
+            // Dropping the worker stops its thread and removes its scratch.
+            app.docs.remove(index);
+        }
+    };
+    if with_app(closed).is_none() {
+        DispatchQueue::main().exec_async(move || {
+            let _ = with_app(|app| app.docs.retain(|doc| doc.window.isVisible()));
+        });
+    }
 }
 
 /// Runs `body` with the app, unless it is already borrowed further up the
 /// stack; the caller then tries again on the next main-queue turn.
-fn with_app<R>(body: impl FnOnce(&mut App) -> R) -> Option<R> {
+pub(crate) fn with_app<R>(body: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| {
         let mut slot = cell.try_borrow_mut().ok()?;
         slot.as_mut().map(body)
     })
 }
 
-fn drain_events() {
-    let again = with_app(|app| {
-        app.woken.store(false, Ordering::Release);
-        while let Some(event) = app.worker.as_ref().and_then(Worker::poll) {
-            app.apply(&event);
+#[allow(
+    clippy::option_option,
+    reason = "the outer None means the app is busy, the inner one that the document is gone"
+)]
+fn with_doc<R>(id: u32, body: impl FnOnce(&mut Doc) -> R) -> Option<Option<R>> {
+    with_app(|app| app.docs.iter_mut().find(|doc| doc.id == id).map(body))
+}
+
+/// Runs `body` with the document of the key window, or the first one.
+fn with_key_doc(body: impl FnOnce(&mut Doc)) {
+    let _ = with_app(|app| {
+        let key = app
+            .docs
+            .iter()
+            .position(|doc| doc.window.isKeyWindow())
+            .or_else(|| (!app.docs.is_empty()).then_some(0));
+        if let Some(index) = key {
+            body(&mut app.docs[index]);
         }
-        app.ensure_viewport();
     });
-    if again.is_none() {
-        DispatchQueue::main().exec_async(drain_events);
+}
+
+fn find_from_field() {
+    let previous = MainThreadMarker::new()
+        .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+        .is_some_and(|event| event.modifierFlags().contains(NSEventModifierFlags::Shift));
+    with_key_doc(|doc| {
+        doc.find(if previous {
+            QueryDirection::Previous
+        } else {
+            QueryDirection::Next
+        });
+    });
+}
+
+fn drain_doc(id: u32) {
+    if with_app(|app| app.drain(id)).is_none() {
+        DispatchQueue::main().exec_async(move || drain_doc(id));
     }
 }
 
 /// The grid moved: ask for its rows now, or on the next main-queue turn if
 /// the app is busy further up the stack.
-pub fn grid_scrolled() {
-    if with_app(App::ensure_viewport).is_none() {
-        DispatchQueue::main().exec_async(grid_scrolled);
+pub fn grid_scrolled(doc: u32) {
+    if with_doc(doc, Doc::ensure_viewport).is_none() {
+        DispatchQueue::main().exec_async(move || grid_scrolled(doc));
     }
 }
 
 /// The grid is keeping its last frame until its rows arrive; draw anyway
 /// once `wait` has passed.
-pub fn wait_for_rows(wait: Duration) {
-    run_after(wait, || {
-        if with_app(|app| app.grid.end_wait_if_due()).is_none() {
-            DispatchQueue::main().exec_async(|| {
-                let _ = with_app(|app| app.grid.end_wait_if_due());
+pub fn wait_for_rows(doc: u32, wait: Duration) {
+    run_after(wait, move || {
+        if with_doc(doc, |doc| doc.grid.end_wait_if_due()).is_none() {
+            DispatchQueue::main().exec_async(move || {
+                let _ = with_doc(doc, |doc| doc.grid.end_wait_if_due());
             });
         }
     });
 }
 
 /// The grid finished one `drawRect:`.
-pub fn grid_drew(record: FrameRecord) {
-    if with_app(|app| app.after_draw(record)).is_none() {
-        DispatchQueue::main().exec_async(move || grid_drew(record));
+pub fn grid_drew(doc: u32, record: FrameRecord) {
+    if with_app(|app| app.after_draw(doc, record)).is_none() {
+        DispatchQueue::main().exec_async(move || grid_drew(doc, record));
     }
+}
+
+/// A click on the header of grid column `column`.
+pub fn header_clicked(doc: u32, column: usize) {
+    if with_doc(doc, |doc| doc.header_clicked(column)).is_none() {
+        DispatchQueue::main().exec_async(move || header_clicked(doc, column));
+    }
+}
+
+/// The sort menu for grid column `column`, as the Windows header menu.
+pub fn header_menu(_doc: u32, column: usize, event: &NSEvent, view: &GridView) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(target) = with_app(|app| app.delegate.clone()) else {
+        return;
+    };
+    let target: &AnyObject = &target;
+    let text = strings();
+    let menu = NSMenu::new(mtm);
+    let base = isize::try_from(column).unwrap_or(0) * SORT_COMMANDS;
+    for (title, command) in [
+        (text.menu_sort_text_ascending, SORT_TEXT_ASCENDING),
+        (text.menu_sort_text_descending, SORT_TEXT_DESCENDING),
+        (text.menu_sort_numbers_ascending, SORT_NUMBERS_ASCENDING),
+        (text.menu_sort_numbers_descending, SORT_NUMBERS_DESCENDING),
+        (text.menu_restore_order, SORT_SOURCE_ORDER),
+        (text.menu_cancel_sort, SORT_CANCEL),
+    ] {
+        let item = add_item(mtm, &menu, title, Some(sel!(sortMenu:)), "", Some(target));
+        item.setTag(base + command);
+    }
+    let view: &NSView = view;
+    NSMenu::popUpContextMenu_withEvent_forView(&menu, event, view);
+}
+
+fn sort_command(tag: isize) {
+    let column = usize::try_from(tag / SORT_COMMANDS).unwrap_or(0);
+    let command = tag % SORT_COMMANDS;
+    with_key_doc(|doc| {
+        let Some(column) = column.checked_sub(1) else {
+            return;
+        };
+        let request = |mode, direction| {
+            Some(SortRequest {
+                column,
+                mode,
+                direction,
+            })
+        };
+        match command {
+            SORT_TEXT_ASCENDING => {
+                doc.request_sort(request(SortMode::Text, SortDirection::Ascending));
+            }
+            SORT_TEXT_DESCENDING => {
+                doc.request_sort(request(SortMode::Text, SortDirection::Descending));
+            }
+            SORT_NUMBERS_ASCENDING => {
+                doc.request_sort(request(SortMode::Numeric, SortDirection::Ascending));
+            }
+            SORT_NUMBERS_DESCENDING => {
+                doc.request_sort(request(SortMode::Numeric, SortDirection::Descending));
+            }
+            SORT_SOURCE_ORDER => doc.request_sort(None),
+            SORT_CANCEL => doc.cancel_sort(),
+            _ => {}
+        }
+    });
 }
 
 fn shut_down() {
@@ -313,9 +589,9 @@ fn shut_down() {
         if let Ok(mut slot) = cell.try_borrow_mut()
             && let Some(app) = slot.as_mut()
         {
-            // Dropping the worker stops its thread and removes its scratch
-            // marker before the process exits.
-            app.worker = None;
+            // Dropping the workers stops their threads and removes their
+            // scratch markers before the process exits.
+            app.docs.clear();
         }
     });
 }
@@ -329,7 +605,7 @@ fn fail_test(message: &str) {
 }
 
 /// Runs `work` on the main queue after `delay`.
-fn run_after(delay: Duration, work: impl FnOnce() + Send + 'static) {
+pub(crate) fn run_after(delay: Duration, work: impl FnOnce() + Send + 'static) {
     match DispatchTime::try_from(delay) {
         Ok(when) => {
             let _ = DispatchQueue::main().after(when, work);
@@ -340,7 +616,7 @@ fn run_after(delay: Duration, work: impl FnOnce() + Send + 'static) {
 
 /// Quits from the main queue: through `AppKit` for success, so the app ends
 /// as a user's quit would, or at once with a failing exit code.
-fn quit(code: i32) {
+pub(crate) fn quit(code: i32) {
     shut_down();
     if code != 0 {
         std::process::exit(code);
@@ -351,53 +627,60 @@ fn quit(code: i32) {
 }
 
 impl App {
-    fn apply(&mut self, event: &WorkerEvent) {
-        if event.serial != self.serial {
+    /// Adds an empty document window and returns its index.
+    pub(crate) fn new_doc(&mut self) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        let target: &AnyObject = &self.delegate;
+        let doc = Doc::new(self.mtm, id, &*self.delegate, target);
+        if self.docs.is_empty() {
+            doc.window.center();
+        }
+        doc.window.makeKeyAndOrderFront(None);
+        self.docs.push(doc);
+        self.docs.len() - 1
+    }
+
+    fn drain(&mut self, id: u32) {
+        let Some(index) = self.docs.iter().position(|doc| doc.id == id) else {
             return;
-        }
-        if let WorkerResult::Failed { message } = &event.result {
-            self.fail(message);
-            return;
-        }
-        if let Some(columns) = event.columns {
-            self.data_columns = usize::from(columns.data_columns());
-        }
-        self.rows = event.progress.available_rows;
-        self.grid.set_shape(self.rows, self.data_columns);
-        self.grid.set_cache(Arc::clone(&event.cache));
-        self.cached = CachedRange {
-            first: event.cache_first_row,
-            count: u64::from(event.cached_rows),
         };
-        self.pending = pending_after_answer(self.pending, event.cache_first_row);
-        if event.progress.complete && !self.scan_complete {
-            self.scan_complete = true;
-            self.measurement.scan_complete_us = Some(elapsed_us(self.started));
-            self.advance();
+        self.docs[index].woken.store(false, Ordering::Release);
+        loop {
+            let doc = &mut self.docs[index];
+            let Some(event) = doc.worker.as_ref().and_then(Worker::poll) else {
+                break;
+            };
+            let outcome = doc.apply(&event);
+            if index == 0 {
+                if outcome.failed {
+                    let message = doc.last_error.clone().unwrap_or_default();
+                    self.fail(&message);
+                    return;
+                }
+                if outcome.scan_completed {
+                    self.measurement.scan_complete_us = Some(elapsed_us(self.started));
+                    self.advance();
+                }
+            }
+        }
+        self.docs[index].ensure_viewport();
+        if self.mode == Mode::Feature {
+            self.walk_tick();
         }
     }
 
-    fn ensure_viewport(&mut self) {
-        let Some((first, last)) = self.grid.visible_rows() else {
+    fn after_draw(&mut self, doc: u32, record: FrameRecord) {
+        // The measurements follow the first document.
+        if self.docs.first().is_none_or(|first| first.id != doc) {
             return;
-        };
-        let Some(start) = viewport_request(first, last, self.cached, self.pending, self.rows)
-        else {
-            return;
-        };
-        if let Some(worker) = &self.worker
-            && worker.request_viewport(self.serial, start)
-        {
-            self.pending = Some(start);
         }
-    }
-
-    fn after_draw(&mut self, record: FrameRecord) {
         if !self.drawn_once {
             self.drawn_once = true;
             self.measurement.window_visible_us = Some(elapsed_us(self.started));
         }
-        let shows_rows = record.all_rows_cached && record.first_row.is_some() && self.rows > 0;
+        let rows = self.docs[0].rows;
+        let shows_rows = record.all_rows_cached && record.first_row.is_some() && rows > 0;
         if shows_rows && self.measurement.first_rows_us.is_none() {
             self.measurement.first_rows_us = Some(elapsed_us(self.started));
             self.measurement.footprint_first_paint = phys_footprint();
@@ -413,7 +696,7 @@ impl App {
         match self.step {
             Step::Jumping(jumped) => {
                 self.measurement.row_jump_frames += 1;
-                let at_end = record.last_row == Some(self.rows.saturating_sub(1));
+                let at_end = record.last_row == Some(rows.saturating_sub(1));
                 if shows_rows && at_end {
                     self.measurement.row_jump_draw_us = Some(record.draw_us);
                     // The frame is flushed to the window server when this
@@ -422,7 +705,7 @@ impl App {
                         let _ = with_app(|app| {
                             app.measurement.row_jump_on_screen_us = Some(elapsed_us(jumped));
                             app.step = Step::Returning;
-                            app.grid.scroll_to_row(0);
+                            app.docs[0].grid.scroll_to_row(0);
                         });
                     });
                     self.step = Step::Landed;
@@ -436,6 +719,9 @@ impl App {
             }
             _ => {}
         }
+        if self.mode == Mode::Feature {
+            self.walk_tick();
+        }
     }
 
     /// In a measure run: once the first rows are shown and the index is
@@ -444,33 +730,42 @@ impl App {
         if self.mode != Mode::Measure || self.step != Step::Loading {
             return;
         }
-        if self.measurement.first_rows_us.is_none() || !self.scan_complete {
+        let Some(doc) = self.docs.first() else {
+            return;
+        };
+        if self.measurement.first_rows_us.is_none() || !doc.scan_complete {
             return;
         }
         trim_heap();
         self.measurement.footprint_after_index = phys_footprint();
-        let jumped = Instant::now();
-        self.step = Step::Jumping(jumped);
-        self.grid.scroll_to_row(u64::MAX);
+        self.step = Step::Jumping(Instant::now());
+        doc.grid.scroll_to_row(u64::MAX);
     }
 
     fn finish(&mut self) {
-        self.measurement.body_ink_samples = self.grid.body_ink_samples();
-        self.measurement.rows = self.rows;
-        self.measurement.data_columns = self.data_columns;
+        if let Some(doc) = self.docs.first() {
+            self.measurement.body_ink_samples = doc.grid.body_ink_samples();
+            self.measurement.rows = doc.rows;
+            self.measurement.data_columns = doc.data_columns;
+        }
         println!("{}", self.measurement.to_json());
         DispatchQueue::main().exec_async(|| quit(0));
     }
 
-    fn fail(&mut self, message: &str) {
+    pub(crate) fn fail(&mut self, message: &str) {
         match self.mode {
-            Mode::Normal => {
-                self.window
-                    .setTitle(&NSString::from_str(&format!("LeanRows: {message}")));
+            Mode::Normal => {}
+            Mode::Feature => {
+                self.step = Step::Done;
+                self.walk.error = Some(message.to_owned());
+                println!("{}", self.walk.to_json());
+                DispatchQueue::main().exec_async(|| quit(1));
             }
             Mode::Measure | Mode::Hold(_) => {
-                self.measurement.rows = self.rows;
-                self.measurement.data_columns = self.data_columns;
+                if let Some(doc) = self.docs.first() {
+                    self.measurement.rows = doc.rows;
+                    self.measurement.data_columns = doc.data_columns;
+                }
                 self.measurement.error = Some(message.to_owned());
                 self.step = Step::Done;
                 println!("{}", self.measurement.to_json());

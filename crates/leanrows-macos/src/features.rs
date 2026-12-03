@@ -1,0 +1,384 @@
+//! `--feature-test`: a scripted walk through find, sort, go to row and tabs.
+//!
+//! The walk opens the first file, then drives the app through its menus,
+//! fields and header with `AppKit` events, the way a user would, and checks
+//! what the grid shows after each step. It prints one JSON line and quits.
+//! The macOS CI job runs it on `wide_1m_64cols.csv`, whose cell in row `r`
+//! and field `c` (both from 0) is `r{r}_c{c}`.
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use dispatch2::DispatchQueue;
+use leanrows_core::{SortDirection, SortPhase};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSSearchField, NSTextField, NSWindow,
+};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
+
+use crate::app::{App, open_path, quit, run_after, with_app};
+use crate::grid_view::GridView;
+
+/// The row the find step searches for, counted from 0.
+pub const FIND_ROW: u64 = 500_000;
+/// The row the go-to step types, counted from 1 as the Row column shows.
+pub const GO_TO_ROW: u64 = 750_000;
+/// A step that has not finished by then fails the walk.
+const STEP_LIMIT: Duration = Duration::from_mins(1);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Stage {
+    #[default]
+    Loading,
+    Finding,
+    SortingAscending,
+    SortingDescending,
+    GoingTo,
+    OpeningTab,
+    ClosingTab,
+    Done,
+}
+
+impl Stage {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Loading => "loading the first file",
+            Self::Finding => "find",
+            Self::SortingAscending => "the ascending header sort",
+            Self::SortingDescending => "the descending header sort",
+            Self::GoingTo => "go to row",
+            Self::OpeningTab => "opening the second file as a tab",
+            Self::ClosingTab => "closing the tab",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// What the walk saw. Each field stays `None` until its step ends.
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub stage: Stage,
+    started: Option<Instant>,
+    /// Cmd+F put the keyboard in the find field.
+    pub find_focused: Option<bool>,
+    /// The display row the find landed on.
+    pub find_row: Option<u64>,
+    pub find_us: Option<u64>,
+    /// Grid column 1 (field 0) of the first display row after one header
+    /// click.
+    pub ascending_first: Option<String>,
+    /// The same after a second click.
+    pub descending_first: Option<String>,
+    /// The Row column of the row go-to landed on, in the sorted view.
+    pub go_to_row_number: Option<String>,
+    /// Windows in the first window's tab group after the second file opened.
+    pub tabs_after_open: Option<usize>,
+    /// Open documents after the tab closed.
+    pub documents_after_close: Option<usize>,
+    pub error: Option<String>,
+}
+
+fn json_text(value: Option<&str>) -> String {
+    value.map_or_else(
+        || "null".to_owned(),
+        |text| {
+            let mut out = String::from("\"");
+            for character in text.chars() {
+                match character {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c if u32::from(c) < 0x20 => {
+                        let _ = write!(out, "\\u{:04x}", u32::from(c));
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        },
+    )
+}
+
+fn json_number<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "null".to_owned(), |number| number.to_string())
+}
+
+impl Walk {
+    /// One JSON line, `null` for each step that did not finish.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        format!(
+            concat!(
+                "{{\"schema\":\"leanrows.macos-features\",",
+                "\"find_focused\":{},\"find_row\":{},\"find_us\":{},",
+                "\"ascending_first\":{},\"descending_first\":{},",
+                "\"go_to_row_number\":{},",
+                "\"tabs_after_open\":{},\"documents_after_close\":{},",
+                "\"error\":{}}}"
+            ),
+            json_number(self.find_focused),
+            json_number(self.find_row),
+            json_number(self.find_us),
+            json_text(self.ascending_first.as_deref()),
+            json_text(self.descending_first.as_deref()),
+            json_text(self.go_to_row_number.as_deref()),
+            json_number(self.tabs_after_open),
+            json_number(self.documents_after_close),
+            json_text(self.error.as_deref()),
+        )
+    }
+}
+
+impl App {
+    /// Moves the walk on when the step it waits for has finished. Called
+    /// after each worker drain and each frame; the next step's events are
+    /// sent on a later main-queue turn, outside the app's borrow.
+    pub(crate) fn walk_tick(&mut self) {
+        let Some(doc) = self.docs.first() else {
+            return;
+        };
+        match self.walk.stage {
+            Stage::Loading if doc.scan_complete && doc.rows > 0 => {
+                self.begin(Stage::Finding);
+                later(find_by_keyboard);
+            }
+            Stage::Finding if doc.active_row.is_some() => {
+                self.walk.find_row = doc.active_row;
+                self.walk.find_us = self.walk.started.map(crate::grid_view::elapsed_us);
+                self.begin(Stage::SortingAscending);
+                later(|| click_header(1));
+            }
+            Stage::SortingAscending => {
+                if let Some(text) = sorted_first(self, SortDirection::Ascending) {
+                    self.walk.ascending_first = Some(text);
+                    self.begin(Stage::SortingDescending);
+                    later(|| click_header(1));
+                }
+            }
+            Stage::SortingDescending => {
+                if let Some(text) = sorted_first(self, SortDirection::Descending)
+                    && self.walk.ascending_first.as_ref() != Some(&text)
+                {
+                    self.walk.descending_first = Some(text);
+                    self.begin(Stage::GoingTo);
+                    later(go_to_by_keyboard);
+                }
+            }
+            Stage::GoingTo => {
+                if let Some(row) = doc.active_row
+                    && let Some(text) = doc.grid.cell_text(row, 0)
+                {
+                    self.walk.go_to_row_number = Some(text);
+                    self.begin(Stage::OpeningTab);
+                    later(open_second_file);
+                }
+            }
+            Stage::OpeningTab => {
+                if self.docs.len() == 2 && self.docs[1].rows > 0 {
+                    self.walk.tabs_after_open = doc
+                        .window
+                        .tabbedWindows()
+                        .map_or(Some(1), |windows| Some(windows.count()));
+                    self.begin(Stage::ClosingTab);
+                    later(close_last_window);
+                }
+            }
+            Stage::ClosingTab if self.docs.len() == 1 => {
+                self.walk.documents_after_close = Some(self.docs.len());
+                self.walk.stage = Stage::Done;
+                println!("{}", self.walk.to_json());
+                DispatchQueue::main().exec_async(|| quit(0));
+            }
+            _ => {}
+        }
+    }
+
+    fn begin(&mut self, stage: Stage) {
+        self.walk.stage = stage;
+        self.walk.started = Some(Instant::now());
+        run_after(STEP_LIMIT, move || {
+            let _ = with_app(|app| {
+                if app.walk.stage == stage {
+                    app.fail(&format!("{} did not finish in time", stage.name()));
+                }
+            });
+        });
+    }
+}
+
+/// Grid column 1 of display row 0 once a sort by field 0 in `direction` is
+/// committed and complete, and the first row is cached.
+fn sorted_first(app: &App, direction: SortDirection) -> Option<String> {
+    let doc = app.docs.first()?;
+    let sort = doc.sort.as_ref()?;
+    let committed = sort.committed?;
+    if sort.phase != SortPhase::Complete
+        || committed.column != 0
+        || committed.direction != direction
+    {
+        return None;
+    }
+    doc.grid.cell_text(0, 1)
+}
+
+fn later(step: impl FnOnce() + Send + 'static) {
+    DispatchQueue::main().exec_async(step);
+}
+
+struct Controls {
+    mtm: MainThreadMarker,
+    window: Retained<NSWindow>,
+    grid: Retained<GridView>,
+    find: Retained<NSSearchField>,
+    goto: Retained<NSTextField>,
+}
+
+fn controls() -> Option<Controls> {
+    with_app(|app| {
+        let doc = app.docs.first()?;
+        Some(Controls {
+            mtm: app.mtm,
+            window: doc.window.clone(),
+            grid: doc.grid.clone(),
+            find: doc.find.clone(),
+            goto: doc.goto.clone(),
+        })
+    })
+    .flatten()
+}
+
+fn fail_walk(message: &str) {
+    let _ = with_app(|app| app.fail(message));
+}
+
+/// A key press with Command, sent through the menu bar as `AppKit` sends one.
+fn command_key(controls: &Controls, key: &str) -> bool {
+    let key = NSString::from_str(key);
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::Command,
+        0.0,
+        controls.window.windowNumber(),
+        None,
+        &key,
+        &key,
+        false,
+        0,
+    );
+    let menu = NSApplication::sharedApplication(controls.mtm).mainMenu();
+    match (event, menu) {
+        (Some(event), Some(menu)) => menu.performKeyEquivalent(&event),
+        _ => false,
+    }
+}
+
+/// Types `text` into `field` and presses Return.
+fn submit(field: &NSTextField, text: &str) {
+    field.setStringValue(&NSString::from_str(text));
+    let target = field.target();
+    let target: Option<&AnyObject> = target.as_deref();
+    // SAFETY: the field's own action and target, set when the window was
+    // built; the action takes the sender.
+    #[allow(unsafe_code)]
+    unsafe {
+        field.sendAction_to(field.action(), target);
+    }
+}
+
+fn find_by_keyboard() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for find");
+    };
+    if !command_key(&controls, "f") {
+        return fail_walk("Cmd+F found no menu item");
+    }
+    let focused = controls.find.currentEditor().is_some();
+    let _ = with_app(|app| app.walk.find_focused = Some(focused));
+    let needle = format!("r{FIND_ROW}_c7");
+    submit(&controls.find, &needle);
+}
+
+/// A primary click on the header of grid column `column`.
+fn click_header(column: usize) {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for the header click");
+    };
+    controls.grid.scroll_to_row(0);
+    let Some(location) = controls.grid.header_point_in_window(column) else {
+        return fail_walk("the header has no such column");
+    };
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDown,
+        location,
+        NSEventModifierFlags::empty(),
+        0.0,
+        controls.window.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    );
+    match event {
+        Some(event) => controls.grid.mouseDown(&event),
+        None => fail_walk("could not make a mouse event"),
+    }
+}
+
+fn go_to_by_keyboard() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for go to row");
+    };
+    let _ = with_app(|app| {
+        if let Some(doc) = app.docs.first_mut() {
+            doc.active_row = None;
+        }
+    });
+    if !command_key(&controls, "l") {
+        return fail_walk("Cmd+L found no menu item");
+    }
+    submit(&controls.goto, &GO_TO_ROW.to_string());
+}
+
+fn open_second_file() {
+    let Some(path) = with_app(|app| app.second.clone()).flatten() else {
+        return fail_walk("the feature test needs a second file");
+    };
+    open_path(&path);
+}
+
+fn close_last_window() {
+    let Some(window) = with_app(|app| app.docs.last().map(|doc| doc.window.clone())).flatten()
+    else {
+        return fail_walk("no tab to close");
+    };
+    window.performClose(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Walk;
+
+    #[test]
+    fn an_unfinished_walk_is_one_json_line_with_nulls() {
+        let walk = Walk {
+            find_row: Some(500_000),
+            ascending_first: Some("r0_c1".to_owned()),
+            error: Some("go to row did not \"finish\"".to_owned()),
+            ..Walk::default()
+        };
+        assert_eq!(
+            walk.to_json(),
+            concat!(
+                "{\"schema\":\"leanrows.macos-features\",",
+                "\"find_focused\":null,\"find_row\":500000,\"find_us\":null,",
+                "\"ascending_first\":\"r0_c1\",\"descending_first\":null,",
+                "\"go_to_row_number\":null,",
+                "\"tabs_after_open\":null,\"documents_after_close\":null,",
+                "\"error\":\"go to row did not \\\"finish\\\"\"}"
+            )
+        );
+    }
+}

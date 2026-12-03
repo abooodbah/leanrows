@@ -7,10 +7,15 @@
 pub mod args;
 pub mod geometry;
 pub mod measure;
+pub mod sorting;
 pub mod viewport;
 
 #[cfg(target_os = "macos")]
 mod app;
+#[cfg(target_os = "macos")]
+mod doc;
+#[cfg(target_os = "macos")]
+mod features;
 #[cfg(target_os = "macos")]
 mod grid_view;
 #[cfg(target_os = "macos")]
