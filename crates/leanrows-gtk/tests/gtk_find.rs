@@ -163,6 +163,19 @@ impl App {
         })
     }
 
+    /// Checks that `holds` stays true for a second of Find reports.
+    fn stays(&mut self, what: &str, holds: impl Fn(&str) -> bool) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            let line = self.report()?;
+            if !holds(&line) {
+                return Err(format!("{what} did not hold: {line}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(), String> {
         let _ = writeln!(self.stdin);
         drop(self.stdin);
@@ -322,6 +335,13 @@ fn find_next_and_previous_move_through_the_matches_in_every_script() -> Result<(
     app.key("F3")?;
     let exact = app.until_row(1_500)?;
     assert!(text(&exact, "status").contains("exact case"), "{exact}");
+    // A match is shown once. Going elsewhere asks the worker for those
+    // rows, and its answer, which still names the match, leaves them shown.
+    app.run("goto 21", "goto")?;
+    app.until_row(20)?;
+    app.stays("the move away from the match", |line| {
+        count(line, "active_row") == 20
+    })?;
     app.run("match-case off", "match-case")?;
 
     // Japanese, Arabic and Hebrew text, as an input method commits it.
@@ -650,5 +670,10 @@ fn real_keys_reach_the_find_box_the_grid_and_an_input_method() -> Result<(), Str
         "ctrl",
     ])?;
     app.until("Ctrl+wheel", |line| count(line, "zoom") == 110)?;
+    // The wheel alone scrolls and leaves the zoom.
+    xdotool(&["click", "5"])?;
+    app.stays("the zoom after a plain wheel", |line| {
+        count(line, "zoom") == 110
+    })?;
     app.finish()
 }
