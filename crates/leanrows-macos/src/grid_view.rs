@@ -264,6 +264,44 @@ impl GridView {
             .map(|rows| (rows.first, rows.last))
     }
 
+    /// Dark samples in the body below the header, read back from the view's
+    /// own drawing at every second pixel. Cell text is drawn near black and
+    /// row numbers dark grey; the rules and the header band are light. A
+    /// body with no text has none. Used by `--measure-test`.
+    #[must_use]
+    pub fn body_ink_samples(&self) -> Option<u64> {
+        let bounds = self.bounds();
+        let rep = self.bitmapImageRepForCachingDisplayInRect(bounds)?;
+        self.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let (wide, high) = (rep.pixelsWide(), rep.pixelsHigh());
+        if rep.bitsPerSample() != 8 || !(3..=4).contains(&rep.samplesPerPixel()) || wide <= 0 {
+            return None;
+        }
+        let scale = f64::from(u32::try_from(high).ok()?) / bounds.size.height.max(1.0);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the header is a few dozen pixels high"
+        )]
+        let header = (self.header_height() * scale).ceil() as isize;
+        let mut pixel = [0_usize; 5];
+        let mut dark = 0_u64;
+        for y in (header..high).step_by(2) {
+            for x in (0..wide).step_by(2) {
+                // SAFETY: `pixel` holds five samples, more than the three or
+                // four this 8-bit representation has, and `x`, `y` are inside
+                // its pixel bounds.
+                #[allow(unsafe_code)]
+                unsafe {
+                    rep.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel).cast(), x, y);
+                }
+                if pixel[0] + pixel[1] + pixel[2] < 3 * 128 {
+                    dark += 1;
+                }
+            }
+        }
+        Some(dark)
+    }
+
     /// Puts `row` at the top of the body, or as near as the end allows.
     pub fn scroll_to_row(&self, row: u64) {
         let (_, body_height) = self.body_size();

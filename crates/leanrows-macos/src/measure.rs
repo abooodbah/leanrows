@@ -35,6 +35,9 @@ pub struct Measurement {
     pub row_jump_on_screen_us: Option<u64>,
     /// Frames drawn from the jump to that frame, that frame included.
     pub row_jump_frames: u32,
+    /// Dark samples in the body at the end, back at the top: zero means no
+    /// cell text was drawn.
+    pub body_ink_samples: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -57,6 +60,7 @@ impl Measurement {
             ("footprint_back_at_top", self.footprint_back_at_top),
             ("row_jump_draw_us", self.row_jump_draw_us),
             ("row_jump_on_screen_us", self.row_jump_on_screen_us),
+            ("body_ink_samples", self.body_ink_samples),
         ] {
             match value {
                 Some(value) => {

@@ -36,6 +36,7 @@ struct Run {
     row_jump_draw_us: u64,
     row_jump_on_screen_us: u64,
     row_jump_frames: u64,
+    body_ink_samples: u64,
 }
 
 /// The unsigned number after `"key":` in a one-line JSON object, or `None`
@@ -93,6 +94,7 @@ fn measure_once(path: &PathBuf) -> Result<Run, String> {
         row_jump_draw_us: need("row_jump_draw_us")?,
         row_jump_on_screen_us: need("row_jump_on_screen_us")?,
         row_jump_frames: need("row_jump_frames")?,
+        body_ink_samples: need("body_ink_samples")?,
     })
 }
 
@@ -121,7 +123,7 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
     for (index, run) in runs.iter().enumerate() {
         println!(
             "  run {}: window {}, first rows {}, index {}, footprint {} / {} / {}, \
-             row jump draw {} on screen {} in {} frames",
+             row jump draw {} on screen {} in {} frames, {} dark samples",
             index + 1,
             ms(run.window_visible_us),
             ms(run.first_rows_us),
@@ -132,6 +134,7 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
             ms(run.row_jump_draw_us),
             ms(run.row_jump_on_screen_us),
             run.row_jump_frames,
+            run.body_ink_samples,
         );
     }
     let draw = median_of(&runs, |run| run.row_jump_draw_us);
@@ -154,6 +157,9 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
                 "{name}: expected {rows} rows and {columns} columns, got {} and {}",
                 run.rows, run.data_columns
             ));
+        }
+        if run.body_ink_samples == 0 {
+            return Err(format!("{name}: the body was drawn with no cell text"));
         }
         if run.first_rows_us >= run.scan_complete_us {
             return Err(format!(

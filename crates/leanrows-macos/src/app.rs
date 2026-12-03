@@ -444,6 +444,7 @@ impl App {
     }
 
     fn finish(&mut self) {
+        self.measurement.body_ink_samples = self.grid.body_ink_samples();
         self.measurement.rows = self.rows;
         self.measurement.data_columns = self.data_columns;
         println!("{}", self.measurement.to_json());
