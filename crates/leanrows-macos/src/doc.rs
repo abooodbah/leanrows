@@ -68,6 +68,10 @@ pub struct Doc {
     pub query_text: Option<String>,
     /// The display row the last find or go-to landed on.
     pub active_row: Option<u64>,
+    /// The find match last scrolled to: query serial, hit and display row.
+    /// Every event repeats the current match; it is revealed only when it
+    /// changes, as on Windows.
+    revealed_match: Option<(u64, u64, u64)>,
     pub last_error: Option<String>,
 }
 
@@ -159,7 +163,7 @@ impl Doc {
                 NSSize::new(GOTO_WIDTH, FIELD_HEIGHT),
             ),
         );
-        goto.setPlaceholderString(Some(&NSString::from_str(strings().goto_label)));
+        goto.setPlaceholderString(Some(&NSString::from_str(&field_cue(strings().goto_label))));
         goto.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
         );
@@ -205,6 +209,7 @@ impl Doc {
             query_serial: None,
             query_text: None,
             active_row: None,
+            revealed_match: None,
             last_error: None,
         }
     }
@@ -242,6 +247,7 @@ impl Doc {
         self.query_serial = None;
         self.query_text = None;
         self.active_row = None;
+        self.revealed_match = None;
         self.grid.set_shape(0, 0);
         self.grid.set_cache(Arc::default());
         self.grid.set_sort(None);
@@ -293,8 +299,16 @@ impl Doc {
         if let Some(query) = &event.query {
             self.apply_query(query.clone());
         }
-        if let Some(rank) = event.query_rank.or(event.reveal_rank) {
+        // A go-to answer is sent once; the current find match is repeated
+        // in every event and revealed only when it changes.
+        if let Some(rank) = event.reveal_rank {
             self.reveal(rank);
+        }
+        if let Some(found) = self.match_to_reveal(event)
+            && self.revealed_match != Some(found)
+        {
+            self.revealed_match = Some(found);
+            self.reveal(found.2);
         }
         if self.sort.is_none() && self.query.is_none() {
             self.set_status(&self.rows_status());
@@ -311,7 +325,29 @@ impl Doc {
         }
     }
 
+    /// The current find match, if this event shows one for the running
+    /// query, as the Windows app's `query_match_to_reveal`.
+    fn match_to_reveal(&self, event: &WorkerEvent) -> Option<(u64, u64, u64)> {
+        let query = event.query.as_ref()?;
+        if Some(query.query_serial) != self.query_serial
+            || query.phase != WorkerQueryPhase::MatchReady
+        {
+            return None;
+        }
+        let row = event.query_rank.or(query.active_row)?;
+        Some((query.query_serial, query.active_hit_index?, row))
+    }
+
     fn apply_sort(&mut self, sort: WorkerSortState) {
+        // A new order moves every row: the mark and the last match go, and
+        // the view starts at the top, as on Windows.
+        let previous = self.sort.as_ref().and_then(|sort| sort.committed);
+        if sort.phase == SortPhase::Complete && sort.committed != previous {
+            self.active_row = None;
+            self.revealed_match = None;
+            self.grid.set_active_row(None);
+            self.grid.scroll_to_row(0);
+        }
         let text = if let Some(error) = &sort.error {
             translate_message(error)
         } else {
@@ -479,4 +515,15 @@ impl Doc {
             self.window.makeFirstResponder(Some(&self.grid));
         }
     }
+}
+
+/// A Windows field label as a placeholder: without the access-key
+/// ampersand and the closing colon, so `&Row number (1-based):` reads
+/// `Row number (1-based)`.
+fn field_cue(label: &str) -> String {
+    label
+        .replace('&', "")
+        .trim_end_matches([':', '：'])
+        .trim_end()
+        .to_owned()
 }
