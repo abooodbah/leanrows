@@ -1,0 +1,123 @@
+//! Helpers for the tests that run the release binary on an X display.
+
+#![allow(dead_code, reason = "each test file uses a different part")]
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The binary under test, built by Cargo for this test target.
+pub const BINARY: &str = env!("CARGO_BIN_EXE_leanrows-gtk");
+
+/// The longest one launch may take before the test kills it.
+pub const RUN_TIMEOUT: Duration = Duration::from_mins(3);
+
+/// What one launch printed and how it exited.
+pub struct Output {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// A committed fixture, as an absolute path without `..`, the form GTK
+/// gives a file handed over from another launch.
+pub fn committed_fixture(relative: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(relative);
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// Runs the binary with `arguments`, killing it after [`RUN_TIMEOUT`].
+pub fn run(arguments: &[&std::ffi::OsStr]) -> Result<Output, String> {
+    let child = Command::new(BINARY)
+        .args(arguments)
+        .env_remove("GSK_RENDERER")
+        .env_remove("GDK_DEBUG")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot start {BINARY}: {error}"))?;
+    wait_with_timeout(child, RUN_TIMEOUT)
+}
+
+/// Waits for `child`, killing it after `limit`.
+pub fn wait_with_timeout(mut child: Child, limit: Duration) -> Result<Output, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = String::new();
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                return Ok(Output {
+                    success: status.success(),
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "the launch did not exit within {} s",
+                    limit.as_secs()
+                ));
+            }
+            Err(error) => return Err(format!("waiting for the launch failed: {error}")),
+        }
+    }
+}
+
+/// The last line of `stdout` that starts with `{`.
+pub fn json_line(stdout: &str) -> Option<&str> {
+    stdout.lines().rev().find(|line| line.starts_with('{'))
+}
+
+/// The unsigned number after `"key":` in a flat JSON line.
+pub fn number(line: &str, key: &str) -> Option<u64> {
+    let start = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let digits: String = line[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// The boolean after `"key":` in a flat JSON line.
+pub fn boolean(line: &str, key: &str) -> Option<bool> {
+    let start = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &line[start..];
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The string after `"key":` in a flat JSON line, without unescaping.
+pub fn string<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let start = line.find(&format!("\"{key}\":\""))? + key.len() + 4;
+    let rest = &line[start..];
+    let mut escaped = false;
+    for (index, character) in rest.char_indices() {
+        match character {
+            '\\' if !escaped => escaped = true,
+            '"' if !escaped => return Some(&rest[..index]),
+            _ => escaped = false,
+        }
+    }
+    None
+}

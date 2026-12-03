@@ -1,0 +1,23 @@
+[package]
+name = "leanrows-gtk"
+description = "GTK 4 window and grid for LeanRows on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "leanrows-gtk"
+path = "src/main.rs"
+
+[dependencies]
+leanrows-shell = { path = "../leanrows-shell" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.11.5", features = ["v4_12"] }
+leanrows-linux-bootstrap = { path = "../leanrows-linux-bootstrap" }
+
+[lints]
+workspace = true
