@@ -560,6 +560,16 @@ impl Shell {
                     self.activate_tab(id, true);
                 }
             }
+            // Bound by the next commit.
+            Command::Find
+            | Command::FindNext
+            | Command::FindPrevious
+            | Command::GoTo
+            | Command::Reload
+            | Command::Copy
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ZoomReset => {}
         }
     }
 

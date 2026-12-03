@@ -36,6 +36,13 @@ impl Shortcut {
         }
     }
 
+    /// Whether the row names keys, the same in every language, rather
+    /// than a gesture in words.
+    #[must_use]
+    pub const fn names_keys(&self) -> bool {
+        matches!(self.keys, Keys::Name(_))
+    }
+
     #[must_use]
     pub fn action(&self, strings: &Strings) -> &'static str {
         (self.action)(strings)

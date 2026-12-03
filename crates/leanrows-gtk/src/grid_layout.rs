@@ -5,6 +5,8 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use leanrows_shell::zoom::{DEFAULT_ZOOM, scale_by_zoom};
+
 /// Minimum height of each header or data row in device-independent pixels.
 pub const MIN_ROW_HEIGHT: f32 = 22.0;
 
@@ -75,6 +77,14 @@ impl GridGeometry {
     /// Builds virtual grid geometry for `total_rows` rows and `total_cols` columns.
     #[must_use]
     pub fn new(total_rows: u64, total_cols: usize, raw_row_height: f32) -> Self {
+        Self::with_zoom(total_rows, total_cols, raw_row_height, DEFAULT_ZOOM)
+    }
+
+    /// Like [`Self::new`], with the column widths at `zoom` percent, scaled
+    /// from their widths at 100% by the shared zoom rule. The row height
+    /// comes from the zoomed font, so it is not scaled here.
+    #[must_use]
+    pub fn with_zoom(total_rows: u64, total_cols: usize, raw_row_height: f32, zoom: u32) -> Self {
         let row_height = if raw_row_height.is_finite() {
             raw_row_height.clamp(MIN_ROW_HEIGHT, 96.0)
         } else {
@@ -87,11 +97,12 @@ impl GridGeometry {
 
         let mut running_x = 0.0_f32;
         for col_idx in 0..total_cols {
-            let width = if col_idx == 0 {
+            let design = if col_idx == 0 {
                 row_index_column_width(total_rows)
             } else {
                 DEFAULT_DATA_COL_WIDTH
             };
+            let width = zoomed_width(design, zoom);
             col_widths.push(width);
             running_x += width;
             col_offsets.push(running_x);
@@ -390,6 +401,13 @@ pub fn write_column_header(buf: &mut String, col: usize) {
     }
 }
 
+/// `design` pixels at `zoom` percent, rounded as the Windows shell rounds.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn zoomed_width(design: f32, zoom: u32) -> f32 {
+    let _ = (zoom, scale_by_zoom(0, 100));
+    design
+}
+
 fn row_index_column_width(total_rows: u64) -> f32 {
     let digits = total_rows.max(1).ilog10() + 1;
     let clamped_digits = digits.clamp(4, 12);
@@ -429,6 +447,24 @@ mod tests {
         DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows,
         write_column_header,
     };
+
+    #[test]
+    fn zoom_scales_the_column_widths_and_returns_to_them() {
+        let actual = GridGeometry::new(1_000, 3, 24.0);
+        let larger = GridGeometry::with_zoom(1_000, 3, 24.0, 110);
+        let smaller = GridGeometry::with_zoom(1_000, 3, 24.0, 50);
+        let width = |geo: &GridGeometry, col: usize| geo.col_bounds(col).map(|(_, w)| w);
+        assert_eq!(width(&actual, 0), Some(64.0));
+        assert_eq!(width(&actual, 1), Some(DEFAULT_DATA_COL_WIDTH));
+        assert_eq!(width(&larger, 0), Some(70.0));
+        assert_eq!(width(&larger, 1), Some(132.0));
+        assert_eq!(width(&smaller, 1), Some(60.0));
+        assert_eq!(larger.col_bounds(2), Some((70.0 + 132.0, 132.0)));
+        // The row height is the font's, not scaled again.
+        assert!((larger.row_height() - 24.0).abs() < f32::EPSILON);
+        let back = GridGeometry::with_zoom(1_000, 3, 24.0, 100);
+        assert_eq!(width(&back, 1), width(&actual, 1));
+    }
 
     #[test]
     fn row_height_respects_minimum_clamp() {

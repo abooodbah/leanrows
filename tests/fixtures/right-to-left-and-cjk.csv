@@ -1,0 +1,7 @@
+script,short,long,blank
+Arabic,مرحبا,هذا نص عربي طويل جدا لا يتسع في خلية واحدة من الجدول,
+Hebrew,שלום,זהו טקסט ארוך בעברית שאינו נכנס בתא אחד של הטבלה,
+Japanese,東京,これはひとつのセルに収まらない長い日本語の文章です,
+Chinese,北京,这是一个放不进一个单元格的很长的中文句子,
+Latin,hello,This is a long English sentence that does not fit in one cell,
+Mixed,abc שלום,مرحبا abc,

@@ -157,6 +157,17 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Find, go to row, copy, zoom, and right-to-left and CJK cells
+        if: success() || failure()
+        run: |
+          # xclip reads Copy back from the X clipboard. fonts-noto-cjk draws
+          # the Japanese and Chinese cells, as on an Ubuntu desktop. Both go
+          # in after the budget steps, so those measure what they did before.
+          sudo apt-get install -y --no-install-recommends xclip fonts-noto-cjk
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_find -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Bundled icons match their drawing script
         if: success() || failure()
         run: python3 crates/leanrows-gtk/icons/draw_icons.py --check
