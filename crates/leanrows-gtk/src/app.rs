@@ -21,10 +21,12 @@ use leanrows_shell::platform::portable_platform;
 use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
 
 use crate::args::{Mode, USAGE, parse_arguments};
+use crate::budget::DisplayBackend;
 use crate::frame::FrameRecord;
 use crate::grid_layout::format_accessible_cell_label;
 use crate::grid_widget::GridView;
-use crate::memory::current_pss_bytes;
+use crate::icons::{SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
+use crate::memory::{current_pss_bytes, svg_loader_mapped};
 use crate::smoke::{
     MAX_DOCUMENT_SMOKE_JSON_BYTES, ShellChecks, document_smoke_json, escape_json, event_is_usable,
     evidence_from_event, required_row_zero_columns,
@@ -171,6 +173,21 @@ enum Stage {
     Done,
 }
 
+/// Whether an SVG loader was mapped at each PSS reading.
+#[derive(Default)]
+struct SvgLoaderSeen {
+    after_first_paint: bool,
+    after_jumps: bool,
+}
+
+/// The PSS right before and right after `trim_heap`, and whether an SVG
+/// loader is mapped at that point.
+struct TrimReading {
+    before: u64,
+    after: u64,
+    svg_loader: bool,
+}
+
 #[derive(Default)]
 struct Probe {
     stage: Stage,
@@ -189,6 +206,7 @@ struct Probe {
     column_jump_frames: u64,
     pss_before_scroll_back_trim: u64,
     pss_after_scroll_back: u64,
+    svg_loader: SvgLoaderSeen,
     renderer_name: String,
     /// When the frame being drawn started painting (the frame clock's
     /// before-paint).
@@ -537,18 +555,15 @@ impl Shell {
                     .latest
                     .as_ref()
                     .is_some_and(|event| event.progress.complete);
-                let first_paint = current_pss_bytes();
-                let _ = trim_heap();
-                let after_trim = current_pss_bytes();
-                let (Ok(first_paint), Ok(after_trim)) = (first_paint, after_trim) else {
-                    self.fail("PSS could not be read");
+                let Some(reading) = self.read_around_trim() else {
                     return;
                 };
                 let mut probe = self.probe.borrow_mut();
+                probe.svg_loader.after_first_paint = reading.svg_loader;
                 probe.first_rows = Some(elapsed);
                 probe.complete_at_first_rows = complete;
-                probe.pss_first_paint = first_paint;
-                probe.pss_after_trim = after_trim;
+                probe.pss_first_paint = reading.before;
+                probe.pss_after_trim = reading.after;
                 probe.stage = Stage::ScanComplete;
                 let scan_done = probe.scan_complete.is_some();
                 drop(probe);
@@ -593,20 +608,45 @@ impl Shell {
                 if !frame.shows_top() {
                     return;
                 }
-                let before_trim = current_pss_bytes();
-                let _ = trim_heap();
-                let after_trim = current_pss_bytes();
-                let (Ok(before_trim), Ok(after_trim)) = (before_trim, after_trim) else {
-                    self.fail("PSS could not be read");
+                let Some(reading) = self.read_around_trim() else {
                     return;
                 };
                 let mut probe = self.probe.borrow_mut();
-                probe.pss_before_scroll_back_trim = before_trim;
-                probe.pss_after_scroll_back = after_trim;
+                probe.svg_loader.after_jumps = reading.svg_loader;
+                probe.pss_before_scroll_back_trim = reading.before;
+                probe.pss_after_scroll_back = reading.after;
                 drop(probe);
                 self.probe.borrow_mut().stage = Stage::Done;
-                self.print_measurement(grid);
+                let Some(window) = self.window.borrow().clone() else {
+                    self.fail("the window is gone");
+                    return;
+                };
+                self.print_measurement(grid, &window);
                 self.app.quit();
+            }
+        }
+    }
+
+    /// Reads PSS, trims the heap, reads PSS again and checks the mappings
+    /// for an SVG loader. Fails the measurement when any of them cannot be
+    /// read.
+    fn read_around_trim(&self) -> Option<TrimReading> {
+        let before = current_pss_bytes();
+        let _ = trim_heap();
+        let after = current_pss_bytes();
+        let (Ok(before), Ok(after)) = (before, after) else {
+            self.fail("PSS could not be read");
+            return None;
+        };
+        match svg_loader_mapped() {
+            Ok(svg_loader) => Some(TrimReading {
+                before,
+                after,
+                svg_loader,
+            }),
+            Err(error) => {
+                self.fail(&error);
+                None
             }
         }
     }
@@ -652,7 +692,12 @@ impl Shell {
         });
     }
 
-    fn print_measurement(&self, grid: &GridView) {
+    fn print_measurement(&self, grid: &GridView, window: &gtk4::ApplicationWindow) {
+        let display = WidgetExt::display(window);
+        let backend = DisplayBackend::from_display_type(display.type_().name())
+            .map_or("other", DisplayBackend::as_str);
+        let client_decorated = window.has_css_class("csd") || window.has_css_class("solid-csd");
+        let icons = title_bar_icon_report(&display);
         let probe = self.probe.borrow();
         let micros = |value: Option<Duration>| {
             value.map_or(0, |duration| {
@@ -661,7 +706,7 @@ impl Shell {
         };
         let (rows, cols) = grid.shape();
         println!(
-            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{}}}",
+            "{{\"schema\":\"leanrows.gtk-measure\",\"version\":1,\"renderer\":\"{}\",\"renderer_mode\":\"{}\",\"renderer_env_applied\":{},\"rows\":{rows},\"columns\":{cols},\"first_rows_us\":{},\"scan_complete_us\":{},\"scan_complete_at_first_rows\":{},\"pss_first_paint_bytes\":{},\"pss_after_trim_bytes\":{},\"row_jump_us\":{},\"row_jump_frames\":{},\"row_jump_moved\":{},\"column_jump_us\":{},\"column_jump_frames\":{},\"column_jump_moved\":{},\"pss_before_scroll_back_trim_bytes\":{},\"pss_after_scroll_back_bytes\":{},\"row_jump_cache_us\":{},\"row_jump_paint_us\":{},\"column_jump_paint_us\":{},\"display_backend\":\"{backend}\",\"client_decorated\":{client_decorated},\"svg_loader_after_first_paint\":{},\"svg_loader_after_jumps\":{},\"title_bar_icons\":\"{}\",\"title_bar_icons_symbolic\":{}}}",
             escape_json(&probe.renderer_name),
             self.renderer.mode.as_str(),
             self.renderer.applied,
@@ -681,6 +726,10 @@ impl Shell {
             micros(probe.row_jump_cache),
             micros(probe.row_jump_paint),
             micros(probe.column_jump_paint),
+            probe.svg_loader.after_first_paint,
+            probe.svg_loader.after_jumps,
+            escape_json(&icons.uris.join(" ")),
+            icons.all_symbolic,
         );
     }
 
@@ -689,4 +738,38 @@ impl Shell {
         self.exit_code.set(1);
         self.app.quit();
     }
+}
+
+/// What the window's icon theme resolves the title-bar icons to.
+struct IconReport {
+    /// One URI per icon and scale, in [`TITLE_BAR_ICONS`] then [`SCALES`]
+    /// order; `none` when the lookup has no file.
+    uris: Vec<String>,
+    /// Whether GTK takes every one of them as a symbolic icon it recolors.
+    all_symbolic: bool,
+}
+
+fn title_bar_icon_report(display: &gtk4::gdk::Display) -> IconReport {
+    let theme = gtk4::IconTheme::for_display(display);
+    let size = i32::try_from(SYMBOLIC_SIZE).unwrap_or(i32::MAX);
+    let mut uris = Vec::new();
+    let mut all_symbolic = true;
+    for name in TITLE_BAR_ICONS {
+        for scale in SCALES {
+            let icon = theme.lookup_icon(
+                name,
+                &[],
+                size,
+                i32::try_from(scale).unwrap_or(i32::MAX),
+                gtk4::TextDirection::Ltr,
+                gtk4::IconLookupFlags::empty(),
+            );
+            all_symbolic &= icon.is_symbolic();
+            uris.push(
+                icon.file()
+                    .map_or_else(|| String::from("none"), |file| file.uri().to_string()),
+            );
+        }
+    }
+    IconReport { uris, all_symbolic }
 }

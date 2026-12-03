@@ -90,7 +90,9 @@ jobs:
       - name: Install GTK 4, Xvfb and D-Bus
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11
+          # librsvg2-common is the gdk-pixbuf SVG loader a desktop has; the
+          # budget test checks that it is never loaded.
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11 librsvg2-common
           pkg-config --modversion gtk4
 
       - name: Install the pinned Rust toolchain
@@ -114,37 +116,7 @@ jobs:
       - name: Write the large fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/fixtures"
-          cat > "$RUNNER_TEMP/write_fixtures.py" <<'PY'
-          import os
-          import sys
-
-          out_dir = sys.argv[1]
-
-          # The 10M-row fixture benchmark.yml writes:
-          # D9((row*97+13)%N),row-D9(row) with CRLF, 250,000,000 bytes.
-          n = 10_000_000
-          with open(os.path.join(out_dir, "shuffled-10000000.csv"), "wb", buffering=1 << 20) as out:
-              rows = []
-              for row in range(n):
-                  rows.append(b"%09d,row-%09d\r\n" % ((row * 97 + 13) % n, row))
-                  if len(rows) == 100_000:
-                      out.write(b"".join(rows))
-                      rows = []
-              out.write(b"".join(rows))
-
-          # 1,000,000 rows of 63 fields, r<row>_c<column>, CRLF: 64 columns
-          # with the row number.
-          with open(os.path.join(out_dir, "wide_1m_64cols.csv"), "wb", buffering=1 << 20) as out:
-              rows = []
-              for row in range(1_000_000):
-                  prefix = b"r%d_c" % row
-                  rows.append(b",".join(prefix + b"%d" % column for column in range(63)) + b"\r\n")
-                  if len(rows) == 20_000:
-                      out.write(b"".join(rows))
-                      rows = []
-              out.write(b"".join(rows))
-          PY
-          python3 "$RUNNER_TEMP/write_fixtures.py" "$RUNNER_TEMP/fixtures"
+          python3 .github/scripts/write_gtk_fixtures.py "$RUNNER_TEMP/fixtures"
           ls -l "$RUNNER_TEMP/fixtures"
           sha256sum "$RUNNER_TEMP/fixtures/shuffled-10000000.csv"
 
@@ -152,7 +124,68 @@ jobs:
         if: success() || failure()
         env:
           LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
+          LEANROWS_GTK_BACKEND: x11
+          LEANROWS_GTK_COMPOSITOR: Xvfb, no window manager
+          LEANROWS_GTK_CLIENT_DECORATED: "false"
         run: |
           timeout 1500 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget -- \
             --ignored --test-threads=1 --nocapture
+
+      - name: Bundled icons match their drawing script
+        if: success() || failure()
+        run: python3 crates/leanrows-gtk/icons/draw_icons.py --check
+
+  wayland:
+    name: GTK budget under Wayland (${{ matrix.compositor }}, ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compositor: gnome
+            package: mutter
+            client_decorated: "true"
+          - compositor: kde
+            package: kwin-wayland
+            client_decorated: "false"
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, D-Bus and the compositor
+        run: |
+          sudo apt-get update
+          # librsvg2-common is the gdk-pixbuf SVG loader a desktop has; the
+          # budget test checks that it is never loaded.
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev dbus-x11 librsvg2-common ${{ matrix.package }}
+          pkg-config --modversion gtk4
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Build the release binary and its display tests
+        run: cargo +1.97.1 test --release --locked -p leanrows-gtk --no-run
+
+      - name: Write the large fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          python3 .github/scripts/write_gtk_fixtures.py "$RUNNER_TEMP/fixtures"
+          ls -l "$RUNNER_TEMP/fixtures"
+          sha256sum "$RUNNER_TEMP/fixtures/shuffled-10000000.csv"
+
+      - name: Memory and scroll budget under Wayland
+        env:
+          LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
+          LEANROWS_GTK_BACKEND: wayland
+          LEANROWS_GTK_CLIENT_DECORATED: ${{ matrix.client_decorated }}
+        run: |
+          timeout 1500 dbus-run-session -- bash .github/scripts/run_under_wayland.sh ${{ matrix.compositor }}             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_budget --             --ignored --test-threads=1 --nocapture

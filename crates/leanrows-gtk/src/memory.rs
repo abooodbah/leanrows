@@ -24,9 +24,59 @@ pub fn current_pss_bytes() -> Result<u64, String> {
     pss_bytes_from_rollup(&rollup).ok_or_else(|| String::from("smaps_rollup has no Pss line in kB"))
 }
 
+/// Whether a `/proc/<pid>/maps` text maps librsvg or a gdk-pixbuf SVG
+/// loader, the libraries a system SVG icon pulls in.
+#[must_use]
+pub fn svg_loader_in_maps(maps: &str) -> bool {
+    maps.lines().any(|line| {
+        let Some(path) = line.split_whitespace().nth(5) else {
+            return false;
+        };
+        let file = path.rsplit('/').next().unwrap_or(path);
+        file.starts_with("librsvg") || (path.contains("/gdk-pixbuf-2.0/") && file.contains("svg"))
+    })
+}
+
+/// Whether this process maps librsvg or a gdk-pixbuf SVG loader.
+///
+/// # Errors
+/// Returns an error when `/proc/self/maps` cannot be read.
+pub fn svg_loader_mapped() -> Result<bool, String> {
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .map_err(|error| format!("cannot read /proc/self/maps: {error}"))?;
+    Ok(svg_loader_in_maps(&maps))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pss_bytes_from_rollup;
+    use super::{pss_bytes_from_rollup, svg_loader_in_maps};
+
+    /// Lines of `/proc/<pid>/maps` from the GTK window under mutter on the
+    /// ubuntu-24.04 runner, with the SVG loader installed.
+    const SVG_LOADER: &str = "\
+7f2b5c000000-7f2b5c004000 r--p 00000000 08:01 4120 /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so
+7f2b5c200000-7f2b5c290000 r--p 00000000 08:01 4133 /usr/lib/x86_64-linux-gnu/librsvg-2.so.2.50.0
+";
+    const NO_SVG_LOADER: &str = "\
+7f2b5d000000-7f2b5d008000 r--p 00000000 08:01 3301 /usr/lib/x86_64-linux-gnu/libgdk_pixbuf-2.0.so.0.4200.10
+7f2b5d100000-7f2b5d1b8000 rw-s 00000000 00:01 77 /memfd:gdk-wayland (deleted)
+7f2b5d200000-7f2b5d201000 rw-p 00000000 00:00 0
+7f2b5d300000-7f2b5d400000 r--p 00000000 08:01 3400 /usr/lib/x86_64-linux-gnu/libxml2.so.2.9.14
+";
+
+    #[test]
+    fn librsvg_and_the_pixbuf_svg_loader_are_found() {
+        assert!(svg_loader_in_maps(SVG_LOADER));
+        for line in SVG_LOADER.lines() {
+            assert!(svg_loader_in_maps(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn gdk_pixbuf_itself_and_other_mappings_are_not_an_svg_loader() {
+        assert!(!svg_loader_in_maps(NO_SVG_LOADER));
+        assert!(!svg_loader_in_maps(""));
+    }
 
     /// The `smaps_rollup` layout, with Linux's field names. The values are
     /// examples, not a measurement.

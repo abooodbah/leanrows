@@ -1,14 +1,16 @@
 //! The GTK 4 window and grid for `LeanRows` on Linux.
 //!
 //! The modules that do not use GTK (arguments, grid layout, viewport
-//! requests, frame records, the smoke JSON, PSS reading and the budget
-//! rule) build on every target, so their tests run on Windows and macOS
-//! too. The window, the grid widget and the application are Linux only.
+//! requests, frame records, the smoke JSON, PSS and maps reading, the
+//! bundled icon names and the budget rule) build on every target, so their
+//! tests run on Windows and macOS too. The window, the grid widget and the
+//! application are Linux only.
 
 pub mod args;
 pub mod budget;
 pub mod frame;
 pub mod grid_layout;
+pub mod icons;
 pub mod memory;
 pub mod smoke;
 pub mod viewport;

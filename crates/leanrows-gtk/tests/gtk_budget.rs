@@ -1,6 +1,16 @@
-//! The X11 memory and scroll budget, measured by the release binary's
-//! `--measure-test` mode on the large generated fixtures: 5 runs per
-//! fixture, and the median must pass.
+//! The memory and scroll budget on X11 and under Wayland compositors,
+//! measured by the release binary's `--measure-test` mode on the large
+//! generated fixtures: 5 runs per fixture, and the median must pass.
+//!
+//! The job names its display in `LEANROWS_GTK_BACKEND` (`x11` or
+//! `wayland`) and the compositor with its version in
+//! `LEANROWS_GTK_COMPOSITOR`; every run must report that backend, and the
+//! backend sets the PSS limit. `LEANROWS_GTK_CLIENT_DECORATED` says whether
+//! GTK must draw the title bar itself there.
+//!
+//! On every run, after first paint and after the jumps, no SVG loader
+//! (librsvg or the gdk-pixbuf SVG loader) may be mapped, and the title-bar
+//! icons must resolve to the bundled PNG files at every scale.
 //!
 //! A scroll jump (to the last row, then to the last column) passes when the
 //! drawing work for the frame that shows the target fits in one 60 Hz frame
@@ -9,9 +19,9 @@
 //! wait for the next frame of the 60 Hz clock, so a jump that moves nothing
 //! already reads about 16.7 ms.
 //!
-//! These need an X display and the fixtures in `LEANROWS_GTK_FIXTURES`, so
+//! These need a display and the fixtures in `LEANROWS_GTK_FIXTURES`, so
 //! they are ignored in the ordinary test run. CI runs them under
-//! `xvfb-run` and `dbus-run-session`.
+//! `xvfb-run`, mutter and kwin, each with `dbus-run-session`.
 
 #![cfg(target_os = "linux")]
 
@@ -20,10 +30,11 @@ mod display;
 use std::path::{Path, PathBuf};
 
 use leanrows_gtk::budget::{
-    FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS, RUNS_PER_FIXTURE,
-    X11_PSS_BUDGET_BYTES, frame_work_within_budget, median, on_screen_within_budget,
-    pss_within_budget, trim_released_memory,
+    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
+    RUNS_PER_FIXTURE, frame_work_within_budget, median, on_screen_within_budget, pss_within_budget,
+    trim_released_memory,
 };
+use leanrows_gtk::icons::{SCALES, TITLE_BAR_ICONS, bundled_uri};
 
 /// One `leanrows.gtk-measure` line.
 struct Measurement {
@@ -43,6 +54,50 @@ struct Measurement {
     column_jump_paint_us: u64,
     pss_before_scroll_back_trim: u64,
     pss_after_scroll_back: u64,
+    client_decorated: bool,
+    svg_loader_after_first_paint: bool,
+    svg_loader_after_jumps: bool,
+    title_bar_icons: String,
+    title_bar_icons_symbolic: bool,
+}
+
+/// The display the job says it runs on.
+struct Display {
+    backend: DisplayBackend,
+    compositor: String,
+    client_decorated: Option<bool>,
+}
+
+fn job_display() -> Result<Display, String> {
+    let backend = std::env::var("LEANROWS_GTK_BACKEND").unwrap_or_default();
+    let backend = DisplayBackend::from_name(&backend).ok_or(format!(
+        "LEANROWS_GTK_BACKEND must be x11 or wayland, not {backend:?}"
+    ))?;
+    let compositor = std::env::var("LEANROWS_GTK_COMPOSITOR").unwrap_or_default();
+    if compositor.is_empty() {
+        return Err(String::from(
+            "LEANROWS_GTK_COMPOSITOR must name the compositor and its version",
+        ));
+    }
+    let client_decorated = match std::env::var("LEANROWS_GTK_CLIENT_DECORATED").as_deref() {
+        Ok("true") => Some(true),
+        Ok("false") => Some(false),
+        _ => None,
+    };
+    Ok(Display {
+        backend,
+        compositor,
+        client_decorated,
+    })
+}
+
+/// The title-bar icon URIs every run must report.
+fn bundled_icons() -> String {
+    TITLE_BAR_ICONS
+        .iter()
+        .flat_map(|name| SCALES.iter().map(|scale| bundled_uri(name, *scale)))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -50,7 +105,12 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(directory).join(name)
 }
 
-fn measure_once(path: &Path, rows: u64, columns: u64) -> Result<Measurement, String> {
+fn measure_once(
+    path: &Path,
+    rows: u64,
+    columns: u64,
+    display: &Display,
+) -> Result<Measurement, String> {
     let output = display::run(&["--measure-test".as_ref(), path.as_os_str()])?;
     if !output.success {
         return Err(format!(
@@ -77,6 +137,10 @@ fn measure_once(path: &Path, rows: u64, columns: u64) -> Result<Measurement, Str
             "expected {rows} rows and {columns} columns: {line}"
         ));
     }
+    let backend = display.backend.as_str();
+    if display::string(line, "display_backend") != Some(backend) {
+        return Err(format!("not measured on {backend}: {line}"));
+    }
     Ok(Measurement {
         first_rows_us: field("first_rows_us")?,
         scan_complete_us: field("scan_complete_us")?,
@@ -94,6 +158,13 @@ fn measure_once(path: &Path, rows: u64, columns: u64) -> Result<Measurement, Str
         column_jump_paint_us: field("column_jump_paint_us")?,
         pss_before_scroll_back_trim: field("pss_before_scroll_back_trim_bytes")?,
         pss_after_scroll_back: field("pss_after_scroll_back_bytes")?,
+        client_decorated: flag("client_decorated")?,
+        svg_loader_after_first_paint: flag("svg_loader_after_first_paint")?,
+        svg_loader_after_jumps: flag("svg_loader_after_jumps")?,
+        title_bar_icons: display::string(line, "title_bar_icons")
+            .ok_or("title_bar_icons is missing")?
+            .to_owned(),
+        title_bar_icons_symbolic: flag("title_bar_icons_symbolic")?,
     })
 }
 
@@ -131,21 +202,22 @@ fn check_fixture(
     columns: u64,
     column_jump_moves: bool,
 ) -> Result<Vec<Measurement>, String> {
+    let display = job_display()?;
     let path = fixture(name);
     let mut runs = Vec::new();
     for run in 1..=RUNS_PER_FIXTURE {
         runs.push(
-            measure_once(&path, rows, columns)
+            measure_once(&path, rows, columns, &display)
                 .map_err(|error| format!("{name} run {run}: {error}"))?,
         );
     }
-    print_runs(name, rows, columns, &runs);
-    assert_budget(name, &runs, column_jump_moves);
+    print_runs(name, rows, columns, &runs, &display);
+    assert_budget(name, &runs, column_jump_moves, &display);
     Ok(runs)
 }
 
 /// Prints every run and the medians, gated or not.
-fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement]) {
+fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement], display: &Display) {
     let collect = |field: fn(&Measurement) -> u64| runs.iter().map(field).collect::<Vec<_>>();
     let first_rows = collect(|m| m.first_rows_us);
     let scan_complete = collect(|m| m.scan_complete_us);
@@ -162,6 +234,34 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement]) {
     let pss_back = collect(|m| m.pss_after_scroll_back);
 
     println!("== {name}: {rows} rows x {columns} columns, {RUNS_PER_FIXTURE} runs ==");
+    println!(
+        "display: {} under {}; title bar drawn by GTK: {}",
+        display.backend.as_str(),
+        display.compositor,
+        runs.iter()
+            .map(|m| m.client_decorated.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let bundled = bundled_icons();
+    println!(
+        "title-bar icons from the bundle: {}",
+        runs.iter()
+            .map(|m| (m.title_bar_icons == bundled && m.title_bar_icons_symbolic).to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "SVG loader mapped after first paint: {}; after the jumps: {}",
+        runs.iter()
+            .map(|m| m.svg_loader_after_first_paint.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        runs.iter()
+            .map(|m| m.svg_loader_after_jumps.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     for (run, m) in runs.iter().enumerate() {
         println!(
             "run {}: first rows at {}, scan complete at {}",
@@ -202,14 +302,15 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement]) {
     }
     println!(
         "budget: PSS {} or less; drawing work {} or less; on screen within {}",
-        mib(X11_PSS_BUDGET_BYTES),
+        mib(display.backend.pss_budget_bytes()),
         ms(FRAME_WORK_BUDGET_MICROS),
         ms(ON_SCREEN_BUDGET_MICROS)
     );
 }
 
-/// Checks the medians against the X11 budget.
-fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool) {
+/// Checks the medians against the backend's budget, and every run for SVG
+/// loaders and the title bar.
+fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, display: &Display) {
     let collect = |field: fn(&Measurement) -> u64| runs.iter().map(field).collect::<Vec<_>>();
     let pss_first_paint = collect(|m| m.pss_first_paint);
     let pss_after_trim = collect(|m| m.pss_after_trim);
@@ -220,21 +321,50 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool) {
     let pss_before_back_trim = collect(|m| m.pss_before_scroll_back_trim);
     let pss_back = collect(|m| m.pss_after_scroll_back);
 
-    // Both PSS readings must be taken after a trim that gave memory back.
+    let limit = display.backend.pss_budget_bytes();
+
+    assert!(
+        runs.iter().all(|m| !m.svg_loader_after_first_paint),
+        "{name}: an SVG loader is mapped after first paint"
+    );
+    assert!(
+        runs.iter().all(|m| !m.svg_loader_after_jumps),
+        "{name}: an SVG loader is mapped after the jumps"
+    );
+    let bundled = bundled_icons();
+    assert!(
+        runs.iter().all(|m| m.title_bar_icons == bundled),
+        "{name}: the title-bar icons do not resolve to the bundled files: {}",
+        runs.first().map_or("", |m| m.title_bar_icons.as_str())
+    );
+    assert!(
+        runs.iter().all(|m| m.title_bar_icons_symbolic),
+        "{name}: the title-bar icons are not all symbolic"
+    );
+    if let Some(expected) = display.client_decorated {
+        assert!(
+            runs.iter().all(|m| m.client_decorated == expected),
+            "{name}: GTK should draw the title bar under {}: {expected}",
+            display.compositor
+        );
+    }
+    // The PSS readings must be taken after a trim that gave memory back.
     assert!(
         trim_released_memory(&pss_first_paint, &pss_after_trim),
         "{name}: trim_heap after first paint gave back less than {MIN_TRIM_RELEASE_BYTES} bytes"
     );
+    if display.backend.gates_trim_after_jumps() {
+        assert!(
+            trim_released_memory(&pss_before_back_trim, &pss_back),
+            "{name}: trim_heap after the jumps gave back less than {MIN_TRIM_RELEASE_BYTES} bytes"
+        );
+    }
     assert!(
-        trim_released_memory(&pss_before_back_trim, &pss_back),
-        "{name}: trim_heap after the jumps gave back less than {MIN_TRIM_RELEASE_BYTES} bytes"
-    );
-    assert!(
-        pss_within_budget(&pss_after_trim),
+        pss_within_budget(&pss_after_trim, limit),
         "{name}: median PSS after first paint and trim_heap is over the budget"
     );
     assert!(
-        pss_within_budget(&pss_back),
+        pss_within_budget(&pss_back, limit),
         "{name}: median PSS after the jumps and back at the top is over the budget"
     );
     assert!(
@@ -265,7 +395,7 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool) {
 }
 
 #[test]
-#[ignore = "needs an X display and LEANROWS_GTK_FIXTURES; CI runs it under xvfb-run"]
+#[ignore = "needs a display and LEANROWS_GTK_FIXTURES; CI runs it under Xvfb, mutter and kwin"]
 fn ten_million_rows_show_first_rows_before_the_scan_ends_and_meet_the_budget() -> Result<(), String>
 {
     // 3 columns fit in the window, so the column jump has nothing to scroll.
@@ -282,7 +412,7 @@ fn ten_million_rows_show_first_rows_before_the_scan_ends_and_meet_the_budget() -
 }
 
 #[test]
-#[ignore = "needs an X display and LEANROWS_GTK_FIXTURES; CI runs it under xvfb-run"]
+#[ignore = "needs a display and LEANROWS_GTK_FIXTURES; CI runs it under Xvfb, mutter and kwin"]
 fn one_million_rows_by_64_columns_meet_the_budget() -> Result<(), String> {
     check_fixture("wide_1m_64cols.csv", 1_000_000, 64, true).map(|_| ())
 }
