@@ -7,6 +7,7 @@ pub mod accessibility;
 pub mod chrome;
 pub mod columns;
 pub mod document_engine;
+pub mod find;
 pub mod localization;
 pub mod mailbox;
 pub mod model;

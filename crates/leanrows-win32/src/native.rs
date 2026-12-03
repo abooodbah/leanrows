@@ -104,6 +104,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, PWSTR, w};
 
 use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text, progress_percent};
+use leanrows_shell::find::{
+    ActiveFind, MAX_COPY_BYTES, MAX_COPY_ROWS, MAX_FIND_UTF16_UNITS, RevealedMatch,
+    failure_requires_reload, find_requested, parse_one_based_row, query_match_to_reveal,
+    query_mode_description, query_status,
+};
 use leanrows_shell::tabs::{MAX_OPEN_TABS, is_supported_document_path};
 
 use self::accessibility::{
@@ -116,10 +121,7 @@ use crate::columns::HiddenColumns;
 use crate::document_engine::{
     DocumentEncoding, DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout,
 };
-use crate::worker::{
-    QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerQueryPhase, WorkerQueryState,
-    WorkerResult, WorkerSheets,
-};
+use crate::worker::{QueryDirection, Worker, WorkerEvent, WorkerPhase, WorkerResult, WorkerSheets};
 use crate::{
     DocumentSmokeColumnKind, DocumentSmokeEvidence, ImmutableRowCache, ShellError, ShellOptions,
     ShellOutcome, SlidingRowWindow,
@@ -174,10 +176,7 @@ const IDD_GOTO_ROW: usize = 201;
 const IDC_GOTO_ROW_EDIT: i32 = 1001;
 /// The label above the row number, given an ID so it can be relabelled.
 const IDC_GOTO_ROW_LABEL: i32 = 1002;
-const MAX_COPY_ROWS: usize = 4_096;
-const MAX_COPY_BYTES: usize = 1_024 * 1_024;
 const MAX_COPY_UTF16_UNITS: usize = MAX_COPY_BYTES / size_of::<u16>();
-const MAX_FIND_UTF16_UNITS: usize = 1_024;
 const IDLE_FILE_NAME: &str = "LeanRows";
 const WINDOW_CLASS_NAME: PCWSTR = w!("LeanRows.NativeWindow");
 const FIRST_TAB_ID: usize = 1;
@@ -357,20 +356,6 @@ fn failed(template: &str, error: &dyn std::fmt::Display) -> String {
 struct GoToDialogState {
     initial_row: u64,
     selected_row: Option<u64>,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct ActiveFind {
-    query_serial: u64,
-    needle: Vec<u8>,
-    case_sensitive: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RevealedMatch {
-    query_serial: u64,
-    hit_index: u64,
-    absolute_row: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3253,31 +3238,6 @@ fn navigate_active_find(
     Ok(())
 }
 
-fn find_requested(direction: QueryDirection, case_sensitive: bool) -> String {
-    fill(
-        strings().find_requested,
-        &[
-            ("direction", &query_direction_label(direction)),
-            ("mode", &query_mode_description(case_sensitive)),
-        ],
-    )
-}
-
-fn query_direction_label(direction: QueryDirection) -> &'static str {
-    match direction {
-        QueryDirection::Next => strings().find_next_word,
-        QueryDirection::Previous => strings().find_previous_word,
-    }
-}
-
-fn query_mode_description(case_sensitive: bool) -> &'static str {
-    if case_sensitive {
-        strings().find_exact_case
-    } else {
-        strings().find_ascii_case
-    }
-}
-
 fn copy_selected_rows(window: HWND) -> Result<(usize, usize), ShellError> {
     let pointer = state_pointer_for(window);
     // SAFETY: This command runs synchronously on the UI thread.
@@ -3552,25 +3512,6 @@ fn label_goto_dialog(dialog: HWND) {
             let _ = SetDlgItemTextW(dialog, item, PCWSTR(units.as_ptr()));
         }
     }
-}
-
-fn parse_one_based_row(input: &[u16]) -> Result<u64, &'static str> {
-    let text = strings();
-    if input.is_empty() {
-        return Err(text.goto_empty);
-    }
-    let mut value = 0_u64;
-    for unit in input {
-        let digit = match *unit {
-            48..=57 => u64::from(*unit - 48),
-            _ => return Err(text.goto_digits),
-        };
-        value = value
-            .checked_mul(10)
-            .and_then(|current| current.checked_add(digit))
-            .ok_or(text.goto_too_large)?;
-    }
-    value.checked_sub(1).ok_or(text.goto_zero)
 }
 
 fn choose_files(window: HWND) -> Result<Vec<PathBuf>, ShellError> {
@@ -7974,24 +7915,6 @@ fn complete_pending_reveal(state: &mut WindowState) -> Result<(), ShellError> {
     Ok(())
 }
 
-fn query_match_to_reveal(
-    event: &WorkerEvent,
-    active: Option<&ActiveFind>,
-) -> Option<RevealedMatch> {
-    let query = event.query.as_ref()?;
-    if active.is_none_or(|active| active.query_serial != query.query_serial) {
-        return None;
-    }
-    if query.phase != WorkerQueryPhase::MatchReady {
-        return None;
-    }
-    Some(RevealedMatch {
-        query_serial: query.query_serial,
-        hit_index: query.active_hit_index?,
-        absolute_row: event.query_rank.or(query.active_row)?,
-    })
-}
-
 fn select_absolute_row(state: &WindowState, absolute_row: u64) -> Result<(), ShellError> {
     let local_row = state
         .rows
@@ -8271,54 +8194,6 @@ fn event_status(
     (status, StatusKind::Rows)
 }
 
-fn query_status(query: &WorkerQueryState, case_sensitive: bool) -> String {
-    let text = strings();
-    let phase = match query.phase {
-        WorkerQueryPhase::Searching => text.find_phase_searching,
-        WorkerQueryPhase::MatchReady => text.find_phase_match_ready,
-        WorkerQueryPhase::Complete => text.find_phase_complete,
-        WorkerQueryPhase::QuotaExceeded => text.find_phase_quota,
-        WorkerQueryPhase::Failed => text.find_phase_failed,
-    };
-    let percent = progress_percent(query.scanned_bytes, query.source_bytes);
-    let active = match (query.active_hit_index, query.active_row) {
-        (Some(hit), Some(row)) => fill(
-            text.find_active_match,
-            &[
-                ("number", &hit.saturating_add(1)),
-                ("row", &row.saturating_add(1)),
-            ],
-        ),
-        _ => String::new(),
-    };
-    let reload = if failure_requires_reload(&query.message) {
-        text.find_file_changed
-    } else {
-        ""
-    };
-    fill(
-        text.find_status,
-        &[
-            ("phase", &phase),
-            ("message", &translate_message(&query.message)),
-            ("scanned", &query.scanned_bytes),
-            ("total", &query.source_bytes),
-            ("percent", &percent),
-            ("hits", &query.stored_hits),
-            ("active", &active),
-            ("mode", &query_mode_description(case_sensitive)),
-            ("reload", &reload),
-        ],
-    )
-}
-
-fn failure_requires_reload(message: &str) -> bool {
-    let folded = message.to_ascii_lowercase();
-    folded.contains("source changed")
-        || folded.contains("snapshot is no longer trustworthy")
-        || folded.contains("open document changed")
-}
-
 fn redraw_cached_rows(list: HWND, rows: SlidingRowWindow, cache_first_row: u64, cached_rows: u32) {
     if cached_rows == 0 || rows.visible_rows() == 0 {
         return;
@@ -8389,12 +8264,10 @@ mod tests {
     use super::layout::UiLayout;
     use super::{
         ActiveFind, EMPTY_TEXT, LOADING_TEXT, MAX_COPY_ROWS, MAX_COPY_UTF16_UNITS,
-        MAX_STARTUP_ERROR_UTF16_UNITS, NativeColumns, RevealedMatch, SHELL_SMOKE_TEXT_UNITS,
-        append_copy_units, brush_result, build_copy_text, control_style, display_units,
-        document_event_is_usable, document_smoke_evidence, document_title, failure_requires_reload,
-        find_needle, is_supported_document_path, parse_one_based_row, parse_open_selection,
-        query_match_to_reveal, query_status, sheet_column_letters, startup_error_text,
-        worker_status,
+        MAX_STARTUP_ERROR_UTF16_UNITS, NativeColumns, SHELL_SMOKE_TEXT_UNITS, append_copy_units,
+        brush_result, build_copy_text, control_style, display_units, document_event_is_usable,
+        document_smoke_evidence, document_title, find_needle, is_supported_document_path,
+        parse_open_selection, sheet_column_letters, startup_error_text, worker_status,
     };
     use crate::columns::HiddenColumns;
     use crate::document_engine::{UiColumnKind, UiColumnLayout};
@@ -8646,64 +8519,6 @@ mod tests {
         assert!(find_needle(&[0]).is_err());
         assert!(find_needle(&[0xD800, 0]).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn query_status_and_match_reveal_are_explicit_and_stale_safe() {
-        let query = WorkerQueryState {
-            query_serial: 19,
-            phase: WorkerQueryPhase::MatchReady,
-            scanned_bytes: 50,
-            source_bytes: 100,
-            stored_hits: 4,
-            active_hit_index: Some(2),
-            active_row: Some(41),
-            message: String::from("Match 3 (4 stored)."),
-        };
-        let status = query_status(&query, false);
-        assert!(status.contains("match 3 at row 42"));
-        assert!(status.contains("50%"));
-        assert!(status.contains("raw UTF-8 bytes"));
-        assert!(status.contains("ASCII-only case-insensitive; non-ASCII bytes remain exact"));
-        let mut changed = query.clone();
-        changed.phase = WorkerQueryPhase::Failed;
-        changed.message = String::from("Search stopped because the source changed");
-        assert!(query_status(&changed, false).contains("automatic reload is disabled"));
-
-        let mut event = ready_event();
-        event.query = Some(query);
-        let active = ActiveFind {
-            query_serial: 19,
-            needle: b"row".to_vec(),
-            case_sensitive: false,
-        };
-        assert_eq!(
-            query_match_to_reveal(&event, Some(&active)),
-            Some(RevealedMatch {
-                query_serial: 19,
-                hit_index: 2,
-                absolute_row: 41,
-            })
-        );
-        let stale = ActiveFind {
-            query_serial: 20,
-            needle: b"row".to_vec(),
-            case_sensitive: false,
-        };
-        assert_eq!(query_match_to_reveal(&event, Some(&stale)), None);
-    }
-
-    #[test]
-    fn one_based_row_parser_is_checked_across_u64_boundaries() {
-        assert_eq!(parse_one_based_row(&[49]), Ok(0));
-        assert_eq!(parse_one_based_row(&[49, 48, 48]), Ok(99));
-        let maximum: Vec<u16> = u64::MAX.to_string().encode_utf16().collect();
-        assert_eq!(parse_one_based_row(&maximum), Ok(u64::MAX - 1));
-        let overflow: Vec<u16> = "18446744073709551616".encode_utf16().collect();
-        assert!(parse_one_based_row(&overflow).is_err());
-        assert!(parse_one_based_row(&[48]).is_err());
-        assert!(parse_one_based_row(&[49, 32]).is_err());
-        assert!(parse_one_based_row(&[]).is_err());
     }
 
     #[test]
@@ -9010,13 +8825,6 @@ mod tests {
         assert!(is_supported_document_path(Path::new("book.XLSX")));
         assert!(!is_supported_document_path(Path::new("book.xlsm")));
         assert!(!is_supported_document_path(Path::new("rows.parquet")));
-        assert!(failure_requires_reload(
-            "the open document changed (RevisionChanged)"
-        ));
-        assert!(failure_requires_reload(
-            "the open document snapshot is no longer trustworthy"
-        ));
-        assert!(!failure_requires_reload("access was denied"));
         Ok(())
     }
 
