@@ -64,6 +64,13 @@ jobs:
           cargo +1.97.1 test --release --locked -p leanrows-macos --test macos_budget -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Find, header sort, go to row and tabs
+        env:
+          LEANROWS_MACOS_FIXTURES: ${{ runner.temp }}/fixtures
+        run: |
+          cargo +1.97.1 test --release --locked -p leanrows-macos --test macos_features -- \
+            --ignored --nocapture
+
       - name: Capture the window showing ten million rows
         run: |
           mkdir -p "$RUNNER_TEMP/capture"
