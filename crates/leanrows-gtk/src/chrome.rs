@@ -1,5 +1,6 @@
-//! The window's chrome around the grid: the toolbar, the progress rule, the
-//! tab strip, the empty state and the status strip.
+//! The window's chrome around the grid: the toolbar with the Find box, the
+//! progress rule, the tab strip, the empty state and the status strip, and
+//! the Go to row box.
 //!
 //! The words come from the shared interface strings; nothing here is new
 //! text. The tab strip is a `GtkNotebook` whose pages are empty: the one
@@ -13,8 +14,9 @@ use leanrows_shell::chrome::EmptyKind;
 use leanrows_shell::localization::strings;
 use leanrows_shell::tabs::TabId;
 
+use crate::find_input::{gtk_mnemonic, plain_label};
 use crate::grid_widget::GridView;
-use crate::icons::TAB_CLOSE_ICON;
+use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, TAB_CLOSE_ICON};
 
 /// The chrome's own rules, on top of the system theme; the themes of a
 /// later story replace the colours. The progress node also gets
@@ -86,6 +88,12 @@ pub struct Chrome {
     pub toolbar: gtk4::Box,
     pub file_name: gtk4::Label,
     pub file_meta: gtk4::Label,
+    pub find: gtk4::Entry,
+    pub match_case: gtk4::CheckButton,
+    pub find_previous: gtk4::Button,
+    pub find_next: gtk4::Button,
+    pub reload: gtk4::Button,
+    pub goto: gtk4::Button,
     pub open: gtk4::Button,
     pub progress: gtk4::ProgressBar,
     pub tabs: gtk4::Notebook,
@@ -114,6 +122,7 @@ impl Chrome {
         identity.append(&file_name);
         identity.append(&file_meta);
         identity.set_hexpand(true);
+        let controls = FindControls::new();
         let open = gtk4::Button::with_label(text.open_button);
         let toolbar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -123,7 +132,16 @@ impl Chrome {
             .build();
         toolbar.append(&wordmark);
         toolbar.append(&identity);
+        controls.append_to(&toolbar);
         toolbar.append(&open);
+        let FindControls {
+            find,
+            match_case,
+            find_previous,
+            find_next,
+            reload,
+            goto,
+        } = controls;
 
         let progress = gtk4::ProgressBar::new();
         progress.add_css_class("lr-progress");
@@ -181,6 +199,12 @@ impl Chrome {
             toolbar,
             file_name,
             file_meta,
+            find,
+            match_case,
+            find_previous,
+            find_next,
+            reload,
+            goto,
             open,
             progress,
             tabs,
@@ -243,6 +267,117 @@ impl Chrome {
         let close = name.next_sibling()?.downcast::<gtk4::Button>().ok()?;
         Some((name.text().to_string(), close))
     }
+}
+
+/// The toolbar's Find controls, Reload and Go to row.
+struct FindControls {
+    find: gtk4::Entry,
+    match_case: gtk4::CheckButton,
+    find_previous: gtk4::Button,
+    find_next: gtk4::Button,
+    reload: gtk4::Button,
+    goto: gtk4::Button,
+}
+
+impl FindControls {
+    fn new() -> Self {
+        let text = strings();
+        let find = gtk4::Entry::builder()
+            .placeholder_text(text.find_cue)
+            .width_chars(18)
+            .build();
+        find.update_property(&[gtk4::accessible::Property::Label(text.find_cue)]);
+        Self {
+            find,
+            match_case: gtk4::CheckButton::with_label(text.match_case),
+            find_previous: icon_button(FIND_PREVIOUS_ICON, &plain_label(text.menu_find_previous)),
+            find_next: icon_button(FIND_NEXT_ICON, &plain_label(text.menu_find_next)),
+            reload: gtk4::Button::with_label(text.reload_button),
+            goto: gtk4::Button::with_label(text.goto_button),
+        }
+    }
+
+    /// Adds the controls in the Windows toolbar's order: the box, Match
+    /// case, previous and next, then Reload and Go to row.
+    fn append_to(&self, toolbar: &gtk4::Box) {
+        toolbar.append(&self.find);
+        toolbar.append(&self.match_case);
+        let steps = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        steps.append(&self.find_previous);
+        steps.append(&self.find_next);
+        toolbar.append(&steps);
+        toolbar.append(&self.reload);
+        toolbar.append(&self.goto);
+    }
+}
+
+/// The Go to row box: a popover under the toolbar's Go to row button with
+/// the Windows dialog's words. It is built on the first Ctrl+G.
+pub struct GotoBox {
+    pub popover: gtk4::Popover,
+    pub entry: gtk4::Entry,
+    pub error: gtk4::Label,
+    pub go: gtk4::Button,
+}
+
+impl GotoBox {
+    /// Builds the box under `button`.
+    #[must_use]
+    pub fn new(button: &gtk4::Button) -> Self {
+        let text = strings();
+        let entry = gtk4::Entry::builder()
+            .input_purpose(gtk4::InputPurpose::Digits)
+            .width_chars(20)
+            .activates_default(false)
+            .build();
+        let label = gtk4::Label::with_mnemonic(&gtk_mnemonic(text.goto_label));
+        label.set_mnemonic_widget(Some(&entry));
+        label.set_xalign(0.0);
+        let error = gtk4::Label::new(None);
+        error.set_xalign(0.0);
+        error.set_wrap(true);
+        error.set_max_width_chars(40);
+        error.add_css_class("error");
+        error.set_visible(false);
+        let go = gtk4::Button::with_mnemonic(&gtk_mnemonic(text.goto_ok));
+        go.add_css_class("suggested-action");
+        go.set_halign(gtk4::Align::End);
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        content.append(&label);
+        content.append(&entry);
+        content.append(&error);
+        content.append(&go);
+        let popover = gtk4::Popover::builder().child(&content).build();
+        popover.update_property(&[gtk4::accessible::Property::Label(text.goto_title)]);
+        popover.set_parent(button);
+        Self {
+            popover,
+            entry,
+            error,
+            go,
+        }
+    }
+
+    /// Shows a message under the box, or hides it.
+    pub fn show_error(&self, message: Option<&str>) {
+        self.error.set_text(message.unwrap_or_default());
+        self.error.set_visible(message.is_some());
+        let state = gtk4::accessible::State::Invalid(if message.is_some() {
+            gtk4::AccessibleInvalidState::True
+        } else {
+            gtk4::AccessibleInvalidState::False
+        });
+        self.entry.update_state(&[state]);
+    }
+}
+
+/// A toolbar button that shows a bundled icon, with its words as the
+/// tooltip and the accessible name.
+fn icon_button(icon: &str, words: &str) -> gtk4::Button {
+    let button = gtk4::Button::from_icon_name(icon);
+    button.set_tooltip_text(Some(words));
+    button.update_property(&[gtk4::accessible::Property::Label(words)]);
+    button
 }
 
 /// A tab's label: the file name and a close button. A middle click on the

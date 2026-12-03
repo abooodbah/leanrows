@@ -19,9 +19,17 @@ pub const TITLE_BAR_ICONS: [&str; 4] = [
 /// The close button on each tab.
 pub const TAB_CLOSE_ICON: &str = "leanrows-tab-close-symbolic";
 
+/// The toolbar's Find previous button: the left-pointing arrow the tab
+/// strip's scroll button uses, as the Windows toolbar shows "<".
+pub const FIND_PREVIOUS_ICON: &str = "pan-start-symbolic";
+
+/// The toolbar's Find next button, as the Windows toolbar shows ">".
+pub const FIND_NEXT_ICON: &str = "pan-end-symbolic";
+
 /// The icons the window's own chrome draws: the tab close button, and the
-/// tab strip's scroll arrows, which the GTK theme names.
-pub const CHROME_ICONS: [&str; 3] = [TAB_CLOSE_ICON, "pan-start-symbolic", "pan-end-symbolic"];
+/// tab strip's scroll arrows, which the GTK theme names and the Find
+/// previous and next buttons share.
+pub const CHROME_ICONS: [&str; 3] = [TAB_CLOSE_ICON, FIND_PREVIOUS_ICON, FIND_NEXT_ICON];
 
 /// The icons GTK's own Open dialog names when no desktop portal answers and
 /// GTK shows its chooser in this process: its sidebar, path bar, search bar,

@@ -12,8 +12,13 @@ use leanrows_shell::localization::{english, fill, strings};
 /// The message (in English, translated where it is shown) when the box is
 /// empty, or holds as many UTF-16 units as the Windows box's limit or more.
 pub fn find_needle(text: &str) -> Result<Vec<u8>, &'static str> {
-    let _ = (text, MAX_FIND_UTF16_UNITS, english());
-    Err("not yet")
+    if text.is_empty() {
+        return Err(english().find_empty);
+    }
+    if text.encode_utf16().count() >= MAX_FIND_UTF16_UNITS {
+        return Err(english().find_too_long);
+    }
+    Ok(text.as_bytes().to_vec())
 }
 
 /// The zero-based row for the Go to row box's text: a 1-based row number,
@@ -22,14 +27,15 @@ pub fn find_needle(text: &str) -> Result<Vec<u8>, &'static str> {
 /// # Errors
 /// The message to show under the box, in the language shown now.
 pub fn goto_row(text: &str, indexed_rows: u64) -> Result<u64, String> {
-    let _ = (
-        text,
-        indexed_rows,
-        parse_one_based_row(&[]),
-        fill("", &[]),
-        strings(),
-    );
-    Err(String::from("not yet"))
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let row = parse_one_based_row(&units).map_err(String::from)?;
+    if row >= indexed_rows {
+        return Err(fill(
+            strings().status_row_not_indexed,
+            &[("row", &row.saturating_add(1)), ("total", &indexed_rows)],
+        ));
+    }
+    Ok(row)
 }
 
 /// One row as Copy puts it on the clipboard: the row number, then each
@@ -45,9 +51,24 @@ pub fn copy_row(
     row: u64,
     columns: usize,
 ) -> Result<String, &'static str> {
-    let _ = (cache, row, columns);
-    push_copy(&mut String::new(), "")?;
-    Err("not yet")
+    if !cache.contains_row(row) {
+        return Err(english().copy_not_cached);
+    }
+    let mut text = String::new();
+    for column in 0..columns {
+        if column != 0 {
+            push_copy(&mut text, "\t")?;
+        }
+        if cache.skipped().contains(column) {
+            return Err(english().copy_column_loading);
+        }
+        match cache.cell_to_utf8(row, column) {
+            Some(cell) => push_copy(&mut text, &cell)?,
+            None if column != 0 => {}
+            None => return Err("a cached row-number cell is missing"),
+        }
+    }
+    Ok(text)
 }
 
 fn push_copy(text: &mut String, part: &str) -> Result<(), &'static str> {
@@ -63,14 +84,39 @@ fn push_copy(text: &mut String, part: &str) -> Result<(), &'static str> {
 /// doubled.
 #[must_use]
 pub fn gtk_mnemonic(label: &str) -> String {
-    label.to_owned()
+    let mut out = String::with_capacity(label.len() + 2);
+    let mut chars = label.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '&' if chars.peek() == Some(&'&') => {
+                chars.next();
+                out.push('&');
+            }
+            '&' => out.push('_'),
+            '_' => out.push_str("__"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// A Windows menu label without its mnemonic mark, for a tooltip or an
 /// accessible name.
 #[must_use]
 pub fn plain_label(label: &str) -> String {
-    label.to_owned()
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '&' {
+            if chars.peek() == Some(&'&') {
+                chars.next();
+                out.push('&');
+            }
+            continue;
+        }
+        out.push(character);
+    }
+    out
 }
 
 #[cfg(test)]

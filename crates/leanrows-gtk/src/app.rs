@@ -27,9 +27,14 @@ use leanrows_shell::tabs::{
 };
 use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
 
+#[path = "app_find.rs"]
+mod find;
+
+use find::TabFind;
+
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
-use crate::chrome::{Chrome, TabChrome};
+use crate::chrome::{Chrome, GotoBox, TabChrome};
 use crate::frame::FrameRecord;
 use crate::grid_a11y::active_cell_name;
 use crate::grid_accessible::live_objects;
@@ -92,6 +97,10 @@ pub fn run() -> ExitCode {
         strip: RefCell::new(Vec::new()),
         syncing_strip: Cell::new(false),
         shortcuts: RefCell::new(None),
+        late_shortcuts: RefCell::new(None),
+        composing: Cell::new(false),
+        goto: RefCell::new(None),
+        wheel_pending: Cell::new(0),
         dialog: RefCell::new(None),
         waiting: RefCell::new(None),
         painted_since_change: Cell::new(false),
@@ -241,6 +250,8 @@ struct TabDoc {
     latest: Option<WorkerEvent>,
     view: TabView,
     chrome: TabChrome,
+    /// The tab's search and the match it last moved to.
+    find: TabFind,
 }
 
 impl Default for TabDoc {
@@ -255,6 +266,7 @@ impl Default for TabDoc {
             latest: None,
             view: TabView::default(),
             chrome: TabChrome::welcome(),
+            find: TabFind::default(),
         }
     }
 }
@@ -320,6 +332,8 @@ enum Waiting {
     AccessibilityReady,
     /// The tabs test's report, named after its command.
     TabsReport(String),
+    /// The Find test's report, named after its command.
+    FindReport(String),
 }
 
 /// Whether an SVG loader was mapped at each PSS reading.
@@ -383,6 +397,13 @@ struct Shell {
     /// the reader switching tabs.
     syncing_strip: Cell<bool>,
     shortcuts: RefCell<Option<gtk4::ShortcutController>>,
+    late_shortcuts: RefCell<Option<gtk4::ShortcutController>>,
+    /// Whether an input method is composing text in the Find box.
+    composing: Cell<bool>,
+    /// The Go to row box, once Ctrl+G built it.
+    goto: RefCell<Option<Rc<GotoBox>>>,
+    /// Ctrl+wheel movement not yet a whole notch.
+    wheel_pending: Cell<i32>,
     /// The Open dialog's cancel switch while it is open.
     dialog: RefCell<Option<gio::Cancellable>>,
     waiting: RefCell<Option<Waiting>>,
@@ -455,7 +476,9 @@ impl Shell {
                 }
             });
         });
+        self.wire_find_controls(&chrome);
         window.add_controller(self.shortcut_controller());
+        window.add_controller(self.late_shortcut_controller());
         window.add_controller(self.drop_target());
 
         let weak = Rc::downgrade(self);
@@ -500,7 +523,8 @@ impl Shell {
         }
     }
 
-    /// The file and tab shortcuts, taken before the grid sees the keys.
+    /// The file and tab shortcuts, taken before the grid sees the keys, and
+    /// left to the Find box's input method while it composes.
     fn shortcut_controller(self: &Rc<Self>) -> gtk4::ShortcutController {
         let controller = gtk4::ShortcutController::new();
         controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -510,11 +534,12 @@ impl Shell {
             };
             let command = accelerator.command;
             let weak = Rc::downgrade(self);
-            let action = gtk4::CallbackAction::new(move |_, _| {
-                if let Some(shell) = weak.upgrade() {
+            let action = gtk4::CallbackAction::new(move |_, _| match weak.upgrade() {
+                Some(shell) if !shell.composing.get() => {
                     shell.run_command(command);
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Stop
+                _ => glib::Propagation::Proceed,
             });
             controller.add_shortcut(gtk4::Shortcut::new(Some(trigger), Some(action)));
         }
@@ -560,7 +585,6 @@ impl Shell {
                     self.activate_tab(id, true);
                 }
             }
-            // Bound by the next commit.
             Command::Find
             | Command::FindNext
             | Command::FindPrevious
@@ -569,7 +593,7 @@ impl Shell {
             | Command::Copy
             | Command::ZoomIn
             | Command::ZoomOut
-            | Command::ZoomReset => {}
+            | Command::ZoomReset => self.run_find_command(command),
         }
     }
 
@@ -883,7 +907,8 @@ impl Shell {
 
     fn apply_event(self: &Rc<Self>, id: TabId, event: WorkerEvent) {
         let rules = event_chrome(&event);
-        let status = event_status(&event);
+        let mut status = event_status(&event);
+        let mut reveal = None;
         let active = id == self.tabs.borrow().active_id();
         let failure = match &event.result {
             WorkerResult::Failed { message } => Some(message.clone()),
@@ -899,6 +924,11 @@ impl Shell {
                 return;
             }
             was_hidden = tab.chrome.empty.is_some();
+            if active {
+                let outcome = tab.find.take_event(&event);
+                status = outcome.status.unwrap_or(status);
+                reveal = outcome.reveal;
+            }
             tab.chrome.status = status;
             tab.chrome.file_meta = file_meta_text(rules.source_bytes);
             tab.chrome.empty = if rules.grid_visible {
@@ -930,6 +960,9 @@ impl Shell {
         if let Some(grid) = self.grid() {
             grid.set_shape(rows, cols);
             grid.set_cache(Arc::clone(&event.cache));
+        }
+        if let Some(reveal) = reveal {
+            self.reveal_match(reveal);
         }
         if let Some(chrome) = self.chrome() {
             let tab_chrome = self.tabs.borrow().active().chrome.clone();
@@ -1063,6 +1096,9 @@ impl Shell {
             }
             return;
         }
+        if self.run_find_test_command(verb, argument) {
+            return;
+        }
         match verb {
             "" => self.app.quit(),
             "open" => {
@@ -1151,17 +1187,22 @@ impl Shell {
     /// Runs the shortcut bound to `trigger` as a key press would. Returns
     /// whether one is bound.
     fn press(&self, trigger: &str) -> bool {
-        let Some(controller) = self.shortcuts.borrow().clone() else {
-            return false;
-        };
+        let controllers: Vec<gtk4::ShortcutController> = [&self.shortcuts, &self.late_shortcuts]
+            .into_iter()
+            .filter_map(|slot| slot.borrow().clone())
+            .collect();
         let Some(window) = self.window.borrow().clone() else {
             return false;
         };
         let Some(wanted) = gtk4::ShortcutTrigger::parse_string(trigger) else {
             return false;
         };
-        let found = (0..controller.n_items())
-            .filter_map(|index| controller.item(index).and_downcast::<gtk4::Shortcut>())
+        let found = controllers
+            .iter()
+            .flat_map(|controller| {
+                (0..controller.n_items())
+                    .filter_map(|index| controller.item(index).and_downcast::<gtk4::Shortcut>())
+            })
             .find(|shortcut| shortcut.trigger().is_some_and(|bound| bound.equal(&wanted)));
         match found.and_then(|shortcut| shortcut.action()) {
             Some(action) => {
@@ -1219,6 +1260,10 @@ impl Shell {
             Waiting::TabsReport(reply) => {
                 self.waiting.borrow_mut().take();
                 self.print_tabs_report(&reply);
+            }
+            Waiting::FindReport(reply) => {
+                self.waiting.borrow_mut().take();
+                self.print_find_report(&reply);
             }
         }
     }
@@ -1405,22 +1450,7 @@ impl Shell {
         let strip_labels: Vec<String> = (0..usize::try_from(chrome.tabs.n_pages()).unwrap_or(0))
             .filter_map(|position| chrome.tab_parts(position).map(|(text, _)| text))
             .collect();
-        let focus = GtkWindowExt::focus(&window);
-        let focus_name = match focus {
-            None => "none",
-            Some(widget) if widget == *grid.upcast_ref::<gtk4::Widget>() => "grid",
-            Some(widget) if widget == *chrome.open.upcast_ref::<gtk4::Widget>() => "open",
-            Some(widget) if widget == *chrome.empty_open.upcast_ref::<gtk4::Widget>() => {
-                "empty_open"
-            }
-            Some(widget)
-                if widget.is_ancestor(&chrome.tabs)
-                    || widget == *chrome.tabs.upcast_ref::<gtk4::Widget>() =>
-            {
-                "tabs"
-            }
-            Some(_) => "other",
-        };
+        let focus_name = self.focus_name();
         let (rows, cols) = grid.shape();
         let (active_row, active_col) = grid.active_cell();
         let toplevels = gtk4::Window::toplevels().n_items();
@@ -1893,11 +1923,13 @@ fn dialog_icons(main: &gtk4::Window) -> (Vec<String>, Vec<String>) {
         let Some(window) = toplevels.item(index).and_downcast::<gtk4::Window>() else {
             continue;
         };
-        if window == *main {
-            continue;
-        }
         let mut stack = vec![window.upcast::<gtk4::Widget>()];
         while let Some(widget) = stack.pop() {
+            // GTK's tooltip window holds a hidden image named
+            // `image-missing` as a placeholder; it is never drawn.
+            if widget.type_().name() == "GtkTooltipWindow" {
+                continue;
+            }
             if let Some(image) = widget.downcast_ref::<gtk4::Image>() {
                 if let Some(name) = image.icon_name() {
                     images.push(vec![name.to_string()]);

@@ -77,7 +77,21 @@ pub const ACCELERATORS: [Accelerator; 16] = [
 /// also zooms with Ctrl+= and the keypad's plus, minus and 0; those share
 /// a row of the shared list with the main key, so their names are empty.
 /// GTK matches `<Control>plus` whether or not Shift was needed to type it.
-pub const LATE_ACCELERATORS: [Accelerator; 0] = [];
+pub const LATE_ACCELERATORS: [Accelerator; 13] = [
+    key("<Control>f", "Ctrl+F", Command::Find),
+    key("F3", "F3", Command::FindNext),
+    key("<Shift>F3", "Shift+F3", Command::FindPrevious),
+    key("<Control>g", "Ctrl+G", Command::GoTo),
+    key("F5", "F5", Command::Reload),
+    key("<Control>c", "Ctrl+C", Command::Copy),
+    key("<Control>plus", "Ctrl++", Command::ZoomIn),
+    key("<Control>equal", "", Command::ZoomIn),
+    key("<Control>KP_Add", "", Command::ZoomIn),
+    key("<Control>minus", "Ctrl+-", Command::ZoomOut),
+    key("<Control>KP_Subtract", "", Command::ZoomOut),
+    key("<Control>0", "Ctrl+0", Command::ZoomReset),
+    key("<Control>KP_0", "", Command::ZoomReset),
+];
 
 /// The Find box's own keys, taken by the box after its input method: Enter
 /// (the box's `activate`), Shift+Enter and Esc.

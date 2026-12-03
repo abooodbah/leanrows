@@ -404,8 +404,7 @@ pub fn write_column_header(buf: &mut String, col: usize) {
 /// `design` pixels at `zoom` percent, rounded as the Windows shell rounds.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn zoomed_width(design: f32, zoom: u32) -> f32 {
-    let _ = (zoom, scale_by_zoom(0, 100));
-    design
+    scale_by_zoom(design.round() as i32, zoom) as f32
 }
 
 fn row_index_column_width(total_rows: u64) -> f32 {
