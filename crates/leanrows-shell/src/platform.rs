@@ -114,4 +114,22 @@ mod tests {
         platform.ensure_local_volume(&temp.join("nonexistent-leaf.csv"))?;
         Ok(())
     }
+
+    /// The portable hooks ask `statfs` on Unix instead of accepting every
+    /// path: a path below a regular file fails with `ENOTDIR`, not `ENOENT`.
+    #[cfg(unix)]
+    #[test]
+    fn unix_portable_platform_reports_a_failed_statfs_as_a_volume_query_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file =
+            std::env::temp_dir().join(format!("leanrows-volume-probe-{}.csv", std::process::id()));
+        std::fs::write(&file, b"a\n")?;
+        let result = super::portable_platform().ensure_local_volume(&file.join("below.csv"));
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            matches!(result, Err(DocumentEngineError::VolumeQueryFailed)),
+            "{result:?}"
+        );
+        Ok(())
+    }
 }
