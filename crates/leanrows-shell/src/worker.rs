@@ -2207,6 +2207,14 @@ mod tests {
     #[test]
     fn sorted_worker_preserves_source_numbers_and_search_reveal()
     -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            sorted_worker_preserves_source_numbers_and_search_reveal_body,
+        )
+    }
+
+    fn sorted_worker_preserves_source_numbers_and_search_reveal_body()
+    -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file(
             "csv",
             b"z,10\na,2\nm,9007199254740993\nb,9007199254740992\n",
@@ -2251,7 +2259,51 @@ mod tests {
         assert!(worker.start_query(serial, b"1".to_vec(), true).is_some());
         let later = wait_event(&worker, Duration::from_secs(5))?;
         assert_eq!(later.reveal_rank, None);
+        // The Find may still be running here; the drop cancels it.
+        drop_within(worker, Duration::from_secs(10))?;
         Ok(())
+    }
+
+    /// Dropping a worker cancels its Find first. A Find step that returns
+    /// cancelled must not keep the worker thread looping, or the drop, which
+    /// joins that thread, never returns.
+    #[test]
+    fn a_worker_dropped_while_its_find_is_cancelled_joins() -> Result<(), Box<dyn std::error::Error>>
+    {
+        within_time_limit(WORKER_TEST_LIMIT, || {
+            let scratch = TempDirectory::new()?;
+            let fixture = TempFixture::file("log", b"one\ntwo\nthree\n")?;
+            let gate = Arc::new(FirstWakeGate::default());
+            gate.release();
+            let callback_gate = Arc::clone(&gate);
+            let worker = Worker::start_for_query_test(
+                Arc::new(move || callback_gate.callback()),
+                scratch.path(),
+                64 * 1_024 * 1_024,
+            )?;
+            let document_serial = worker.submit_path(fixture.path().to_path_buf());
+            let _ = wait_complete(&worker, Duration::from_secs(5))?;
+
+            gate.arm();
+            let query_serial = worker
+                .start_query(document_serial, b"absent".to_vec(), true)
+                .ok_or_else(|| io::Error::other("the Find was rejected"))?;
+            assert!(gate.wait_until_seen(Duration::from_secs(5)));
+            let searching = worker
+                .poll()
+                .ok_or_else(|| io::Error::other("the Find did not start"))?;
+            assert!(searching.query.as_ref().is_some_and(|query| {
+                query.query_serial == query_serial && query.phase == WorkerQueryPhase::Searching
+            }));
+
+            // The worker thread is held in the wake callback, after the
+            // Searching event and before the first Find step. Cancel the Find
+            // the way the drop does, then let the worker go on.
+            let _ = worker.query_cancellation.cancel();
+            gate.release();
+            drop_within(worker, Duration::from_secs(10))?;
+            Ok(())
+        })
     }
 
     fn wait_skipped(
@@ -2382,6 +2434,14 @@ mod tests {
     #[test]
     fn find_sort_and_events_follow_the_detected_separator() -> Result<(), Box<dyn std::error::Error>>
     {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            find_sort_and_events_follow_the_detected_separator_body,
+        )
+    }
+
+    fn find_sort_and_events_follow_the_detected_separator_body()
+    -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file(
             "csv",
             b"name;score;note\n\"b;x\";2;ok\na;10;\"two\nlines\"\nc;1;ok\n",
@@ -2464,6 +2524,14 @@ mod tests {
     /// reopens the file with it.
     #[test]
     fn find_sort_and_events_read_a_windows_1252_file_as_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            find_sort_and_events_read_a_windows_1252_file_as_text_body,
+        )
+    }
+
+    fn find_sort_and_events_read_a_windows_1252_file_as_text_body()
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file(
             "csv",
@@ -2944,6 +3012,60 @@ mod tests {
         }
     }
 
+    /// Longest a worker test that runs Find may take, dropping its worker
+    /// included. A worker that stops answering fails the test here instead of
+    /// holding the CI job until the job's own limit.
+    const WORKER_TEST_LIMIT: Duration = Duration::from_mins(1);
+
+    /// Runs `body` on its own thread and fails when it has not returned within
+    /// `limit`. The body owns its worker, so a worker that never joins on drop
+    /// fails the test as well. A timed-out thread is left behind and ends with
+    /// the test process.
+    fn within_time_limit(
+        limit: Duration,
+        body: fn() -> Result<(), Box<dyn std::error::Error>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("time-limited-worker-test".to_owned())
+            .spawn(move || {
+                let _ = sender.send(body().map_err(|error| error.to_string()));
+            })?;
+        match receiver.recv_timeout(limit) {
+            Ok(result) => {
+                let _ = thread.join();
+                result.map_err(Into::into)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("worker test did not finish within {limit:?}"),
+            )
+            .into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+                Err(payload) => std::panic::resume_unwind(payload),
+                Ok(()) => Err(io::Error::other("worker test ended without a result").into()),
+            },
+        }
+    }
+
+    /// Drops `worker` on another thread and fails when the drop, which joins
+    /// the worker thread, has not returned within `limit`.
+    fn drop_within(worker: Worker, limit: Duration) -> io::Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("worker-drop".to_owned())
+            .spawn(move || {
+                drop(worker);
+                let _ = sender.send(());
+            })?;
+        receiver.recv_timeout(limit).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the worker thread did not join within {limit:?} of the drop"),
+            )
+        })
+    }
+
     fn wait_event(worker: &Worker, timeout: Duration) -> io::Result<WorkerEvent> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -3297,6 +3419,14 @@ mod tests {
     #[test]
     fn empty_invalid_utf8_and_failed_files_have_bounded_cache_events()
     -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            empty_invalid_utf8_and_failed_files_have_bounded_cache_events_body,
+        )
+    }
+
+    fn empty_invalid_utf8_and_failed_files_have_bounded_cache_events_body()
+    -> Result<(), Box<dyn std::error::Error>> {
         let empty = TempFixture::file("csv", b"")?;
         let worker = Worker::start(Arc::new(|| {}))?;
         worker.submit_path(empty.path().to_path_buf());
@@ -3343,6 +3473,14 @@ mod tests {
 
     #[test]
     fn query_is_demand_driven_navigable_and_retained_on_document_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            query_is_demand_driven_navigable_and_retained_on_document_progress_body,
+        )
+    }
+
+    fn query_is_demand_driven_navigable_and_retained_on_document_progress_body()
     -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let mut bytes = Vec::new();
@@ -3427,6 +3565,14 @@ mod tests {
     #[test]
     fn query_honors_csv_record_edges_multiline_fields_and_raw_invalid_bytes()
     -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            query_honors_csv_record_edges_multiline_fields_and_raw_invalid_bytes_body,
+        )
+    }
+
+    fn query_honors_csv_record_edges_multiline_fields_and_raw_invalid_bytes_body()
+    -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let csv = TempFixture::file("csv", b"row,value\n1,\"Needle\ninside\"\n2,end\n")?;
         let worker = query_worker(&scratch, 64 * 1_024 * 1_024)?;
@@ -3475,6 +3621,14 @@ mod tests {
 
     #[test]
     fn no_match_empty_query_and_stale_serials_fail_without_stale_navigation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            no_match_empty_query_and_stale_serials_fail_without_stale_navigation_body,
+        )
+    }
+
+    fn no_match_empty_query_and_stale_serials_fail_without_stale_navigation_body()
     -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let fixture = TempFixture::file("log", b"alpha\nbeta\n")?;
@@ -3528,6 +3682,14 @@ mod tests {
     #[test]
     fn query_quota_is_exact_and_scratch_is_removed_when_worker_drops()
     -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            query_quota_is_exact_and_scratch_is_removed_when_worker_drops_body,
+        )
+    }
+
+    fn query_quota_is_exact_and_scratch_is_removed_when_worker_drops_body()
+    -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let fixture = TempFixture::file("log", b"x x x\n")?;
         let quota = QUERY_SCRATCH_HEADER_BYTES + 2 * QUERY_HIT_ENTRY_BYTES;
@@ -3562,6 +3724,14 @@ mod tests {
 
     #[test]
     fn document_replacement_cancels_query_and_removes_its_scratch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            document_replacement_cancels_query_and_removes_its_scratch_body,
+        )
+    }
+
+    fn document_replacement_cancels_query_and_removes_its_scratch_body()
     -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let first = TempFixture::file("log", &b"old value\n".repeat(100_000))?;
@@ -3603,6 +3773,15 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn atomic_source_rotation_cannot_publish_a_match_from_stale_path_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        within_time_limit(
+            WORKER_TEST_LIMIT,
+            atomic_source_rotation_cannot_publish_a_match_from_stale_path_identity_body,
+        )
+    }
+
+    #[cfg(any(windows, unix))]
+    fn atomic_source_rotation_cannot_publish_a_match_from_stale_path_identity_body()
     -> Result<(), Box<dyn std::error::Error>> {
         let scratch = TempDirectory::new()?;
         let original = TempFixture::file("log", b"old needle\n")?;
