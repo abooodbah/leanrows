@@ -969,12 +969,11 @@ impl GridView {
             drop(replaced);
             drop(old);
             imp.accessible.borrow_mut().roles = roles;
-            // Each new row is hidden, given the grid as parent (which makes
-            // its context live when the grid's is), then shown, which sends
-            // children-changed (added).
+            // Each new row is given the grid as parent, which makes its
+            // context live when the grid's is, then marked shown, which
+            // sends children-changed (added).
             let rows = imp.accessible.borrow().rows.clone();
             for (index, row) in rows.iter().enumerate() {
-                row.update_state(&[gtk4::accessible::State::Hidden(true)]);
                 row.set_accessible_parent(Some(self), rows.get(index + 1));
                 row.update_state(&[gtk4::accessible::State::Hidden(false)]);
             }
