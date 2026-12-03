@@ -29,6 +29,10 @@ use crate::text::CellFont;
 /// The size of the grid's text, in points.
 const FONT_SIZE: f64 = 13.0;
 
+/// How long a scroll to rows that are not cached keeps the last frame on
+/// screen before it draws the new rows empty.
+pub const ROWS_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// What one `drawRect:` did, for the app's measurements.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameRecord {
@@ -48,6 +52,9 @@ pub struct GridState {
     left: f64,
     font: Option<CellFont>,
     scroller: Option<Retained<NSScroller>>,
+    /// A scroll moved to rows that were not cached: the last frame stays on
+    /// screen until they are, or until [`ROWS_WAIT`] has passed.
+    waiting_since: Option<Instant>,
 }
 
 pub struct GridIvars {
@@ -139,6 +146,7 @@ impl GridView {
                 left: 0.0,
                 font,
                 scroller: None,
+                waiting_since: None,
             }),
         });
         // SAFETY: `initWithFrame:` is NSView's designated initializer.
@@ -245,12 +253,49 @@ impl GridView {
             state.top = state.geometry.clamp_top(state.top, body_height);
         }
         self.update_scroller();
-        self.setNeedsDisplay(true);
+        self.redraw_unless_waiting();
     }
 
     pub fn set_cache(&self, cache: Arc<ImmutableRowCache>) {
         self.ivars().state.borrow_mut().cache = cache;
-        self.setNeedsDisplay(true);
+        if self.visible_rows_cached() {
+            self.ivars().state.borrow_mut().waiting_since = None;
+        }
+        self.redraw_unless_waiting();
+    }
+
+    /// Whether every row on screen is in the cache. The cache holds one run
+    /// of rows, so the first and last visible rows decide.
+    fn visible_rows_cached(&self) -> bool {
+        let (_, body_height) = self.body_size();
+        let state = self.ivars().state.borrow();
+        state
+            .geometry
+            .visible_rows(state.top, body_height)
+            .is_none_or(|rows| {
+                state.cache.contains_row(rows.first) && state.cache.contains_row(rows.last)
+            })
+    }
+
+    fn redraw_unless_waiting(&self) {
+        if self.ivars().state.borrow().waiting_since.is_none() {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// Ends a wait for rows that has lasted [`ROWS_WAIT`]: the new rows are
+    /// drawn, empty where they are still not cached.
+    pub fn end_wait_if_due(&self) {
+        let due = {
+            let state = self.ivars().state.borrow();
+            state
+                .waiting_since
+                .is_some_and(|since| since.elapsed() >= ROWS_WAIT)
+        };
+        if due {
+            self.ivars().state.borrow_mut().waiting_since = None;
+            self.setNeedsDisplay(true);
+        }
     }
 
     /// The rows on screen, first and last, if any.
@@ -335,7 +380,19 @@ impl GridView {
 
     fn scrolled(&self) {
         self.update_scroller();
-        self.setNeedsDisplay(true);
+        if self.visible_rows_cached() {
+            self.ivars().state.borrow_mut().waiting_since = None;
+            self.setNeedsDisplay(true);
+        } else {
+            // Keep the last frame until the rows arrive, rather than draw
+            // empty rows now and the real ones a display refresh later.
+            let mut state = self.ivars().state.borrow_mut();
+            if state.waiting_since.is_none() {
+                state.waiting_since = Some(Instant::now());
+            }
+            drop(state);
+            crate::app::wait_for_rows(ROWS_WAIT);
+        }
         crate::app::grid_scrolled();
     }
 

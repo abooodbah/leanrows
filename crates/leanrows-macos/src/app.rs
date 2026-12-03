@@ -281,11 +281,22 @@ fn drain_events() {
     }
 }
 
-/// The grid moved; ask for its rows on the next turn, outside its handler.
+/// The grid moved: ask for its rows now, or on the next main-queue turn if
+/// the app is busy further up the stack.
 pub fn grid_scrolled() {
-    DispatchQueue::main().exec_async(|| {
-        if with_app(App::ensure_viewport).is_none() {
-            grid_scrolled();
+    if with_app(App::ensure_viewport).is_none() {
+        DispatchQueue::main().exec_async(grid_scrolled);
+    }
+}
+
+/// The grid is keeping its last frame until its rows arrive; draw anyway
+/// once `wait` has passed.
+pub fn wait_for_rows(wait: Duration) {
+    run_after(wait, || {
+        if with_app(|app| app.grid.end_wait_if_due()).is_none() {
+            DispatchQueue::main().exec_async(|| {
+                let _ = with_app(|app| app.grid.end_wait_if_due());
+            });
         }
     });
 }
