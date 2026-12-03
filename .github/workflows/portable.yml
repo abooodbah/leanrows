@@ -30,6 +30,13 @@ jobs:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Install GTK 4 development files
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+          pkg-config --modversion gtk4
+
       - name: Install the pinned Rust toolchain
         run: |
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy

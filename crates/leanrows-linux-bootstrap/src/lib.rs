@@ -1,9 +1,19 @@
 #![deny(unsafe_code)]
 
-//! Unix and Linux OS shims kept outside `#![forbid(unsafe_code)]` workspace crates.
+//! Unix and Linux OS shims kept outside `#![forbid(unsafe_code)]` workspace crates:
+//! free disk space, the network-mount check, the pre-GTK renderer choice and
+//! heap trimming.
 
 use std::io;
 use std::path::Path;
+
+mod heap;
+mod renderer;
+
+pub use heap::trim_heap;
+pub use renderer::{
+    GPU_FLAG, RendererDecision, RendererMode, RendererPolicy, configure_pre_gtk_env,
+};
 
 /// Queries filesystem bytes available to unprivileged callers (`f_bavail`)
 /// on Unix targets using `libc::statvfs`.
