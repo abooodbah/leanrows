@@ -54,10 +54,15 @@ struct Measurement {
     column_jump_paint_us: u64,
     pss_before_scroll_back_trim: u64,
     pss_after_scroll_back: u64,
+    title_bar: TitleBar,
+}
+
+/// What one run reports about the title bar and the SVG loader.
+struct TitleBar {
     client_decorated: bool,
     svg_loader_after_first_paint: bool,
     svg_loader_after_jumps: bool,
-    title_bar_icons: String,
+    icons: String,
 }
 
 /// The display the job says it runs on.
@@ -157,12 +162,14 @@ fn measure_once(
         column_jump_paint_us: field("column_jump_paint_us")?,
         pss_before_scroll_back_trim: field("pss_before_scroll_back_trim_bytes")?,
         pss_after_scroll_back: field("pss_after_scroll_back_bytes")?,
-        client_decorated: flag("client_decorated")?,
-        svg_loader_after_first_paint: flag("svg_loader_after_first_paint")?,
-        svg_loader_after_jumps: flag("svg_loader_after_jumps")?,
-        title_bar_icons: display::string(line, "title_bar_icons")
-            .ok_or("title_bar_icons is missing")?
-            .to_owned(),
+        title_bar: TitleBar {
+            client_decorated: flag("client_decorated")?,
+            svg_loader_after_first_paint: flag("svg_loader_after_first_paint")?,
+            svg_loader_after_jumps: flag("svg_loader_after_jumps")?,
+            icons: display::string(line, "title_bar_icons")
+                .ok_or("title_bar_icons is missing")?
+                .to_owned(),
+        },
     })
 }
 
@@ -237,7 +244,7 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement], display
         display.backend.as_str(),
         display.compositor,
         runs.iter()
-            .map(|m| m.client_decorated.to_string())
+            .map(|m| m.title_bar.client_decorated.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -245,18 +252,18 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement], display
     println!(
         "title-bar icons from the bundle: {}",
         runs.iter()
-            .map(|m| (m.title_bar_icons == bundled).to_string())
+            .map(|m| (m.title_bar.icons == bundled).to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
     println!(
         "SVG loader mapped after first paint: {}; after the jumps: {}",
         runs.iter()
-            .map(|m| m.svg_loader_after_first_paint.to_string())
+            .map(|m| m.title_bar.svg_loader_after_first_paint.to_string())
             .collect::<Vec<_>>()
             .join(", "),
         runs.iter()
-            .map(|m| m.svg_loader_after_jumps.to_string())
+            .map(|m| m.title_bar.svg_loader_after_jumps.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -322,22 +329,24 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, disp
     let limit = display.backend.pss_budget_bytes();
 
     assert!(
-        runs.iter().all(|m| !m.svg_loader_after_first_paint),
+        runs.iter()
+            .all(|m| !m.title_bar.svg_loader_after_first_paint),
         "{name}: an SVG loader is mapped after first paint"
     );
     assert!(
-        runs.iter().all(|m| !m.svg_loader_after_jumps),
+        runs.iter().all(|m| !m.title_bar.svg_loader_after_jumps),
         "{name}: an SVG loader is mapped after the jumps"
     );
     let bundled = bundled_icons();
     assert!(
-        runs.iter().all(|m| m.title_bar_icons == bundled),
+        runs.iter().all(|m| m.title_bar.icons == bundled),
         "{name}: the title-bar icons do not resolve to the bundled files: {}",
-        runs.first().map_or("", |m| m.title_bar_icons.as_str())
+        runs.first().map_or("", |m| m.title_bar.icons.as_str())
     );
     if let Some(expected) = display.client_decorated {
         assert!(
-            runs.iter().all(|m| m.client_decorated == expected),
+            runs.iter()
+                .all(|m| m.title_bar.client_decorated == expected),
             "{name}: GTK should draw the title bar under {}: {expected}",
             display.compositor
         );
