@@ -14,7 +14,8 @@ grid reports as selected is the one the key should reach:
        Ctrl+Home, starting from the first cell of row 1;
   end  Ctrl+End only.
 After the keys of "all" it makes the window shorter with xdotool and
-records how many rows the grid then has.
+records how many rows the grid then has, then scrolls down with the mouse
+wheel and records the first row it then reads.
 
 Prints the full tree it read to standard error, and one flat JSON line with
 the values the test checks to standard output.
@@ -39,6 +40,8 @@ WAIT_SECONDS = 60
 RESIZED_WIDTH = 1280
 RESIZED_HEIGHT = 300
 RESIZE_SETTLE_SECONDS = 5
+# Then the mouse wheel scrolls it down by this many clicks.
+WHEEL_CLICKS = 3
 # What a screen reader listens to: the grid's name, the selected and focused
 # cell, and the grid's children being replaced.
 EVENT_KINDS = (
@@ -160,12 +163,14 @@ def wait_for_cell(app, row_text, column_text):
     return None, None
 
 
-def children_changed(events):
-    """The children-changed events the grid (role table) sent."""
+def children_changed(events, kind=""):
+    """The children-changed events the grid (role table) sent; kind "add"
+    or "remove" keeps only those."""
+    prefix = "object:children-changed" + (":" + kind if kind else "")
     return [
         event
         for event in events
-        if event["type"].startswith("object:children-changed") and event["role"] == "table"
+        if event["type"].startswith(prefix) and event["role"] == "table"
     ]
 
 
@@ -175,6 +180,8 @@ def resize(report, app, window, events):
     events it sent meanwhile."""
     _, before = read_grid(app)
     seen = len(children_changed(events))
+    added = len(children_changed(events, "add"))
+    removed = len(children_changed(events, "remove"))
     subprocess.run(
         ["xdotool", "windowsize", "--sync", window, str(RESIZED_WIDTH), str(RESIZED_HEIGHT)],
         check=True,
@@ -188,8 +195,40 @@ def resize(report, app, window, events):
         count = len(rows)
         if count != len(before) and len(children_changed(events)) > seen:
             break
+    pump(0.3)
     report["rows_after_resize"] = count
-    report["children_changed_after_resize"] = len(children_changed(events)) - seen
+    report["children_added_after_resize"] = len(children_changed(events, "add")) - added
+    report["children_removed_after_resize"] = len(children_changed(events, "remove")) - removed
+
+
+def wheel(report, app, window):
+    """Scrolls the grid down with the mouse wheel, which moves the view but
+    not the active cell, and records the first row object's index text once
+    it changes. Then Ctrl+Home brings the active cell back into view."""
+    subprocess.run(
+        ["xdotool", "mousemove", "--window", window, "300", "150",
+         "click", "--repeat", str(WHEEL_CLICKS), "5"],
+        check=True,
+        timeout=WAIT_SECONDS,
+    )
+    first = ""
+    deadline = time.monotonic() + RESIZE_SETTLE_SECONDS
+    while time.monotonic() < deadline:
+        pump(0.1)
+        _, rows = read_grid(app)
+        first = attributes(rows[0]).get("rowindextext", "") if rows else ""
+        if first not in ("", "1"):
+            break
+    report["first_row_after_wheel"] = first
+    # Back to the active cell, so the report after the client sees it.
+    subprocess.run(
+        ["xdotool", "windowfocus", "--sync", window, "key", "--clearmodifiers", "ctrl+Home"],
+        check=True,
+        timeout=WAIT_SECONDS,
+    )
+    row, _ = wait_for_cell(app, "1", "Row")
+    if row is None:
+        report["error"] = "after the wheel ctrl+Home did not show row 1"
 
 
 def press_keys(report, app, pid, mode, rows, columns):
@@ -244,6 +283,7 @@ def press_keys(report, app, pid, mode, rows, columns):
         )
     if mode == "all" and not report.get("error"):
         resize(report, app, window[0], events)
+        wheel(report, app, window[0])
     pump(0.5)
     for kind in EVENT_KINDS:
         listener.deregister(kind)
@@ -301,8 +341,13 @@ def flat(report):
         .get("attributes", {})
         .get("colindextext", ""),
         "rows_after_resize": report.get("rows_after_resize", 0),
-        "children_changed_after_resize": report.get("children_changed_after_resize", 0),
-        "children_changed_events": len(children_changed(events)),
+        "children_added_after_resize": report.get("children_added_after_resize", 0),
+        "children_removed_after_resize": report.get("children_removed_after_resize", 0),
+        "children_added_events": len(children_changed(events, "add")),
+        "children_removed_events": len(children_changed(events, "remove")),
+        "first_row_after_wheel": int(report.get("first_row_after_wheel", "") or 0)
+        if report.get("first_row_after_wheel", "").isdigit()
+        else 0,
         "grid_name_events": "|".join(
             event["name"]
             for event in events

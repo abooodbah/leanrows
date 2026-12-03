@@ -1073,17 +1073,23 @@ impl GridView {
         (tree.rows.len(), cells)
     }
 
-    /// Whether GTK holds the table size relations on the grid, and the
-    /// position relations on the active cell's object (a row index, and a
-    /// column index for a data cell). The values cannot be read back
-    /// through GTK; the `grid_a11y` tests pin them.
+    /// Whether GTK holds the table size relations on the grid, the row
+    /// position relations on every row object, and the position relations
+    /// on the active cell's object (a row index, and a column index for a
+    /// data cell). The values cannot be read back through GTK; the
+    /// `grid_a11y` tests pin them.
     #[must_use]
-    pub fn accessible_relations_set(&self) -> (bool, bool) {
+    pub fn accessible_relations_set(&self) -> (bool, bool, bool) {
         use gtk4::AccessibleRelation as Relation;
         let grid = gtk4::test_accessible_has_relation(self, Relation::RowCount)
             && gtk4::test_accessible_has_relation(self, Relation::ColCount);
         let (_, active_col) = self.active_cell();
         let tree = self.imp().accessible.borrow();
+        let rows = !tree.rows.is_empty()
+            && tree.rows.iter().all(|row| {
+                gtk4::test_accessible_has_relation(row, Relation::RowIndex)
+                    && gtk4::test_accessible_has_relation(row, Relation::RowIndexText)
+            });
         let active = tree
             .rows
             .iter()
@@ -1095,7 +1101,7 @@ impl GridView {
                 && (active_col == 0
                     || gtk4::test_accessible_has_relation(&cell, Relation::ColIndex))
         });
-        (grid, cell)
+        (grid, rows, cell)
     }
 }
 

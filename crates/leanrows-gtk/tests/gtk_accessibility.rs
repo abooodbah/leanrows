@@ -203,9 +203,44 @@ fn assert_objects_match_the_view(report: &str) {
     assert_eq!(count(report, "live_cell_objects"), rows * cols, "{report}");
     assert_eq!(flag(report, "grid_count_relations"), Some(true), "{report}");
     assert_eq!(
+        flag(report, "row_position_relations"),
+        Some(true),
+        "{report}"
+    );
+    assert_eq!(
         flag(report, "active_cell_position_relations"),
         Some(true),
         "{report}"
+    );
+}
+
+/// After the keys, the client made the window shorter and then turned the
+/// mouse wheel: the grid's row objects followed both, and the grid told the
+/// reader when it replaced them.
+fn assert_the_rows_follow_the_view(client: &str, visible: u64) {
+    // A shorter window shows fewer rows, and the grid keeps one object per
+    // row it shows (the app report compares them with the view).
+    let resized = count(client, "rows_after_resize");
+    assert!(
+        resized >= 1 && resized < visible,
+        "{resized} rows after the resize, {visible} before: {client}"
+    );
+    // The grid tells a screen reader its rows were replaced, so the reader
+    // drops the ones it held.
+    assert!(
+        count(client, "children_removed_after_resize") >= 1,
+        "{client}"
+    );
+    assert!(
+        count(client, "children_added_after_resize") >= 1,
+        "{client}"
+    );
+    // The mouse wheel scrolls the view without moving the active cell; the
+    // row objects follow the view.
+    let after_wheel = count(client, "first_row_after_wheel");
+    assert!(
+        after_wheel > 1 && after_wheel < ROWS,
+        "first row {after_wheel} after the wheel: {client}"
     );
 }
 
@@ -302,19 +337,7 @@ fn a_screen_reader_reads_the_visible_rows_and_follows_the_keyboard() -> Result<(
     assert_eq!(names.last().copied(), Some("Row 1"), "{client}");
     assert_eq!(text(client, "grid_name_after_keys"), "Row 1", "{client}");
 
-    // A shorter window shows fewer rows, and the grid keeps one object per
-    // row it shows (the report below compares them with the view).
-    let resized = count(client, "rows_after_resize");
-    assert!(
-        resized >= 1 && resized < visible,
-        "{resized} rows after the resize, {visible} before: {client}"
-    );
-    // The grid tells a screen reader its rows were replaced, so the reader
-    // drops the ones it held.
-    assert!(
-        count(client, "children_changed_after_resize") >= 1,
-        "{client}"
-    );
+    assert_the_rows_follow_the_view(client, visible);
 
     let report = &run.report;
     assert_eq!(count(report, "active_row"), 0, "{report}");
@@ -474,7 +497,8 @@ fn the_memory_budget_holds_while_a_screen_reader_reads_the_grid() -> Result<(), 
                 // When the row number column scrolls away the rows are made
                 // again, and the reader is told.
                 if !all_columns_shown {
-                    assert!(count(client, "children_changed_events") >= 1, "{client}");
+                    assert!(count(client, "children_removed_events") >= 1, "{client}");
+                    assert!(count(client, "children_added_events") >= 1, "{client}");
                 }
             }
             assert_objects_match_the_view(report);

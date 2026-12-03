@@ -524,7 +524,7 @@ impl Shell {
         let (accessible_rows, accessible_cols) = grid.accessible_shape();
         let view = grid.view_span();
         let (view_rows, view_cols) = (view.row_slots(), view.col_slots());
-        let (grid_relations, cell_relations) = grid.accessible_relations_set();
+        let (grid_relations, row_relations, cell_relations) = grid.accessible_relations_set();
         let frame = grid.last_frame();
         // The grid lines' opacity as a share of the text's, in thousandths.
         let text_alpha = f32::from_bits(frame.text_rgba[3]);
@@ -536,7 +536,7 @@ impl Shell {
             0
         };
         println!(
-            "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"report\",\"rows\":{rows},\"columns\":{cols},\"active_row\":{active_row},\"active_column\":{active_col},\"accessible_rows\":{accessible_rows},\"accessible_columns\":{accessible_cols},\"view_rows\":{view_rows},\"view_columns\":{view_cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells},\"grid_count_relations\":{grid_relations},\"active_cell_position_relations\":{cell_relations},\"pss_before_trim_bytes\":{},\"pss_after_trim_bytes\":{},\"svg_loader\":{},\"high_contrast\":{},\"frame_high_contrast\":{},\"grid_line_alpha_milli\":{line_milli},\"active_border_drawn\":{},\"active_border_is_text\":{},\"label\":\"{}\"}}",
+            "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"report\",\"rows\":{rows},\"columns\":{cols},\"active_row\":{active_row},\"active_column\":{active_col},\"accessible_rows\":{accessible_rows},\"accessible_columns\":{accessible_cols},\"view_rows\":{view_rows},\"view_columns\":{view_cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells},\"grid_count_relations\":{grid_relations},\"row_position_relations\":{row_relations},\"active_cell_position_relations\":{cell_relations},\"pss_before_trim_bytes\":{},\"pss_after_trim_bytes\":{},\"svg_loader\":{},\"high_contrast\":{},\"frame_high_contrast\":{},\"grid_line_alpha_milli\":{line_milli},\"active_border_drawn\":{},\"active_border_is_text\":{},\"label\":\"{}\"}}",
             reading.before,
             reading.after,
             reading.svg_loader,
