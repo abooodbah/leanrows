@@ -16,6 +16,38 @@ pub const TITLE_BAR_ICONS: [&str; 4] = [
     "window-restore-symbolic",
 ];
 
+/// The close button on each tab.
+pub const TAB_CLOSE_ICON: &str = "leanrows-tab-close-symbolic";
+
+/// The icons the window's own chrome draws: the tab close button, and the
+/// tab strip's scroll arrows, which the GTK theme names.
+pub const CHROME_ICONS: [&str; 3] = [TAB_CLOSE_ICON, "pan-start-symbolic", "pan-end-symbolic"];
+
+/// The icons GTK's own Open dialog names when no desktop portal answers and
+/// GTK shows its chooser in this process: its sidebar, path bar, search bar,
+/// file list and new-folder button. The bundle draws them so the dialog
+/// shows no missing-icon marks and still loads no SVG.
+pub const DIALOG_ICONS: [&str; 18] = [
+    "pan-down-symbolic",
+    "list-add-symbolic",
+    "object-select-symbolic",
+    "edit-find-symbolic",
+    "system-search-symbolic",
+    "edit-clear-symbolic",
+    "dialog-question-symbolic",
+    "document-open-recent-symbolic",
+    "user-home-symbolic",
+    "user-desktop-symbolic",
+    "drive-harddisk-symbolic",
+    "media-eject-symbolic",
+    "network-server-symbolic",
+    "view-grid-symbolic",
+    "folder-symbolic",
+    "folder-new-symbolic",
+    "bookmark-new-symbolic",
+    "text-x-generic-symbolic",
+];
+
 /// The size the title-bar buttons ask for, in logical pixels.
 pub const SYMBOLIC_SIZE: u32 = 16;
 
@@ -41,7 +73,10 @@ pub fn bundled_uri(name: &str, scale: u32) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS, bundled_file, bundled_uri};
+    use super::{
+        CHROME_ICONS, DIALOG_ICONS, RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS,
+        bundled_file, bundled_uri,
+    };
 
     fn hicolor() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor")
@@ -84,8 +119,12 @@ mod tests {
     }
 
     #[test]
-    fn every_title_bar_icon_is_drawn_at_every_scale_as_an_rgba_png_of_its_size() {
-        for name in TITLE_BAR_ICONS {
+    fn every_title_bar_chrome_and_dialog_icon_is_drawn_at_every_scale_as_an_rgba_png_of_its_size() {
+        for name in TITLE_BAR_ICONS
+            .iter()
+            .chain(CHROME_ICONS.iter())
+            .chain(DIALOG_ICONS.iter())
+        {
             for scale in SCALES {
                 let path = hicolor().join(bundled_file(name, scale));
                 let bytes = std::fs::read(&path).unwrap_or_default();

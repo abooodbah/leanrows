@@ -13,8 +13,10 @@ pub mod frame;
 pub mod grid_a11y;
 pub mod grid_layout;
 pub mod icons;
+pub mod keys;
 pub mod memory;
 pub mod smoke;
+pub mod status;
 pub mod viewport;
 
 #[cfg(target_os = "linux")]

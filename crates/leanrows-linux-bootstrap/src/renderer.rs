@@ -84,6 +84,11 @@ pub struct RendererDecision {
     /// needs no write, and when the process already had more than one thread
     /// (writing the environment then is undefined behaviour).
     pub applied: bool,
+    /// Whether `GSK_DEBUG=full-redraw` is part of the plan: `mode` is
+    /// [`RendererMode::CairoNoGl`], the environment says GTK will open an
+    /// X11 display, and the user did not set `GSK_DEBUG`. It is written only
+    /// when `applied` is true.
+    pub x11_full_redraw: bool,
 }
 
 /// Chooses the renderer and, for [`RendererMode::CairoNoGl`], writes
@@ -113,6 +118,7 @@ pub fn configure_pre_gtk_env(policy: RendererPolicy) -> RendererDecision {
             mode: RendererMode::NotApplicable,
             render_node_present: false,
             applied: false,
+            x11_full_redraw: false,
         }
     }
 }
@@ -141,6 +147,7 @@ where
         mode,
         render_node_present: has_render_node(dri_dir),
         applied: false,
+        x11_full_redraw: false,
     }
 }
 
@@ -319,6 +326,68 @@ mod tests {
         Ok(())
     }
 
+    /// `GSK_DEBUG=full-redraw` goes with Cairo on X11 only, and never over
+    /// the user's own `GSK_DEBUG`. `DISPLAY=:99` is what `xvfb-run -a` sets
+    /// first; `leanrows-wayland-0` is the socket the CI compositors open.
+    #[test]
+    fn full_redraw_is_planned_for_cairo_on_x11_without_a_user_gsk_debug() {
+        type Row = (
+            RendererPolicy,
+            &'static [(&'static str, &'static str)],
+            bool,
+        );
+        let cairo = RendererPolicy::ForceCairoNoGl;
+        let missing = Path::new("/nonexistent/leanrows/dri");
+        let table: [Row; 16] = [
+            (cairo, &[], true),
+            (cairo, &[("DISPLAY", ":99")], true),
+            (
+                cairo,
+                &[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "leanrows-wayland-0")],
+                false,
+            ),
+            (cairo, &[("WAYLAND_DISPLAY", "")], true),
+            (
+                cairo,
+                &[
+                    ("GDK_BACKEND", "x11"),
+                    ("WAYLAND_DISPLAY", "leanrows-wayland-0"),
+                ],
+                true,
+            ),
+            (cairo, &[("GDK_BACKEND", "wayland")], false),
+            (cairo, &[("GDK_BACKEND", "x11,wayland")], true),
+            (
+                cairo,
+                &[
+                    ("GDK_BACKEND", "wayland,x11"),
+                    ("WAYLAND_DISPLAY", "leanrows-wayland-0"),
+                ],
+                false,
+            ),
+            (
+                cairo,
+                &[
+                    ("GDK_BACKEND", "*"),
+                    ("WAYLAND_DISPLAY", "leanrows-wayland-0"),
+                ],
+                false,
+            ),
+            (cairo, &[("GDK_BACKEND", "*")], true),
+            (cairo, &[("GDK_BACKEND", "")], true),
+            (cairo, &[("GSK_DEBUG", "renderer")], false),
+            (cairo, &[("GSK_DEBUG", "")], true),
+            (cairo, &[("GSK_RENDERER", "ngl")], false),
+            (cairo, &[("GDK_DEBUG", "frames")], false),
+            (RendererPolicy::Gpu, &[("DISPLAY", ":99")], false),
+        ];
+        for (policy, pairs, expected) in table {
+            let decision = plan_decision(policy, missing, env(pairs));
+            assert_eq!(decision.x11_full_redraw, expected, "{policy:?} {pairs:?}");
+            assert!(!decision.applied, "planning never writes the environment");
+        }
+    }
+
     #[test]
     fn mode_names_are_stable() {
         assert_eq!(RendererMode::CairoNoGl.as_str(), "cairo-no-gl");
@@ -334,6 +403,7 @@ mod tests {
         let before = (
             std::env::var_os("GSK_RENDERER"),
             std::env::var_os("GDK_DEBUG"),
+            std::env::var_os("GSK_DEBUG"),
         );
         let decision = super::configure_pre_gtk_env(RendererPolicy::ForceCairoNoGl);
         assert!(!decision.applied);
@@ -352,6 +422,7 @@ mod tests {
         let after = (
             std::env::var_os("GSK_RENDERER"),
             std::env::var_os("GDK_DEBUG"),
+            std::env::var_os("GSK_DEBUG"),
         );
         assert_eq!(before, after);
     }

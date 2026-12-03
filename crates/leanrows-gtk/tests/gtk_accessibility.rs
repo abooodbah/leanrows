@@ -535,3 +535,131 @@ fn the_memory_budget_holds_while_a_screen_reader_reads_the_grid() -> Result<(), 
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
+
+/// Runs the client once on the app with process id `pid`, reading the tree
+/// only, and returns its line.
+fn read_tree(pid: u64, rows: u64, columns: u64) -> Result<String, String> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/atspi_grid.py");
+    let child = Command::new("python3")
+        .arg(&script)
+        .arg(pid.to_string())
+        .arg(rows.to_string())
+        .arg(columns.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|error| format!("cannot start the AT-SPI client: {error}"))?;
+    let output = display::wait_with_timeout(child, STEP_TIMEOUT)?;
+    let line = display::json_line(&output.stdout)
+        .ok_or_else(|| format!("no JSON line from the client: {}", output.stdout))?
+        .to_owned();
+    println!("client: {line}");
+    if !output.success {
+        return Err(format!("the client failed: {line}"));
+    }
+    Ok(line)
+}
+
+/// A second file of `SECOND_ROWS` rows of `SECOND_COLUMNS` cells,
+/// `t{row}x{col}`.
+const SECOND_ROWS: u64 = 200;
+const SECOND_COLUMNS: u64 = 3;
+
+fn write_second_fixture(directory: &Path) -> Result<PathBuf, String> {
+    let path = directory.join("accessibility-200x3.csv");
+    let mut text = String::new();
+    for row in 1..=SECOND_ROWS {
+        let cells: Vec<String> = (1..=SECOND_COLUMNS)
+            .map(|col| format!("t{row}x{col}"))
+            .collect();
+        text.push_str(&cells.join(","));
+        text.push('\n');
+    }
+    std::fs::write(&path, text).map_err(|error| format!("cannot write the fixture: {error}"))?;
+    Ok(path)
+}
+
+/// The ready line after a tab change: the grid kept one cell object per
+/// visible column of the file it now shows.
+fn assert_ready_objects(ready: &str, columns_with_header: u64) {
+    let rows = count(ready, "live_row_objects");
+    assert!((1..=64).contains(&rows), "{ready}");
+    assert_eq!(
+        count(ready, "live_cell_objects"),
+        rows * columns_with_header,
+        "{ready}"
+    );
+}
+
+#[test]
+#[ignore = "needs a display, the accessibility bus and xdotool; CI runs it"]
+fn a_screen_reader_reads_the_file_of_the_tab_it_switches_to() -> Result<(), String> {
+    let directory = std::env::temp_dir().join(format!("leanrows-a11y-tabs-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let result = (|| {
+        let first = write_fixture(&directory)?;
+        let second = write_second_fixture(&directory)?;
+        let mut app = Command::new(display::BINARY)
+            .args(["--accessibility-test".as_ref(), first.as_os_str()])
+            .env_remove("GSK_RENDERER")
+            .env_remove("GDK_DEBUG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("cannot start {}: {error}", display::BINARY))?;
+        let mut stdin = app.stdin.take().ok_or("the app has no stdin")?;
+        let lines = read_lines(&mut app)?;
+        let mut send = |line: String| {
+            writeln!(stdin, "{line}")
+                .and_then(|()| stdin.flush())
+                .map_err(|error| format!("cannot send {line}: {error}"))
+        };
+        let steps = (|| {
+            let ready = next_json(&lines, "ready")?;
+            let pid = count(&ready, "pid");
+            let tree = read_tree(pid, ROWS, COLUMNS)?;
+            assert_eq!(text(&tree, "cell_name"), "r1c1", "{tree}");
+            assert_eq!(count(&tree, "first_row_cells"), COLUMNS + 1, "{tree}");
+
+            // The second file opens in a new tab: the reader finds its rows
+            // and only its columns.
+            send(format!("open {}", second.display()))?;
+            let opened = next_json(&lines, "ready after open")?;
+            assert_eq!(count(&opened, "rows"), SECOND_ROWS, "{opened}");
+            assert_eq!(count(&opened, "columns"), SECOND_COLUMNS + 1, "{opened}");
+            assert_ready_objects(&opened, SECOND_COLUMNS + 1);
+            let tree = read_tree(pid, SECOND_ROWS, SECOND_COLUMNS)?;
+            assert_eq!(text(&tree, "cell_name"), "t1x1", "{tree}");
+            assert_eq!(text(&tree, "first_row_index_text"), "1", "{tree}");
+            assert_eq!(
+                count(&tree, "first_row_cells"),
+                SECOND_COLUMNS + 1,
+                "{tree}"
+            );
+
+            // Back to the first tab with Ctrl+Tab: the first file again.
+            send(String::from("key <Control>Tab"))?;
+            let back = next_json(&lines, "ready after switch")?;
+            assert_eq!(count(&back, "rows"), ROWS, "{back}");
+            assert_ready_objects(&back, COLUMNS + 1);
+            let tree = read_tree(pid, ROWS, COLUMNS)?;
+            assert_eq!(text(&tree, "cell_name"), "r1c1", "{tree}");
+            assert_eq!(count(&tree, "first_row_cells"), COLUMNS + 1, "{tree}");
+
+            send(String::from("report"))?;
+            let report = next_json(&lines, "report")?;
+            assert_objects_match_the_view(&report);
+            Ok::<(), String>(())
+        })();
+        drop(stdin);
+        if steps.is_err() {
+            let _ = app.kill();
+        }
+        let _ = app.wait();
+        steps
+    })();
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}

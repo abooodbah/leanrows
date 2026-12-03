@@ -116,7 +116,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::{EmptyKind, event_chrome, file_meta_text};
+    use super::{EmptyKind, event_chrome, file_meta_text, progress_percent};
     use crate::document_engine::UiColumnLayout;
     use crate::model::{CachedRow, DisplayCell, ImmutableRowCache};
     use crate::worker::{WorkerEvent, WorkerPhase, WorkerProgress, WorkerResult};
@@ -187,5 +187,38 @@ mod tests {
         );
         assert_eq!(file_meta_text(None), "Opening local file...");
         assert_eq!(file_meta_text(Some(12)), "12 bytes | read-only source");
+    }
+
+    #[test]
+    fn rows_not_cached_yet_show_the_indexing_state_and_done_hides_the_rule() {
+        let mut indexing = ready_event();
+        indexing.cached_rows = 0;
+        indexing.phase = WorkerPhase::Scanning;
+        let chrome = event_chrome(&indexing);
+        assert!(!chrome.grid_visible && chrome.progress_visible);
+        assert_eq!(chrome.empty_state, Some(EmptyKind::Indexing));
+
+        let mut done = ready_event();
+        done.phase = WorkerPhase::Complete;
+        done.progress.complete = true;
+        done.progress.scanned_bytes = 12;
+        let chrome = event_chrome(&done);
+        assert!(chrome.grid_visible && !chrome.progress_visible);
+        assert_eq!(chrome.progress_percent, 100);
+        assert_eq!(EmptyKind::Welcome.text()[0], "LEANROWS");
+        assert_eq!(EmptyKind::default(), EmptyKind::Welcome);
+    }
+
+    #[test]
+    fn progress_is_a_bounded_percent() {
+        assert_eq!(progress_percent(0, 0), 100);
+        assert_eq!(progress_percent(0, 200), 0);
+        assert_eq!(progress_percent(1, 200), 0);
+        assert_eq!(progress_percent(2, 200), 1);
+        assert_eq!(progress_percent(199, 200), 99);
+        assert_eq!(progress_percent(200, 200), 100);
+        assert_eq!(progress_percent(400, 200), 100);
+        assert_eq!(progress_percent(u64::MAX, 1), 100);
+        assert_eq!(progress_percent(u64::MAX / 2, u64::MAX), 49);
     }
 }
