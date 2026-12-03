@@ -19,6 +19,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use leanrows_shell::tabs::{MAX_OPEN_TABS, SUPPORTED_EXTENSIONS};
+
 /// The longest one command may take to answer.
 const STEP_TIMEOUT: Duration = Duration::from_mins(1);
 
@@ -495,5 +497,88 @@ fn the_open_buttons_and_ctrl_o_show_the_open_dialog() -> Result<(), String> {
     assert_eq!(list(&settled, "labels"), ["picked.csv"], "{settled}");
     assert_eq!(text(&settled, "focus"), "grid", "{settled}");
     assert!(!flag(&settled, "svg_loader"), "{settled}");
+    app.finish()
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn an_open_or_a_drop_of_exactly_32_files_opens_them_all_and_33_open_none() -> Result<(), String> {
+    let scratch = Scratch::new("exact")?;
+    let mut files = Vec::new();
+    for index in 0..=MAX_OPEN_TABS {
+        files.push(scratch.csv(&format!("file{index:02}.csv"), 3)?);
+    }
+    let joined = |paths: &[PathBuf]| -> String {
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\t")
+    };
+
+    // The Open dialog's result: 33 files are refused as a whole and the
+    // window keeps its blank tab; 32 files open in 32 tabs.
+    let (mut app, ready) = App::start()?;
+    let refused = app.run(
+        &format!("dialog-result {}", joined(&files)),
+        "dialog-closed",
+    )?;
+    assert_eq!(
+        text(&refused, "status"),
+        "Too many files were selected at once; select fewer files"
+    );
+    assert_eq!(list(&refused, "labels"), list(&ready, "labels"));
+    assert_eq!(count(&refused, "workers"), 0);
+    app.run(
+        &format!("dialog-result {}", joined(&files[..MAX_OPEN_TABS])),
+        "dialog-closed",
+    )?;
+    let opened = app.run("wait", "wait")?;
+    assert_eq!(list(&opened, "labels").len(), MAX_OPEN_TABS, "{opened}");
+    assert_eq!(count(&opened, "workers"), 32);
+    app.finish()?;
+
+    // A drop of exactly 32 files into an empty window opens them all.
+    let (mut app, _) = App::start()?;
+    app.run(&format!("drop {}", joined(&files[..MAX_OPEN_TABS])), "drop")?;
+    let dropped = app.run("wait", "wait")?;
+    assert_eq!(list(&dropped, "labels").len(), MAX_OPEN_TABS, "{dropped}");
+    assert!(text(&dropped, "status").starts_with("Ready"), "{dropped}");
+    app.finish()
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn the_open_dialog_shows_data_files_first_and_opens_only_once() -> Result<(), String> {
+    let (mut app, _) = App::start()?;
+    let first = app.run("click-open", "click-open")?;
+    assert!(flag(&first, "dialog_open"), "{first}");
+    // A second press while the dialog is open shows no second dialog. The
+    // chooser maps after the portal call fails, so give it time to appear.
+    app.run("click-open", "click-open")?;
+    std::thread::sleep(Duration::from_secs(2));
+    let state = app.run("report", "report")?;
+    assert_eq!(count(&state, "toplevels"), 2, "{state}");
+
+    // The data filter comes first and is chosen; it takes every kind
+    // LeanRows reads and nothing else. The second takes every file.
+    let filters = app.run("dialog-filters", "dialog-filters")?;
+    assert_eq!(
+        list(&filters, "filters"),
+        ["Data and log files", "All files"],
+        "{filters}"
+    );
+    assert_eq!(text(&filters, "current"), "Data and log files", "{filters}");
+    assert_eq!(text(&filters, "default"), "Data and log files", "{filters}");
+    let mut supported: Vec<String> = SUPPORTED_EXTENSIONS
+        .iter()
+        .map(|extension| format!("sample.{extension}"))
+        .collect();
+    assert_eq!(list(&filters, "data_accepts"), supported, "{filters}");
+    supported.extend(["photo.png", "README"].map(String::from));
+    assert_eq!(list(&filters, "all_accepts"), supported, "{filters}");
+
+    let closed = app.run("dialog-cancel", "dialog-closed")?;
+    assert!(!flag(&closed, "dialog_open"), "{closed}");
     app.finish()
 }

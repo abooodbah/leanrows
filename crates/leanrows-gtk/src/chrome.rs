@@ -17,7 +17,9 @@ use crate::grid_widget::GridView;
 use crate::icons::TAB_CLOSE_ICON;
 
 /// The chrome's own rules, on top of the system theme; the themes of a
-/// later story replace the colours.
+/// later story replace the colours. The progress node also gets
+/// `margin: 0`: GTK's theme gives it `margin: 0 -1px` to cover the trough
+/// border, and with the borders removed here it would measure -2 px wide.
 const CSS: &str = "
 .lr-toolbar { padding: 6px 10px; border-bottom: 1px solid alpha(currentColor, 0.15); }
 .lr-wordmark { font-weight: bold; font-size: 0.8em; padding: 2px 5px; border-radius: 6px;
@@ -25,7 +27,7 @@ const CSS: &str = "
 .lr-file-name { font-weight: bold; }
 .lr-file-meta { font-size: 0.85em; opacity: 0.7; }
 progressbar.lr-progress > trough { min-height: 2px; border-radius: 0; border: none; }
-progressbar.lr-progress > trough > progress { min-height: 2px; border-radius: 0; border: none; }
+progressbar.lr-progress > trough > progress { min-height: 2px; border-radius: 0; border: none; margin: 0; }
 notebook.lr-tabs > header { border-bottom: 1px solid alpha(currentColor, 0.15); }
 notebook.lr-tabs > header > tabs > tab { padding: 2px 4px 2px 10px; min-height: 0; }
 notebook.lr-tabs > stack { min-height: 0; }

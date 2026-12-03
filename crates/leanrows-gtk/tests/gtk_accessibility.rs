@@ -57,6 +57,8 @@ struct Run {
     ready: String,
     client: String,
     report: String,
+    /// The `Gtk-WARNING` lines the app wrote to standard error.
+    gtk_warnings: Vec<String>,
 }
 
 /// Starts the app on `fixture`, waits for its ready line, runs the client
@@ -69,17 +71,40 @@ fn run(fixture: &Path, rows: u64, columns: u64, keys: Keys) -> Result<Run, Strin
         .env_remove("GDK_DEBUG")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("cannot start {}: {error}", display::BINARY))?;
     let stdin = app.stdin.take();
+    let warnings = read_gtk_warnings(&mut app)?;
     let lines = read_lines(&mut app)?;
     let result = drive(&app, stdin, &lines, (rows, columns), keys);
     if result.is_err() {
         let _ = app.kill();
     }
     let _ = app.wait();
-    result
+    let gtk_warnings = warnings
+        .join()
+        .map_err(|_| String::from("the standard error reader panicked"))?;
+    result.map(|run| Run {
+        gtk_warnings,
+        ..run
+    })
+}
+
+/// Copies the app's standard error to the test's, and keeps the
+/// `Gtk-WARNING` lines.
+fn read_gtk_warnings(app: &mut Child) -> Result<std::thread::JoinHandle<Vec<String>>, String> {
+    let stderr = app.stderr.take().ok_or("the app has no stderr")?;
+    Ok(std::thread::spawn(move || {
+        let mut warnings = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("{line}");
+            if line.contains("Gtk-WARNING") {
+                warnings.push(line);
+            }
+        }
+        warnings
+    }))
 }
 
 fn read_lines(app: &mut Child) -> Result<mpsc::Receiver<String>, String> {
@@ -138,6 +163,7 @@ fn drive(
                 ready,
                 client: String::new(),
                 report,
+                gtk_warnings: Vec::new(),
             });
         }
         Keys::None => None,
@@ -174,6 +200,7 @@ fn drive(
         ready,
         client,
         report,
+        gtk_warnings: Vec::new(),
     })
 }
 
@@ -503,6 +530,14 @@ fn the_memory_budget_holds_while_a_screen_reader_reads_the_grid() -> Result<(), 
             }
             assert_objects_match_the_view(report);
             assert_eq!(flag(report, "svg_loader"), Some(false), "{report}");
+            // The window shows its progress rule while the file is read; no
+            // part of it may report a size GTK refuses.
+            assert_eq!(
+                run.gtk_warnings,
+                Vec::<String>::new(),
+                "{}: GTK warned",
+                fixture.name
+            );
             let after = count(report, "pss_after_trim_bytes");
             println!(
                 "{} run {attempt} ({backend_name}): PSS with a screen reader, after trim {:.2} MiB, {} row and {} cell objects",
