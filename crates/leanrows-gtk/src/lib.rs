@@ -8,7 +8,9 @@
 
 pub mod args;
 pub mod budget;
+pub mod contrast;
 pub mod frame;
+pub mod grid_a11y;
 pub mod grid_layout;
 pub mod icons;
 pub mod memory;
@@ -17,6 +19,8 @@ pub mod viewport;
 
 #[cfg(target_os = "linux")]
 mod app;
+#[cfg(target_os = "linux")]
+mod grid_accessible;
 #[cfg(target_os = "linux")]
 mod grid_widget;
 

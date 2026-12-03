@@ -23,7 +23,8 @@ use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult};
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
 use crate::frame::FrameRecord;
-use crate::grid_layout::format_accessible_cell_label;
+use crate::grid_a11y::active_cell_name;
+use crate::grid_accessible::live_objects;
 use crate::grid_widget::GridView;
 use crate::icons::{RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
 use crate::memory::{current_pss_bytes, svg_loader_mapped};
@@ -59,7 +60,10 @@ pub fn run() -> ExitCode {
     };
 
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
-    if matches!(arguments.mode, Mode::DocumentSmoke | Mode::Measure) {
+    if matches!(
+        arguments.mode,
+        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest
+    ) {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = gtk4::Application::new(Some(APPLICATION_ID), flags);
@@ -91,6 +95,18 @@ pub fn run() -> ExitCode {
             }
         });
     });
+    if arguments.mode == Mode::AccessibilityTest {
+        // The test ends when standard input gives a line or ends; the
+        // reading thread only queues the report on the main loop.
+        std::thread::spawn(|| {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            glib::idle_add_full(glib::Priority::DEFAULT, || {
+                with_shell(Shell::finish_accessibility_test);
+                glib::ControlFlow::Break
+            });
+        });
+    }
     if arguments.mode != Mode::Window {
         let timeout_shell = Rc::downgrade(&shell);
         glib::timeout_add_local_once(TEST_TIMEOUT, move || {
@@ -458,7 +474,79 @@ impl Shell {
             Mode::DocumentSmoke => self.finish_smoke_when_drawn(&grid, frame),
             Mode::Measure => self.measure_step(&grid, frame),
             Mode::HandoverTest => self.finish_handover_when_drawn(frame),
+            Mode::AccessibilityTest => self.accessibility_ready_when_drawn(&grid, frame),
         }
+    }
+
+    /// Prints the ready line once row 0 is drawn and the scan is complete,
+    /// so the screen reader client sees the final row count.
+    fn accessibility_ready_when_drawn(&self, grid: &GridView, frame: FrameRecord) {
+        if self.probe.borrow().stage != Stage::FirstRows || !frame.shows_first_rows() {
+            return;
+        }
+        let complete = self
+            .document
+            .borrow()
+            .latest
+            .as_ref()
+            .is_some_and(|event| event.progress.complete);
+        if !complete {
+            return;
+        }
+        self.probe.borrow_mut().stage = Stage::ScanComplete;
+        let (rows, cols) = grid.shape();
+        let (live_rows, live_cells) = live_objects();
+        println!(
+            "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"ready\",\"pid\":{},\"rows\":{rows},\"columns\":{cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells}}}",
+            std::process::id()
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+
+    /// The accessibility test's report: what the grid holds after the
+    /// client ran, and the PSS after a heap trim.
+    fn finish_accessibility_test(self: &Rc<Self>) {
+        if self.probe.borrow().stage != Stage::ScanComplete {
+            self.fail("the accessibility test ended before the rows were ready");
+            return;
+        }
+        self.probe.borrow_mut().stage = Stage::Done;
+        let Some(grid) = self.grid() else {
+            self.fail("the window is gone");
+            return;
+        };
+        let Some(reading) = self.read_around_trim() else {
+            return;
+        };
+        let (rows, cols) = grid.shape();
+        let (active_row, active_col) = grid.active_cell();
+        let (live_rows, live_cells) = live_objects();
+        let (accessible_rows, accessible_cols) = grid.accessible_shape();
+        let view = grid.view_span();
+        let (view_rows, view_cols) = (view.row_slots(), view.col_slots());
+        let (grid_relations, row_relations, cell_relations) = grid.accessible_relations_set();
+        let frame = grid.last_frame();
+        // The grid lines' opacity as a share of the text's, in thousandths.
+        let text_alpha = f32::from_bits(frame.text_rgba[3]);
+        let line_alpha = f32::from_bits(frame.grid_line_rgba[3]);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let line_milli = if text_alpha > 0.0 {
+            (line_alpha / text_alpha * 1000.0).round() as u32
+        } else {
+            0
+        };
+        println!(
+            "{{\"schema\":\"leanrows.gtk-accessibility\",\"version\":1,\"state\":\"report\",\"rows\":{rows},\"columns\":{cols},\"active_row\":{active_row},\"active_column\":{active_col},\"accessible_rows\":{accessible_rows},\"accessible_columns\":{accessible_cols},\"view_rows\":{view_rows},\"view_columns\":{view_cols},\"live_row_objects\":{live_rows},\"live_cell_objects\":{live_cells},\"grid_count_relations\":{grid_relations},\"row_position_relations\":{row_relations},\"active_cell_position_relations\":{cell_relations},\"pss_before_trim_bytes\":{},\"pss_after_trim_bytes\":{},\"svg_loader\":{},\"high_contrast\":{},\"frame_high_contrast\":{},\"grid_line_alpha_milli\":{line_milli},\"active_border_drawn\":{},\"active_border_is_text\":{},\"label\":\"{}\"}}",
+            reading.before,
+            reading.after,
+            reading.svg_loader,
+            grid.high_contrast(),
+            frame.high_contrast,
+            frame.active_border_rgba.is_some(),
+            frame.active_border_rgba == Some(frame.text_rgba),
+            escape_json(&grid.accessible_label()),
+        );
+        self.app.quit();
     }
 
     fn finish_smoke_when_drawn(&self, grid: &GridView, frame: FrameRecord) {
@@ -508,7 +596,9 @@ impl Shell {
             .is_some_and(|focus| focus == *grid.upcast_ref::<gtk4::Widget>());
         grid.select_cell(0, 1, false);
         let accessibility =
-            grid.accessible_label() == format_accessible_cell_label(0, 1, first_cell);
+            self.document.borrow().latest.as_ref().is_some_and(|event| {
+                grid.accessible_label() == active_cell_name(&event.cache, 0, 1)
+            }) && grid.accessible_label().ends_with(first_cell);
         let theme_text = grid.color();
         let system_colors = grid.has_css_class("view")
             && frame.text_rgba

@@ -17,9 +17,6 @@ pub const CELL_PADDING_X: f32 = 6.0;
 /// Default width of each data column in pixels.
 pub const DEFAULT_DATA_COL_WIDTH: f32 = 120.0;
 
-/// Maximum UTF-8 bytes included from a cell value in the accessible summary label.
-const MAX_ACCESSIBLE_VALUE_BYTES: usize = 96;
-
 /// Visible row window computed from the vertical adjustment and viewport height.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VisibleRows {
@@ -393,28 +390,6 @@ pub fn write_column_header(buf: &mut String, col: usize) {
     }
 }
 
-/// Formats a bounded single-node accessible description for the focused cell.
-#[must_use]
-pub fn format_accessible_cell_label(row: u64, col: usize, value: &str) -> String {
-    let row_one_based = row.saturating_add(1);
-    let mut header = String::with_capacity(16);
-    write_column_header(&mut header, col);
-
-    let preview = truncate_utf8_prefix(value, MAX_ACCESSIBLE_VALUE_BYTES);
-    format!("Row {row_one_based}, {header}: {preview}")
-}
-
-fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn row_index_column_width(total_rows: u64) -> f32 {
     let digits = total_rows.max(1).ilog10() + 1;
     let clamped_digits = digits.clamp(4, 12);
@@ -452,7 +427,7 @@ fn f64_to_f32_nonneg(val: f64) -> f32 {
 mod tests {
     use super::{
         DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows,
-        format_accessible_cell_label, write_column_header,
+        write_column_header,
     };
 
     #[test]
@@ -503,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn handles_hit_test_keyboard_navigation_and_accessible_summary() {
+    fn handles_hit_test_keyboard_navigation_and_column_headers() {
         let geo = GridGeometry::new(100_000, 64, 24.0);
         // Header y=10 is ignored; body y=30 hits row 0; x=10 hits col 0.
         assert_eq!(geo.hit_test_cell(10.0, 10.0, 0.0, 0.0, 700.0), None);
@@ -522,9 +497,6 @@ mod tests {
         assert_eq!(pos, (99_999, 63));
         pos = geo.step_selection(pos.0, pos.1, NavKey::CtrlHome, 28);
         assert_eq!(pos, (0, 0));
-
-        let label = format_accessible_cell_label(99_999, 63, "r99999_c62");
-        assert_eq!(label, "Row 100000, Column 63: r99999_c62");
 
         let mut hdr = String::new();
         write_column_header(&mut hdr, 0);
