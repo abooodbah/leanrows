@@ -106,16 +106,36 @@ pub fn classify_bsd_mount_flags(flags: u64, mnt_local_flag: u64) -> io::Result<(
 
 #[cfg(unix)]
 fn unix_ensure_local_volume(path: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::mem::MaybeUninit;
-    use std::os::unix::ffi::OsStrExt;
+    ensure_local_volume_with(path, statfs_path)
+}
 
-    let _ = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path contains an interior NUL byte",
-        )
-    })?;
+/// Runs `statfs(2)` on one NUL-terminated path.
+#[cfg(unix)]
+fn statfs_path(path: &std::ffi::CStr) -> io::Result<libc::statfs> {
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `path` is NUL-terminated and `stats` points to writable
+    // `libc::statfs` storage for the synchronous syscall.
+    #[allow(unsafe_code)]
+    let rc = unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `libc::statfs` returned `0`, leaving `stats` initialized.
+    #[allow(unsafe_code)]
+    let stats = unsafe { stats.assume_init() };
+    Ok(stats)
+}
+
+/// Asks `statfs` about `path`, or about its nearest existing ancestor when
+/// `path` does not exist yet, and classifies that file system. The real
+/// caller passes [`statfs_path`]; tests pass a file-system type of their own.
+#[cfg(unix)]
+fn ensure_local_volume_with<F>(path: &Path, mut statfs: F) -> io::Result<()>
+where
+    F: FnMut(&std::ffi::CStr) -> io::Result<libc::statfs>,
+{
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
 
     let mut probe = path;
     let mut tried_dot = false;
@@ -126,18 +146,10 @@ fn unix_ensure_local_volume(path: &Path) -> io::Result<()> {
                 "path contains an interior NUL byte",
             )
         })?;
-        let mut stats = MaybeUninit::<libc::statfs>::zeroed();
-        // SAFETY: `c_path` is NUL-terminated and `stats` points to writable
-        // `libc::statfs` storage for the synchronous syscall.
-        #[allow(unsafe_code)]
-        let rc = unsafe { libc::statfs(c_path.as_ptr(), stats.as_mut_ptr()) };
-        if rc == 0 {
-            // SAFETY: `libc::statfs` returned `0`, leaving `stats` initialized.
-            #[allow(unsafe_code)]
-            let stats = unsafe { stats.assume_init() };
-            return check_statfs_local(&stats);
-        }
-        let error = io::Error::last_os_error();
+        let error = match statfs(&c_path) {
+            Ok(stats) => return check_statfs_local(&stats),
+            Err(error) => error,
+        };
         if error.kind() != io::ErrorKind::NotFound {
             return Err(error);
         }
@@ -376,5 +388,75 @@ mod tests {
             .ok_or("expected interior NUL path to fail")?;
         assert_eq!(nul_err.kind(), io::ErrorKind::InvalidInput);
         Ok(())
+    }
+
+    /// A `statfs` answer naming a network file system (`remote`) or a local one.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[allow(unsafe_code)]
+    fn statfs_answer(remote: bool) -> libc::statfs {
+        // SAFETY: `libc::statfs` holds only integers and integer arrays, so
+        // all-zero bytes are a valid value.
+        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+        #[cfg(target_os = "linux")]
+        {
+            // NFS_SUPER_MAGIC, or EXT4_SUPER_MAGIC.
+            stats.f_type = if remote { 0x6969 } else { 0xEF53 };
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            stats.f_flags = if remote {
+                0
+            } else {
+                libc::MNT_LOCAL.cast_unsigned()
+            };
+        }
+        stats
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn an_injected_network_file_system_is_refused_through_the_ancestor_walk() {
+        use std::ffi::CStr;
+        use std::io;
+        use std::path::Path;
+
+        let mut asked = Vec::new();
+        let refused = super::ensure_local_volume_with(
+            Path::new("/mnt/share/data/missing.csv"),
+            |path: &CStr| {
+                asked.push(path.to_bytes().to_vec());
+                if path.to_bytes() == b"/mnt/share" {
+                    Ok(statfs_answer(true))
+                } else {
+                    Err(io::Error::from(io::ErrorKind::NotFound))
+                }
+            },
+        );
+        assert_eq!(
+            refused.err().map(|error| error.kind()),
+            Some(io::ErrorKind::Unsupported)
+        );
+        assert_eq!(
+            asked,
+            [
+                b"/mnt/share/data/missing.csv".to_vec(),
+                b"/mnt/share/data".to_vec(),
+                b"/mnt/share".to_vec(),
+            ]
+        );
+
+        let local = super::ensure_local_volume_with(Path::new("/srv/local.csv"), |_: &CStr| {
+            Ok(statfs_answer(false))
+        });
+        assert!(local.is_ok(), "{local:?}");
+
+        let denied =
+            super::ensure_local_volume_with(Path::new("/srv/denied/local.csv"), |_: &CStr| {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            });
+        assert_eq!(
+            denied.err().map(|error| error.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
     }
 }
