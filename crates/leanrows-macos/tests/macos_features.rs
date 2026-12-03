@@ -41,15 +41,21 @@ fn value(line: &str, key: &str) -> Option<String> {
     let rest = &line[start..];
     if let Some(text) = rest.strip_prefix('"') {
         let mut out = String::new();
-        let mut escaped = false;
-        for character in text.chars() {
-            match (escaped, character) {
-                (false, '\\') => escaped = true,
-                (false, '"') => return Some(out),
-                (_, c) => {
-                    escaped = false;
-                    out.push(c);
-                }
+        let mut characters = text.chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '"' => return Some(out),
+                '\\' => match characters.next()? {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    'u' => {
+                        let hex: String = characters.by_ref().take(4).collect();
+                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    }
+                    other => out.push(other),
+                },
+                other => out.push(other),
             }
         }
         None
@@ -64,12 +70,13 @@ fn value(line: &str, key: &str) -> Option<String> {
 
 #[test]
 fn the_reader_takes_strings_numbers_and_null() {
-    let line = r#"{"a":"r0_c0","b":12,"c":null,"d":"say \"hi\"","e":true}"#;
+    let line = r#"{"a":"r0_c0","b":12,"c":null,"d":"say \"hi\"","e":true,"t":"1\u0009x\\y"}"#;
     assert_eq!(value(line, "a").as_deref(), Some("r0_c0"));
     assert_eq!(value(line, "b").as_deref(), Some("12"));
     assert_eq!(value(line, "c").as_deref(), Some("null"));
     assert_eq!(value(line, "d").as_deref(), Some("say \"hi\""));
     assert_eq!(value(line, "e").as_deref(), Some("true"));
+    assert_eq!(value(line, "t").as_deref(), Some("1\tx\\y"));
     assert_eq!(value(line, "f"), None);
 }
 
