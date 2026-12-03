@@ -475,11 +475,12 @@ impl Shell {
             && grid.is_mapped()
             && grid.width() > 0
             && grid.height() > 0;
-        let keyboard_focus = grid.grab_focus()
-            && window
-                .as_ref()
-                .and_then(GtkWindowExt::focus)
-                .is_some_and(|focus| focus == *grid.upcast_ref::<gtk4::Widget>());
+        // The grid must already hold the keyboard focus the window gave it;
+        // the check does not take the focus itself.
+        let keyboard_focus = window
+            .as_ref()
+            .and_then(GtkWindowExt::focus)
+            .is_some_and(|focus| focus == *grid.upcast_ref::<gtk4::Widget>());
         grid.select_cell(0, 1, false);
         let accessibility =
             grid.accessible_label() == format_accessible_cell_label(0, 1, first_cell);
