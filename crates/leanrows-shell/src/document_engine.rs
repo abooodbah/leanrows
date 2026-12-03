@@ -3322,6 +3322,9 @@ mod tests {
         .into_parts();
         assert_eq!(cell_text(&first, 0, 1)?, "old-one");
 
+        // The rename changes the replaced inode's ctime only once the coarse
+        // kernel clock has ticked past the time the fixture was written.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         fs::rename(replacement.path(), original.path())?;
 
         assert!(matches!(
@@ -3335,6 +3338,38 @@ mod tests {
             engine.snapshot(0, &token, token.snapshot()),
             Err(DocumentEngineError::SourceIntegrityLost)
         ));
+        Ok(())
+    }
+
+    /// Find and sort read through a cloned handle. Their strong check names an
+    /// atomic replacement as an identity change, not as a revision of the
+    /// unlinked file whose ctime the rename moved.
+    #[cfg(unix)]
+    #[test]
+    fn unix_query_source_names_atomic_replacement_an_identity_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original = TempFixture::file("log", b"old-one\nold-two\n")?;
+        let replacement = TempFixture::file("log", b"new-one\nnew-two\n")?;
+        let token = CancellationToken::new();
+        let (engine, _) = DocumentEngine::open_sheet_with_options(
+            original.path(),
+            OpenChoices::default(),
+            super::CellEncoding::Utf16,
+            crate::platform::portable_platform(),
+            &token,
+            token.snapshot(),
+        )?
+        .into_parts();
+        let (source, _) = engine.query_plan()?.into_parts();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::rename(replacement.path(), original.path())?;
+
+        let error = source
+            .verify_strong_source()
+            .err()
+            .ok_or("the replaced path was accepted")?;
+        assert!(error.to_string().contains("IdentityChanged"), "{error}");
         Ok(())
     }
 
