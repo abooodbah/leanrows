@@ -594,39 +594,44 @@ impl Shell {
         *self.dialog.borrow_mut() = Some(cancel.clone());
         let weak = Rc::downgrade(self);
         dialog.open_multiple(Some(&window), Some(&cancel), move |result| {
-            let Some(shell) = weak.upgrade() else {
-                return;
-            };
-            shell.dialog.borrow_mut().take();
-            match result {
-                Ok(files) => {
-                    let paths: Vec<PathBuf> = (0..files.n_items())
-                        .filter_map(|index| files.item(index).and_downcast::<gio::File>())
-                        .filter_map(|file| file.path())
-                        .collect();
-                    if paths.len() > MAX_OPEN_TABS {
-                        shell.set_status(strings().open_dialog_too_many);
-                    } else {
-                        shell.open_paths(paths);
-                    }
-                }
-                Err(error)
-                    if error.matches(gtk4::DialogError::Dismissed)
-                        || error.matches(gtk4::DialogError::Cancelled) =>
-                {
-                    shell.focus_content();
-                }
-                Err(error) => {
-                    shell.set_status(&failed(
-                        strings().status_open_one_failed,
-                        &error.to_string(),
-                    ));
-                }
-            }
-            if shell.mode == Mode::TabsTest {
-                shell.print_tabs_report("dialog-closed");
+            if let Some(shell) = weak.upgrade() {
+                shell.finish_open_dialog(result);
             }
         });
+    }
+
+    /// The Open dialog's result: at most [`MAX_OPEN_TABS`] files open at
+    /// once, and more are refused as a whole.
+    fn finish_open_dialog(self: &Rc<Self>, result: Result<gio::ListModel, glib::Error>) {
+        self.dialog.borrow_mut().take();
+        match result {
+            Ok(files) => {
+                let paths: Vec<PathBuf> = (0..files.n_items())
+                    .filter_map(|index| files.item(index).and_downcast::<gio::File>())
+                    .filter_map(|file| file.path())
+                    .collect();
+                if paths.len() > MAX_OPEN_TABS {
+                    self.set_status(strings().open_dialog_too_many);
+                } else {
+                    self.open_paths(paths);
+                }
+            }
+            Err(error)
+                if error.matches(gtk4::DialogError::Dismissed)
+                    || error.matches(gtk4::DialogError::Cancelled) =>
+            {
+                self.focus_content();
+            }
+            Err(error) => {
+                self.set_status(&failed(
+                    strings().status_open_one_failed,
+                    &error.to_string(),
+                ));
+            }
+        }
+        if self.mode == Mode::TabsTest {
+            self.print_tabs_report("dialog-closed");
+        }
     }
 
     fn set_status(&self, message: &str) {
@@ -1106,6 +1111,8 @@ impl Shell {
                 }
             }
             "dialog-accept" => self.accept_dialog(Path::new(argument)),
+            "dialog-result" => self.finish_open_dialog(Ok(file_list(argument))),
+            "dialog-filters" => self.print_dialog_filters(),
             "key" => {
                 if self.press(argument) {
                     self.print_tabs_report(verb);
@@ -1134,14 +1141,7 @@ impl Shell {
                 }
                 self.print_tabs_report(verb);
             }
-            "dialog-cancel" => {
-                // The dialog's callback prints `dialog-closed`.
-                let cancel = self.dialog.borrow().clone();
-                match cancel {
-                    Some(cancel) => cancel.cancel(),
-                    None => self.fail("no Open dialog is open"),
-                }
-            }
+            "dialog-cancel" => self.cancel_dialog(),
             "select" => {
                 let (Some(grid), Ok(row)) = (self.grid(), argument.parse::<u64>()) else {
                     self.fail(&format!("cannot select row {argument}"));
@@ -1276,6 +1276,65 @@ impl Shell {
         self.app.quit();
     }
 
+    /// Test only: cancels the Open dialog; its callback prints
+    /// `dialog-closed`.
+    fn cancel_dialog(&self) {
+        let cancel = self.dialog.borrow().clone();
+        match cancel {
+            Some(cancel) => cancel.cancel(),
+            None => self.fail("no Open dialog is open"),
+        }
+    }
+
+    /// Test only: the filters of GTK's in-process Open dialog, the one
+    /// chosen, and which sample file names each takes.
+    #[allow(deprecated)]
+    fn print_dialog_filters(&self) {
+        let Some(main) = self.window.borrow().clone() else {
+            return;
+        };
+        let Some(dialog) = chooser_dialog(main.upcast_ref()) else {
+            self.fail("no in-process Open dialog is open");
+            return;
+        };
+        let samples: Vec<String> = SUPPORTED_EXTENSIONS
+            .iter()
+            .map(|extension| format!("sample.{extension}"))
+            .chain(["photo.png", "README"].map(String::from))
+            .collect();
+        let filters = dialog.filters();
+        let all: Vec<gtk4::FileFilter> = (0..filters.n_items())
+            .filter_map(|index| filters.item(index).and_downcast::<gtk4::FileFilter>())
+            .collect();
+        let name = |filter: &gtk4::FileFilter| filter.name().map(String::from).unwrap_or_default();
+        let accepts = |filter: Option<&gtk4::FileFilter>| -> Vec<String> {
+            let Some(filter) = filter else {
+                return Vec::new();
+            };
+            samples
+                .iter()
+                .filter(|sample| {
+                    let info = gio::FileInfo::new();
+                    info.set_display_name(sample);
+                    filter.match_(&info)
+                })
+                .cloned()
+                .collect()
+        };
+        let names: Vec<String> = all.iter().map(name).collect();
+        let current = dialog
+            .filter()
+            .map(|filter| name(&filter))
+            .unwrap_or_default();
+        println!(
+            "{{\"schema\":\"leanrows.gtk-tabs\",\"version\":1,\"reply\":\"dialog-filters\",\"filters\":{},\"current\":\"{}\",\"data_accepts\":{},\"all_accepts\":{}}}",
+            json_strings(&names),
+            escape_json(&current),
+            json_strings(&accepts(all.first())),
+            json_strings(&accepts(all.get(1))),
+        );
+    }
+
     /// Test only: picks `path` in GTK's in-process Open dialog and presses
     /// Open; the dialog's own callback opens it and prints `dialog-closed`.
     #[allow(deprecated)]
@@ -1366,13 +1425,7 @@ impl Shell {
         let (active_row, active_col) = grid.active_cell();
         let toplevels = gtk4::Window::toplevels().n_items();
         let (dialog_icons, missing_icons) = dialog_icons(window.upcast_ref());
-        let quoted = |items: &[String]| {
-            let inner: Vec<String> = items
-                .iter()
-                .map(|item| format!("\"{}\"", escape_json(item)))
-                .collect();
-            format!("[{}]", inner.join(","))
-        };
+        let quoted = json_strings;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let percent = (chrome.progress.fraction() * 100.0).round() as u64;
         println!(
@@ -1776,6 +1829,25 @@ fn controller<T: IsA<gtk4::EventController> + IsA<glib::Object>>(
 ) -> Option<T> {
     let controllers = widget.observe_controllers();
     (0..controllers.n_items()).find_map(|index| controllers.item(index).and_downcast::<T>())
+}
+
+/// Test only: the files of a tab-separated path list, as the Open dialog
+/// returns them; GTK's own chooser picks only one file in the test.
+fn file_list(paths: &str) -> gio::ListModel {
+    let files = gio::ListStore::new::<gio::File>();
+    for path in paths.split('\t') {
+        files.append(&gio::File::for_path(path));
+    }
+    files.upcast()
+}
+
+/// A JSON array of strings.
+fn json_strings(items: &[String]) -> String {
+    let inner: Vec<String> = items
+        .iter()
+        .map(|item| format!("\"{}\"", escape_json(item)))
+        .collect();
+    format!("[{}]", inner.join(","))
 }
 
 /// The Open dialog GTK shows in this process when no portal answers.
