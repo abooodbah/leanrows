@@ -5,8 +5,6 @@
 //! replaced to match the rest of the chrome, and each tab gets a close glyph.
 //! A middle click anywhere on a tab also closes it.
 
-use std::path::Path;
-
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
@@ -143,38 +141,6 @@ pub(super) fn invalidate(strip: HWND) {
     }
     // SAFETY: The strip owns its update region; painting covers the client.
     let _ = unsafe { InvalidateRect(Some(strip), None, false) };
-}
-
-/// Tab labels for a set of open files: the file name, plus the parent folder
-/// when two open files share a name.
-pub(super) fn labels(paths: &[Option<&Path>]) -> Vec<String> {
-    let names: Vec<String> = paths
-        .iter()
-        .map(|path| {
-            path.and_then(Path::file_name).map_or_else(
-                || String::from("LeanRows"),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
-    let folded: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
-    names
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let shared = folded
-                .iter()
-                .enumerate()
-                .any(|(other, candidate)| other != index && *candidate == folded[index]);
-            let parent = paths[index]
-                .and_then(Path::parent)
-                .and_then(Path::file_name);
-            match parent {
-                Some(parent) if shared => format!("{name} ({})", parent.to_string_lossy()),
-                _ => name.clone(),
-            }
-        })
-        .collect()
 }
 
 unsafe extern "system" fn tab_subclass_proc(
@@ -618,27 +584,9 @@ fn point_from_lparam(lparam: LPARAM) -> POINT {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 
-    use super::{close_rect, close_visible, contains, labels, point_from_lparam};
-
-    #[test]
-    fn labels_add_the_folder_only_when_file_names_collide() {
-        let first = Path::new(r"C:\logs\2026\app.log");
-        let second = Path::new(r"D:\archive\APP.LOG");
-        let third = Path::new(r"C:\data\rows.csv");
-        assert_eq!(
-            labels(&[Some(first), Some(second), Some(third), None]),
-            vec![
-                String::from("app.log (2026)"),
-                String::from("APP.LOG (archive)"),
-                String::from("rows.csv"),
-                String::from("LeanRows"),
-            ]
-        );
-    }
+    use super::{close_rect, close_visible, contains, point_from_lparam};
 
     #[test]
     fn close_target_is_a_centered_square_inside_the_tab() {

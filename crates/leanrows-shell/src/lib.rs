@@ -4,6 +4,7 @@
 //! localization shared across `LeanRows` frontends.
 
 pub mod accessibility;
+pub mod chrome;
 pub mod columns;
 pub mod document_engine;
 pub mod localization;
@@ -13,6 +14,7 @@ pub mod platform;
 pub mod scroll;
 pub mod shortcuts;
 pub mod sort_coordinator;
+pub mod tabs;
 pub mod update;
 pub mod worker;
 pub mod zoom;
