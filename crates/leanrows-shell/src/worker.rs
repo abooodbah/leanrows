@@ -1685,7 +1685,7 @@ fn windows_sort_scratch_dir(local_app_data: Option<&std::ffi::OsStr>) -> PathBuf
         .join(SORT_CACHE_DIRECTORY)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn unix_application_scratch_dir(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -1702,7 +1702,36 @@ fn unix_application_scratch_dir(
     ))
 }
 
-#[cfg(any(not(windows), test))]
+/// macOS keeps an application's caches in `~/Library/Caches/<application>`.
+/// `XDG_CACHE_HOME` is a Linux convention and is not read there.
+#[cfg(any(target_os = "macos", test))]
+fn apple_application_scratch_dir(home: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    home.filter(|value| !value.is_empty())
+        .map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join("LeanRows")
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "HOME is required for the LeanRows cache",
+            )
+        })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn apple_query_scratch_dir(home: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    apple_application_scratch_dir(home).map(|dir| dir.join(QUERY_CACHE_DIRECTORY))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn apple_sort_scratch_dir(home: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    apple_application_scratch_dir(home).map(|dir| dir.join(SORT_CACHE_DIRECTORY))
+}
+
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn unix_query_scratch_dir(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -1710,7 +1739,7 @@ fn unix_query_scratch_dir(
     unix_application_scratch_dir(xdg_cache_home, home).map(|dir| dir.join(QUERY_CACHE_DIRECTORY))
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn unix_sort_scratch_dir(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -1726,12 +1755,18 @@ fn ensure_unix_application_scratch(application: &Path) -> io::Result<()> {
     ensure_plain_directory(application)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn prepare_unix_query_scratch_from(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> io::Result<QueryScratchSetup> {
-    let directory = unix_query_scratch_dir(xdg_cache_home, home)?;
+    prepare_unix_query_scratch_in(unix_query_scratch_dir(xdg_cache_home, home)?)
+}
+
+/// Creates the application folder above `directory` and prepares the query
+/// scratch in it, for the Linux and the macOS rule alike.
+#[cfg(any(not(windows), test))]
+fn prepare_unix_query_scratch_in(directory: PathBuf) -> io::Result<QueryScratchSetup> {
     if let Some(application) = directory.parent() {
         ensure_unix_application_scratch(application)?;
     }
@@ -1751,7 +1786,13 @@ fn prepare_default_query_scratch() -> io::Result<QueryScratchSetup> {
         ensure_plain_directory(application)?;
         prepare_query_scratch(directory)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        prepare_unix_query_scratch_in(apple_query_scratch_dir(
+            std::env::var_os("HOME").as_deref(),
+        )?)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         prepare_unix_query_scratch_from(
             std::env::var_os("XDG_CACHE_HOME").as_deref(),
@@ -4086,6 +4127,28 @@ mod tests {
             .and_then(|state| state.error)
             .unwrap_or_default();
         assert!(error_message.contains("free") || error_message.contains("needs"));
+        Ok(())
+    }
+
+    #[test]
+    fn apple_scratch_directory_rule_uses_library_caches_and_ignores_xdg()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let home = PathBuf::from("/Users/tester");
+        let caches = home.join("Library").join("Caches").join("LeanRows");
+        assert_eq!(
+            super::apple_query_scratch_dir(Some(home.as_os_str()))?,
+            caches.join(QUERY_CACHE_DIRECTORY)
+        );
+        assert_eq!(
+            super::apple_sort_scratch_dir(Some(home.as_os_str()))?,
+            caches.join(super::SORT_CACHE_DIRECTORY)
+        );
+        for missing in [None, Some(std::ffi::OsStr::new(""))] {
+            let error = super::apple_query_scratch_dir(missing)
+                .err()
+                .ok_or("expected an error without HOME")?;
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
         Ok(())
     }
 
