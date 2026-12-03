@@ -285,6 +285,13 @@ fn a_screen_reader_reads_the_visible_rows_and_follows_the_keyboard() -> Result<(
         text(client, "last_cell_states").contains("focused"),
         "{client}"
     );
+    // Every column fits in the window, so the row number column is still
+    // the row's first cell.
+    assert_eq!(
+        text(client, "last_row_first_cell_role"),
+        "row header",
+        "{client}"
+    );
 
     // A screen reader is told by events: the focused grid's name changes
     // to the active cell at each key.
@@ -294,6 +301,14 @@ fn a_screen_reader_reads_the_visible_rows_and_follows_the_keyboard() -> Result<(
     assert!(names.contains(&"Row 3; Column 2: r3c2"), "{client}");
     assert_eq!(names.last().copied(), Some("Row 1"), "{client}");
     assert_eq!(text(client, "grid_name_after_keys"), "Row 1", "{client}");
+
+    // A shorter window shows fewer rows, and the grid keeps one object per
+    // row it shows (the report below compares them with the view).
+    let resized = count(client, "rows_after_resize");
+    assert!(
+        resized >= 1 && resized < visible,
+        "{resized} rows after the resize, {visible} before: {client}"
+    );
 
     let report = &run.report;
     assert_eq!(count(report, "active_row"), 0, "{report}");
@@ -436,6 +451,21 @@ fn the_memory_budget_holds_while_a_screen_reader_reads_the_grid() -> Result<(), 
                 );
             }
             let report = &run.report;
+            if matches!(keys, Keys::End) {
+                // The row number column is the first cell only while the
+                // window shows it: Ctrl+End scrolls it away on the wide file.
+                let all_columns_shown = count(report, "view_columns") == fixture.columns + 1;
+                let first_role = if all_columns_shown {
+                    "row header"
+                } else {
+                    "table cell"
+                };
+                assert_eq!(
+                    text(client, "last_row_first_cell_role"),
+                    first_role,
+                    "{client}"
+                );
+            }
             assert_objects_match_the_view(report);
             assert_eq!(flag(report, "svg_loader"), Some(false), "{report}");
             let after = count(report, "pss_after_trim_bytes");

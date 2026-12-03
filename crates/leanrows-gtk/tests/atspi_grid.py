@@ -13,6 +13,8 @@ grid reports as selected is the one the key should reach:
   all  Down, Down, Right, Right, End, Home, Page_Down, Page_Up, Ctrl+End,
        Ctrl+Home, starting from the first cell of row 1;
   end  Ctrl+End only.
+After the keys of "all" it makes the window shorter with xdotool and
+records how many rows the grid then has.
 
 Prints the full tree it read to standard error, and one flat JSON line with
 the values the test checks to standard output.
@@ -32,6 +34,11 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib  # noqa: E402
 
 WAIT_SECONDS = 60
+# With --keys all the window is made this size after the keys, so it shows
+# fewer rows; the grid has this long to make its row objects again.
+RESIZED_WIDTH = 1280
+RESIZED_HEIGHT = 300
+RESIZE_SETTLE_SECONDS = 5
 
 
 def pump(seconds):
@@ -145,6 +152,26 @@ def wait_for_cell(app, row_text, column_text):
     return None, None
 
 
+def resize(report, app, window):
+    """Makes the window shorter, so fewer rows show, and records how many
+    row objects the grid has once it settles."""
+    _, before = read_grid(app)
+    subprocess.run(
+        ["xdotool", "windowsize", "--sync", window, str(RESIZED_WIDTH), str(RESIZED_HEIGHT)],
+        check=True,
+        timeout=WAIT_SECONDS,
+    )
+    count = len(before)
+    deadline = time.monotonic() + RESIZE_SETTLE_SECONDS
+    while time.monotonic() < deadline:
+        pump(0.1)
+        _, rows = read_grid(app)
+        count = len(rows)
+        if count != len(before):
+            break
+    report["rows_after_resize"] = count
+
+
 def press_keys(report, app, pid, mode, rows, columns):
     window = subprocess.run(
         ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(pid)],
@@ -190,13 +217,17 @@ def press_keys(report, app, pid, mode, rows, columns):
         if row is None:
             report["error"] = f"after {key} no selected cell at row {row_text}, {column_text}"
             break
+        row_cells = children(row)
         steps.append(
             {
                 "key": key,
                 "row": describe(row),
                 "cell": describe(cell),
+                "first_cell": describe(row_cells[0]) if row_cells else {},
             }
         )
+    if mode == "all" and not report.get("error"):
+        resize(report, app, window[0])
     pump(0.5)
     for kind in (
         "object:property-change:accessible-name",
@@ -253,6 +284,11 @@ def flat(report):
         "last_cell_role": end["cell"].get("role", ""),
         "last_cell_column_text": end["cell"].get("attributes", {}).get("colindextext", ""),
         "last_cell_states": ",".join(end["cell"].get("states", [])),
+        "last_row_first_cell_role": end.get("first_cell", {}).get("role", ""),
+        "last_row_first_cell_column_text": end.get("first_cell", {})
+        .get("attributes", {})
+        .get("colindextext", ""),
+        "rows_after_resize": report.get("rows_after_resize", 0),
         "grid_name_events": "|".join(
             event["name"]
             for event in events
