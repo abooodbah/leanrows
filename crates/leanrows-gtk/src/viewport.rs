@@ -53,9 +53,19 @@ pub fn viewport_request(
     Some(start)
 }
 
+/// The pending request after the worker answers with a cache that starts
+/// at `cache_first_row`. An answer for the pending row ends the request, so
+/// the same rows can be asked for again: during the scan, an answer near the
+/// end can hold fewer rows than the window shows, and the rest are asked for
+/// once they are indexed.
+#[must_use]
+pub fn pending_after_answer(pending: Option<u64>, cache_first_row: u64) -> Option<u64> {
+    pending.filter(|start| *start != cache_first_row)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CachedRange, VIEWPORT_ROWS, viewport_request};
+    use super::{CachedRange, VIEWPORT_ROWS, pending_after_answer, viewport_request};
 
     const TEN_MILLION: u64 = 10_000_000;
 
@@ -116,6 +126,19 @@ mod tests {
         assert_eq!(
             viewport_request(5_000_001, 5_000_028, empty, Some(4_999_950), TEN_MILLION),
             Some(4_999_951)
+        );
+    }
+
+    #[test]
+    fn an_answer_for_the_pending_row_ends_the_request() {
+        assert_eq!(pending_after_answer(Some(4_999_950), 4_999_950), None);
+        assert_eq!(pending_after_answer(Some(4_999_950), 0), Some(4_999_950));
+        assert_eq!(pending_after_answer(None, 0), None);
+        // Ended, the same request can be sent again.
+        let empty = CachedRange::default();
+        assert_eq!(
+            viewport_request(5_000_000, 5_000_027, empty, None, TEN_MILLION),
+            Some(4_999_950)
         );
     }
 

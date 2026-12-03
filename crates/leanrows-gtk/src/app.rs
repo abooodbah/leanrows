@@ -29,7 +29,7 @@ use crate::smoke::{
     MAX_DOCUMENT_SMOKE_JSON_BYTES, ShellChecks, document_smoke_json, escape_json, event_is_usable,
     evidence_from_event, required_row_zero_columns,
 };
-use crate::viewport::{CachedRange, viewport_request};
+use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
 /// The `GApplication` and D-Bus name.
 pub const APPLICATION_ID: &str = "io.github.abooodbah.leanrows";
@@ -355,9 +355,7 @@ impl Shell {
                 first: event.cache_first_row,
                 count: u64::from(event.cached_rows),
             };
-            if document.pending == Some(event.cache_first_row) {
-                document.pending = None;
-            }
+            document.pending = pending_after_answer(document.pending, event.cache_first_row);
         }
         if self.mode == Mode::Measure {
             let mut probe = self.probe.borrow_mut();
