@@ -716,3 +716,34 @@ fn real_keys_reach_the_find_box_the_grid_and_an_input_method() -> Result<(), Str
     })?;
     app.finish()
 }
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn a_click_away_from_a_composition_brings_the_keys_back() -> Result<(), String> {
+    let scratch = Scratch::new("click-away")?;
+    let fixture = scratch.find_fixture(FIND_ROWS)?;
+    let mut app = App::start_with(&[("GTK_IM_MODULE", "gtk-im-context-simple")])?;
+    app.open(&fixture)?;
+    let window = xdotool(&["search", "--sync", "--name", "find.csv - LeanRows"])?;
+    let window = window.lines().next().unwrap_or_default().to_owned();
+    xdotool(&["windowfocus", "--sync", &window])?;
+    let press = |keys: &str| xdotool(&["key", "--clearmodifiers", keys]);
+
+    // Both shortcut tables wait while the Find box composes. A click on
+    // the rows in the middle of a composition ends it, and the keys work
+    // again.
+    press("ctrl+f")?;
+    app.until("Ctrl+F", |line| text(line, "focus") == "find")?;
+    press("ctrl+shift+u")?;
+    xdotool(&["type", "--delay", "20", "3042"])?;
+    app.until("composing", |line| flag(line, "composing"))?;
+    xdotool(&["mousemove", "--window", &window, "500", "400", "click", "1"])?;
+    app.until("a click on the rows", |line| {
+        text(line, "focus") == "grid" && !flag(line, "composing")
+    })?;
+    press("ctrl+f")?;
+    app.until("Ctrl+F after the click", |line| {
+        text(line, "focus") == "find"
+    })?;
+    app.finish()
+}
