@@ -780,11 +780,14 @@ fn run_worker(runtime: &WorkerRuntime) {
             if document.sort.is_some() {
                 advance_sort(runtime, document);
             }
-            if document
-                .query
-                .as_ref()
-                .is_some_and(|query| query.demand_hit.is_some())
-            {
+            // A cancelled Find waits for the command that cancelled it (a new
+            // Find, a navigation, another file) or for the drop. Stepping it
+            // again would return cancelled again, and this loop would never
+            // go back to waiting for a signal.
+            if document.query.as_ref().is_some_and(|query| {
+                query.demand_hit.is_some()
+                    && !runtime.query_cancellation.is_cancelled(query.generation)
+            }) {
                 if !advance_query_once(runtime, document) {
                     return;
                 }
