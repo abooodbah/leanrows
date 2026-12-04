@@ -1,7 +1,8 @@
 //! The Linux benchmark: main and a branch built and measured on one runner
 //! by `--measure-test`, the table the job prints, and the gate the branch's
 //! medians must pass. The gate is the budget in [`crate::budget`], the same
-//! rule `tests/gtk_budget.rs` applies.
+//! rule `tests/gtk_budget.rs` applies, and a comparison of the drawing work
+//! with the base's: [`regression_failures`].
 //!
 //! A reading is `None` when a build does not report it, such as a base that
 //! predates a new field: the table shows `n/a`, and a branch reading that is
@@ -10,9 +11,17 @@
 use std::fmt::Write as _;
 
 use crate::budget::{
-    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
-    frame_work_within_budget, on_screen_within_budget, pss_within_budget, trim_released_memory,
+    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, frame_work_within_budget,
+    median, on_screen_within_budget, pss_within_budget, trim_released_memory,
 };
+
+/// The branch's median drawing work for a jump's frame fails when it is
+/// more than this many percent over the base's median...
+pub const DRAWING_REGRESSION_PERCENT: u64 = 15;
+
+/// ... and also more than this many microseconds over it. Both must be
+/// passed, so a small reading's run-to-run spread does not fail it.
+pub const DRAWING_REGRESSION_MICROS: u64 = 1_000;
 
 /// One `--measure-test` launch, as the benchmark reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +94,8 @@ pub fn budget_failures(
         return failures;
     }
     let limit = backend.pss_budget_bytes();
+    let on_screen_limit = backend.on_screen_budget_micros();
+    let on_screen = |values: &[u64]| on_screen_within_budget(values, on_screen_limit);
     let mut check =
         |name: &str, field: fn(&Sample) -> Option<u64>, passes: &dyn Fn(&[u64]) -> bool| {
             match all_readings(head, field) {
@@ -110,11 +121,7 @@ pub fn budget_failures(
         |s| s.row_jump_paint_us,
         &frame_work_within_budget,
     );
-    check(
-        "row jump until on screen",
-        |s| s.row_jump_us,
-        &on_screen_within_budget,
-    );
+    check("row jump until on screen", |s| s.row_jump_us, &on_screen);
     check(
         "drawing work for the column jump's frame",
         |s| s.column_jump_paint_us,
@@ -123,7 +130,7 @@ pub fn budget_failures(
     check(
         "column jump until on screen",
         |s| s.column_jump_us,
-        &on_screen_within_budget,
+        &on_screen,
     );
 
     // The PSS readings count only when the trims gave memory back.
@@ -159,6 +166,50 @@ pub fn budget_failures(
         failures.push(format!(
             "{label}: the column jump should scroll: {column_jump_moves}"
         ));
+    }
+    failures
+}
+
+/// One reading of a run.
+type Reading = fn(&Sample) -> Option<u64>;
+
+/// Why the branch's drawing work on one fixture fails next to the base's,
+/// one line per jump; empty when it passes. A jump's median fails when it
+/// is more than [`DRAWING_REGRESSION_PERCENT`] and more than
+/// [`DRAWING_REGRESSION_MICROS`] over the base's median. A base run
+/// without the reading leaves that jump uncompared; a branch run without
+/// it already fails [`budget_failures`].
+#[must_use]
+pub fn regression_failures(
+    label: &str,
+    base_name: &str,
+    base: &[Sample],
+    head: &[Sample],
+) -> Vec<String> {
+    let jumps: [(&str, Reading); 2] = [
+        ("row", |s| s.row_jump_paint_us),
+        ("column", |s| s.column_jump_paint_us),
+    ];
+    let mut failures = Vec::new();
+    for (jump, field) in jumps {
+        let medians = (
+            all_readings(base, field).and_then(|values| median(&values)),
+            all_readings(head, field).and_then(|values| median(&values)),
+        );
+        let (Some(before), Some(after)) = medians else {
+            continue;
+        };
+        let over = after.saturating_sub(before);
+        if over > DRAWING_REGRESSION_MICROS
+            && after.saturating_mul(100) > before.saturating_mul(100 + DRAWING_REGRESSION_PERCENT)
+        {
+            failures.push(format!(
+                "{label}: median drawing work for the {jump} jump's frame is {}, more than {DRAWING_REGRESSION_PERCENT}% and {} over {base_name}'s {}",
+                ms(after),
+                ms(DRAWING_REGRESSION_MICROS),
+                ms(before)
+            ));
+        }
     }
     failures
 }
@@ -228,8 +279,13 @@ pub fn table(builds: &Builds<'_>, fixtures: &[FixtureRuns<'_>], backend: Display
         grouped(builds.head_binary_bytes)
     );
     let pss_budget = format!("{} or less", mib(backend.pss_budget_bytes()));
-    let frame_budget = format!("{} or less", ms(FRAME_WORK_BUDGET_MICROS));
-    let screen_budget = format!("{} or less", ms(ON_SCREEN_BUDGET_MICROS));
+    let frame_budget = format!(
+        "{} or less, and not more than {DRAWING_REGRESSION_PERCENT}% and {} over {}",
+        ms(FRAME_WORK_BUDGET_MICROS),
+        ms(DRAWING_REGRESSION_MICROS),
+        builds.base_name
+    );
+    let screen_budget = format!("{} or less", ms(backend.on_screen_budget_micros()));
     let rows: [Row<'_>; 7] = [
         ("first rows shown, from `main`", |s| s.first_rows_us, ms, ""),
         (
@@ -285,9 +341,13 @@ pub fn table(builds: &Builds<'_>, fixtures: &[FixtureRuns<'_>], backend: Display
 
 #[cfg(test)]
 mod tests {
-    use super::{Builds, FixtureRuns, Sample, budget_failures, table};
+    use super::{
+        Builds, DRAWING_REGRESSION_MICROS, DRAWING_REGRESSION_PERCENT, FixtureRuns, Sample,
+        budget_failures, regression_failures, table,
+    };
     use crate::budget::{
-        DisplayBackend, FRAME_WORK_BUDGET_MICROS, ON_SCREEN_BUDGET_MICROS, X11_PSS_BUDGET_BYTES,
+        DisplayBackend, FRAME_WORK_BUDGET_MICROS, WAYLAND_ON_SCREEN_BUDGET_MICROS,
+        X11_ON_SCREEN_BUDGET_MICROS, X11_PSS_BUDGET_BYTES,
     };
 
     /// A run that passes every rule on X11 with room to spare.
@@ -380,8 +440,9 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_passes_on_screen_at_33_3_ms_and_fails_one_microsecond_over() {
-        let at = ON_SCREEN_BUDGET_MICROS;
+    fn a_jump_passes_on_screen_at_41_6_ms_on_x11_and_fails_one_microsecond_over() {
+        let at = X11_ON_SCREEN_BUDGET_MICROS;
+        assert_eq!(at, 41_600);
         assert!(failures(&five(|s| s.row_jump_us = Some(at))).is_empty());
         assert_eq!(
             failures(&five(|s| s.row_jump_us = Some(at + 1))),
@@ -392,6 +453,109 @@ mod tests {
             failures(&five(|s| s.column_jump_us = Some(at + 1))),
             ["wide: median column jump until on screen is over the budget"]
         );
+    }
+
+    #[test]
+    fn a_jump_passes_on_screen_at_33_3_ms_on_wayland_and_fails_one_microsecond_over() {
+        let at = WAYLAND_ON_SCREEN_BUDGET_MICROS;
+        assert_eq!(at, 33_300);
+        // The Wayland PSS limit is higher, so the passing run's PSS passes.
+        let wayland =
+            |runs: &[Sample]| budget_failures("wide", runs, true, DisplayBackend::Wayland);
+        assert!(wayland(&five(|s| s.row_jump_us = Some(at))).is_empty());
+        assert_eq!(
+            wayland(&five(|s| s.row_jump_us = Some(at + 1))),
+            ["wide: median row jump until on screen is over the budget"]
+        );
+        assert!(wayland(&five(|s| s.column_jump_us = Some(at))).is_empty());
+        assert_eq!(
+            wayland(&five(|s| s.column_jump_us = Some(at + 1))),
+            ["wide: median column jump until on screen is over the budget"]
+        );
+    }
+
+    /// The base's runs with the row jump's drawing work at `base` and the
+    /// branch's at `head`, in microseconds.
+    fn row_drawing(base: u64, head: u64) -> Vec<String> {
+        regression_failures(
+            "wide",
+            "main",
+            &five(|s| s.row_jump_paint_us = Some(base)),
+            &five(|s| s.row_jump_paint_us = Some(head)),
+        )
+    }
+
+    #[test]
+    fn the_regression_bar_is_15_percent_and_1_ms() {
+        assert_eq!(DRAWING_REGRESSION_PERCENT, 15);
+        assert_eq!(DRAWING_REGRESSION_MICROS, 1_000);
+    }
+
+    #[test]
+    fn drawing_work_may_grow_15_percent_over_the_base_and_fails_one_microsecond_more() {
+        // At 10 ms, 15% is 1.5 ms, so the percentage is the bar.
+        assert!(row_drawing(10_000, 11_500).is_empty());
+        assert_eq!(
+            row_drawing(10_000, 11_501),
+            [
+                "wide: median drawing work for the row jump's frame is 11.50 ms, more than 15% and 1.00 ms over main's 10.00 ms"
+            ]
+        );
+    }
+
+    #[test]
+    fn drawing_work_may_grow_1_ms_over_the_base_and_fails_one_microsecond_more() {
+        // At 5 ms, 15% is 0.75 ms, so the 1 ms floor is the bar.
+        assert!(row_drawing(5_000, 6_000).is_empty());
+        assert_eq!(
+            row_drawing(5_000, 6_001),
+            [
+                "wide: median drawing work for the row jump's frame is 6.00 ms, more than 15% and 1.00 ms over main's 5.00 ms"
+            ]
+        );
+    }
+
+    #[test]
+    fn drawing_work_fails_only_when_both_bars_are_passed() {
+        // 45% more but 0.9 ms: within the 1 ms floor.
+        assert!(row_drawing(2_000, 2_900).is_empty());
+        // 1.4 ms more but 14%: within 15%.
+        assert!(row_drawing(10_000, 11_400).is_empty());
+        // Faster is never a regression.
+        assert!(row_drawing(10_000, 5_000).is_empty());
+    }
+
+    #[test]
+    fn the_column_jump_drawing_work_is_compared_too() {
+        let base = five(|s| s.column_jump_paint_us = Some(10_000));
+        let at = five(|s| s.column_jump_paint_us = Some(11_500));
+        let over = five(|s| s.column_jump_paint_us = Some(11_501));
+        assert!(regression_failures("wide", "main", &base, &at).is_empty());
+        assert_eq!(
+            regression_failures("wide", "main", &base, &over),
+            [
+                "wide: median drawing work for the column jump's frame is 11.50 ms, more than 15% and 1.00 ms over main's 10.00 ms"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_median_runs_are_compared() {
+        let base = five(|s| s.row_jump_paint_us = Some(10_000));
+        let mut head = five(|s| s.row_jump_paint_us = Some(10_000));
+        head[0].row_jump_paint_us = Some(16_000);
+        head[1].row_jump_paint_us = Some(16_000);
+        assert!(regression_failures("wide", "main", &base, &head).is_empty());
+        head[2].row_jump_paint_us = Some(16_000);
+        assert_eq!(regression_failures("wide", "main", &base, &head).len(), 1);
+    }
+
+    #[test]
+    fn a_base_without_the_reading_is_not_compared() {
+        let base = five(|s| s.row_jump_paint_us = None);
+        let head = five(|s| s.row_jump_paint_us = Some(16_000));
+        assert!(regression_failures("wide", "v0.8.0", &base, &head).is_empty());
+        assert!(regression_failures("wide", "v0.8.0", &[], &head).is_empty());
     }
 
     #[test]
@@ -484,10 +648,10 @@ mod tests {
                 "| wide 1M x 64: first rows shown, from `main` | 120.00 ms (120.00 ms to 120.00 ms) | 120.00 ms (100.00 ms to 150.00 ms) |  |",
                 "| wide 1M x 64: PSS after first paint and trim_heap | 23.00 MiB (23.00 MiB to 23.00 MiB) | 21.93 MiB (21.93 MiB to 21.93 MiB) | 25.00 MiB or less |",
                 "| wide 1M x 64: PSS after the jumps, back at the top, and trim_heap | 22.41 MiB (22.41 MiB to 22.41 MiB) | 22.41 MiB (22.41 MiB to 22.41 MiB) | 25.00 MiB or less |",
-                "| wide 1M x 64: row jump until on screen | 25.00 ms (25.00 ms to 25.00 ms) | 25.00 ms (25.00 ms to 25.00 ms) | 33.30 ms or less |",
-                "| wide 1M x 64: row jump, drawing work for its frame | 4.00 ms (4.00 ms to 4.00 ms) | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less |",
-                "| wide 1M x 64: column jump until on screen | 20.00 ms (20.00 ms to 20.00 ms) | 20.00 ms (20.00 ms to 20.00 ms) | 33.30 ms or less |",
-                "| wide 1M x 64: column jump, drawing work for its frame | 3.00 ms (3.00 ms to 3.00 ms) | 3.00 ms (3.00 ms to 3.00 ms) | 16.60 ms or less |",
+                "| wide 1M x 64: row jump until on screen | 25.00 ms (25.00 ms to 25.00 ms) | 25.00 ms (25.00 ms to 25.00 ms) | 41.60 ms or less |",
+                "| wide 1M x 64: row jump, drawing work for its frame | 4.00 ms (4.00 ms to 4.00 ms) | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less, and not more than 15% and 1.00 ms over main |",
+                "| wide 1M x 64: column jump until on screen | 20.00 ms (20.00 ms to 20.00 ms) | 20.00 ms (20.00 ms to 20.00 ms) | 41.60 ms or less |",
+                "| wide 1M x 64: column jump, drawing work for its frame | 3.00 ms (3.00 ms to 3.00 ms) | 3.00 ms (3.00 ms to 3.00 ms) | 16.60 ms or less, and not more than 15% and 1.00 ms over main |",
             ]
         );
     }
@@ -513,7 +677,7 @@ mod tests {
         assert!(text.starts_with("| Measure | v0.9.0 | branch | budget |\n"));
         assert!(text.contains("| Binary size | 999 bytes | 1,000 bytes | |\n"));
         assert!(text.contains(
-            "| shuffled 10M: row jump, drawing work for its frame | n/a | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less |\n"
+            "| shuffled 10M: row jump, drawing work for its frame | n/a | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less, and not more than 15% and 1.00 ms over v0.9.0 |\n"
         ));
     }
 }

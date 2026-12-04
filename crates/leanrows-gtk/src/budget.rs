@@ -3,9 +3,9 @@
 //!
 //! A scroll jump is judged in two parts. The drawing work for the frame
 //! that shows the target must fit in one 60 Hz frame, and the target must be
-//! on screen at most one frame late. The wall clock alone is not the gate:
-//! it includes the wait for the next frame of the 60 Hz clock, so a jump
-//! that moves nothing already reads about 16.7 ms.
+//! on screen within the backend's limit. The wall clock alone is not the
+//! gate: it includes the wait for the next frame of the 60 Hz clock, so a
+//! jump that moves nothing already reads about 16.7 ms.
 
 /// PSS after first paint and `trim_heap`, and again after the jumps and
 /// back at the top, with the Cairo renderer on X11.
@@ -62,6 +62,15 @@ impl DisplayBackend {
         }
     }
 
+    /// The limit from a jump's request until its target is on screen.
+    #[must_use]
+    pub const fn on_screen_budget_micros(self) -> u64 {
+        match self {
+            Self::X11 => X11_ON_SCREEN_BUDGET_MICROS,
+            Self::Wayland => WAYLAND_ON_SCREEN_BUDGET_MICROS,
+        }
+    }
+
     /// Whether the trim after the jumps must give back
     /// [`MIN_TRIM_RELEASE_BYTES`]. On Wayland it is printed but not gated:
     /// on the 10M-row fixture mutter 46.2 gave back 0.07 MiB and kwin
@@ -77,9 +86,17 @@ impl DisplayBackend {
 /// frame. Kept in microseconds so the boundary is an exact integer.
 pub const FRAME_WORK_BUDGET_MICROS: u64 = 16_600;
 
-/// From the jump request until the target is on screen: at most one frame
-/// late on a 60 Hz clock, that is two frame periods.
-pub const ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
+/// From the jump request until the target is on screen under Wayland: at
+/// most one frame late on a 60 Hz clock, that is two frame periods.
+pub const WAYLAND_ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
+
+/// The same under Xvfb. The time is counted in whole frames of the 60 Hz
+/// clock, and a jump that shows its target in the second frame reads from
+/// about 30 to 35 ms there, so 33.3 ms failed jumps that were on time. 41.6
+/// ms is two and a half frame periods: a jump shown in the second frame
+/// passes, and one that needs a third frame, three periods or about 50 ms,
+/// fails.
+pub const X11_ON_SCREEN_BUDGET_MICROS: u64 = 41_600;
 
 /// The least PSS a `trim_heap` call must give back, in the median run, for
 /// the measurement to count as taken after a trim. Each PSS reading is
@@ -128,26 +145,28 @@ pub fn frame_work_within_budget(runs_micros: &[u64]) -> bool {
     median(runs_micros).is_some_and(|value| value <= FRAME_WORK_BUDGET_MICROS)
 }
 
-/// Whether the median time until the target is on screen is at most one
-/// frame late.
+/// Whether the median time until the target is on screen is within
+/// `limit` microseconds, the backend's [`DisplayBackend::on_screen_budget_micros`].
 #[must_use]
-pub fn on_screen_within_budget(runs_micros: &[u64]) -> bool {
-    median(runs_micros).is_some_and(|value| value <= ON_SCREEN_BUDGET_MICROS)
+pub fn on_screen_within_budget(runs_micros: &[u64], limit: u64) -> bool {
+    median(runs_micros).is_some_and(|value| value <= limit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
-        RUNS_PER_FIXTURE, WAYLAND_PSS_BUDGET_BYTES, X11_PSS_BUDGET_BYTES, frame_work_within_budget,
-        median, on_screen_within_budget, pss_within_budget, trim_released_memory,
+        DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, RUNS_PER_FIXTURE,
+        WAYLAND_ON_SCREEN_BUDGET_MICROS, WAYLAND_PSS_BUDGET_BYTES, X11_ON_SCREEN_BUDGET_MICROS,
+        X11_PSS_BUDGET_BYTES, frame_work_within_budget, median, on_screen_within_budget,
+        pss_within_budget, trim_released_memory,
     };
 
     #[test]
-    fn the_budget_values_are_25_mib_16_6_ms_33_3_ms_and_5_runs() {
+    fn the_budget_values_are_25_mib_16_6_ms_41_6_and_33_3_ms_and_5_runs() {
         assert_eq!(X11_PSS_BUDGET_BYTES, 26_214_400);
         assert_eq!(FRAME_WORK_BUDGET_MICROS, 16_600);
-        assert_eq!(ON_SCREEN_BUDGET_MICROS, 33_300);
+        assert_eq!(X11_ON_SCREEN_BUDGET_MICROS, 41_600);
+        assert_eq!(WAYLAND_ON_SCREEN_BUDGET_MICROS, 33_300);
         assert_eq!(RUNS_PER_FIXTURE, 5);
         assert_eq!(MIN_TRIM_RELEASE_BYTES, 262_144);
         assert_eq!(WAYLAND_PSS_BUDGET_BYTES, 36_700_160);
@@ -157,6 +176,8 @@ mod tests {
     fn each_backend_has_its_limit_and_trim_rule() {
         assert_eq!(DisplayBackend::X11.pss_budget_bytes(), 26_214_400);
         assert_eq!(DisplayBackend::Wayland.pss_budget_bytes(), 36_700_160);
+        assert_eq!(DisplayBackend::X11.on_screen_budget_micros(), 41_600);
+        assert_eq!(DisplayBackend::Wayland.on_screen_budget_micros(), 33_300);
         assert!(DisplayBackend::X11.gates_trim_after_jumps());
         assert!(!DisplayBackend::Wayland.gates_trim_after_jumps());
     }
@@ -231,15 +252,18 @@ mod tests {
     }
 
     #[test]
-    fn on_screen_passes_at_33_3_ms_and_fails_one_microsecond_over() {
-        assert!(on_screen_within_budget(&[
-            33_300,
-            33_300,
-            33_300,
-            u64::MAX,
-            0
-        ]));
-        assert!(!on_screen_within_budget(&[33_301, 33_301, 33_301, 0, 0]));
-        assert!(!on_screen_within_budget(&[]));
+    fn on_screen_passes_at_41_6_ms_on_x11_and_33_3_ms_on_wayland_and_fails_one_microsecond_over() {
+        for (backend, at) in [
+            (DisplayBackend::X11, 41_600),
+            (DisplayBackend::Wayland, 33_300),
+        ] {
+            let limit = backend.on_screen_budget_micros();
+            assert!(on_screen_within_budget(&[at, at, at, u64::MAX, 0], limit));
+            assert!(!on_screen_within_budget(
+                &[at + 1, at + 1, at + 1, 0, 0],
+                limit
+            ));
+            assert!(!on_screen_within_budget(&[], limit));
+        }
     }
 }
