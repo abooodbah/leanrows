@@ -112,6 +112,7 @@ pub fn run() -> ExitCode {
         shortcuts: RefCell::new(None),
         late_shortcuts: RefCell::new(None),
         composing: Cell::new(false),
+        sheet_key_from_rows: Cell::new(false),
         goto: RefCell::new(None),
         more_model: RefCell::new(None),
         header_menu: RefCell::new(None),
@@ -431,6 +432,10 @@ struct Shell {
     late_shortcuts: RefCell<Option<gtk4::ShortcutController>>,
     /// Whether an input method is composing text in the Find box.
     composing: Cell<bool>,
+    /// Whether a sheet key opened another sheet from the rows, so the rows
+    /// take the keyboard back when that sheet shows and the key works
+    /// again.
+    sheet_key_from_rows: Cell<bool>,
     /// The Go to row box, once Ctrl+G built it.
     goto: RefCell<Option<Rc<GotoBox>>>,
     /// The More menu as it was made when it last opened.
@@ -582,7 +587,7 @@ impl Shell {
             let command = accelerator.command;
             let weak = Rc::downgrade(self);
             let action = gtk4::CallbackAction::new(move |_, _| match weak.upgrade() {
-                Some(shell) if !shell.composing.get() => {
+                Some(shell) if !shell.composing.get() && shell.takes_key(command) => {
                     shell.run_command(command);
                     glib::Propagation::Stop
                 }
@@ -613,8 +618,25 @@ impl Shell {
         target
     }
 
+    /// Whether a shortcut takes its key now. The sheet keys are left to a
+    /// text box that has the keyboard, the Find box or Go to row; there
+    /// they do nothing, as the menu's Next and Previous sheet would not.
+    fn takes_key(&self, command: Command) -> bool {
+        if !matches!(command, Command::NextSheet | Command::PreviousSheet) {
+            return true;
+        }
+        let window = self.window.borrow().clone();
+        !window
+            .and_then(|window| GtkWindowExt::focus(&window))
+            .is_some_and(|focus| focus.is::<gtk4::Editable>())
+    }
+
     fn run_command(self: &Rc<Self>, command: Command) {
         match command {
+            Command::NextSheet | Command::PreviousSheet => {
+                let switched = self.switch_sheet(command == Command::NextSheet);
+                self.sheet_key_from_rows.set(switched);
+            }
             Command::Open => self.show_open_dialog(),
             Command::CloseTab => {
                 let id = self.tabs.borrow().active_id();
@@ -900,6 +922,20 @@ impl Shell {
 
     /// Gives the keyboard focus to the grid, or to the empty state's Open
     /// button when no rows show.
+    /// The rows replace the empty state: the grid takes the focus the empty
+    /// state's button held, or the focus it had when a sheet key opened
+    /// this sheet.
+    fn focus_rows_shown_again(&self, chrome: &Chrome) {
+        let focus = self.window.borrow().as_ref().and_then(GtkWindowExt::focus);
+        let from_sheet_key = self.sheet_key_from_rows.replace(false);
+        if focus.is_none()
+            || focus.as_ref() == Some(chrome.empty_open.upcast_ref())
+            || from_sheet_key
+        {
+            self.focus_content();
+        }
+    }
+
     fn focus_content(&self) {
         let (Some(grid), Some(chrome)) = (self.grid(), self.chrome()) else {
             return;
@@ -1022,13 +1058,8 @@ impl Shell {
         if let Some(chrome) = self.chrome() {
             let tab_chrome = self.tabs.borrow().active().chrome.clone();
             chrome.show(&tab_chrome);
-            // The rows replace the empty state; the grid takes the focus the
-            // empty state's button held.
             if was_hidden && tab_chrome.empty.is_none() {
-                let focus = self.window.borrow().as_ref().and_then(GtkWindowExt::focus);
-                if focus.is_none() || focus.as_ref() == Some(chrome.empty_open.upcast_ref()) {
-                    self.focus_content();
-                }
+                self.focus_rows_shown_again(&chrome);
             }
         }
         self.painted_since_change.set(false);

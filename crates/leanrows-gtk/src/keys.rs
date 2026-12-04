@@ -2,11 +2,12 @@
 //! names the shared shortcut list shows.
 //!
 //! Two tables, for two moments of a key press:
-//! - [`ACCELERATORS`], the file, tab, theme and settings keys, are taken
-//!   before any widget sees the key, so the tab strip does not take
-//!   Ctrl+Page Up for itself and a text box does not take Ctrl+/ (GTK's
-//!   select all). They stand down while an input method is composing in
-//!   the Find box.
+//! - [`ACCELERATORS`], the file, sheet, tab, theme and settings keys, are
+//!   taken before any widget sees the key, so the tab strip does not take
+//!   Ctrl+Page Up for itself, the grid does not take Alt+Page Down as Page
+//!   Down, and a text box does not take Ctrl+/ (GTK's select all). They
+//!   stand down while an input method is composing in the Find box, and
+//!   the sheet keys stand down while a text box has the keyboard.
 //! - [`LATE_ACCELERATORS`], Find, Go to row, Copy, Reload and zoom, are
 //!   taken after the focused widget and its input method had the key. So
 //!   Ctrl+C in a text box copies the box's text, and an input method keeps
@@ -21,6 +22,10 @@ pub enum Command {
     PreviousTab,
     /// Ctrl+1 to Ctrl+8 by position; Ctrl+9 the last tab.
     Tab(u8),
+    /// The next shown sheet of a workbook, wrapping.
+    NextSheet,
+    /// The previous shown sheet of a workbook, wrapping.
+    PreviousSheet,
     Find,
     FindNext,
     FindPrevious,
@@ -53,10 +58,10 @@ const fn key(trigger: &'static str, keys: &'static str, command: Command) -> Acc
     }
 }
 
-/// Every file, tab, theme and settings shortcut. Shift+Tab reaches GTK as
-/// `ISO_Left_Tab`. Ctrl+1 to Ctrl+8 share one row of the shared list, so
-/// their key names are empty here.
-pub const ACCELERATORS: [Accelerator; 19] = [
+/// Every file, sheet, tab, theme and settings shortcut. Shift+Tab reaches
+/// GTK as `ISO_Left_Tab`. Ctrl+1 to Ctrl+8 share one row of the shared
+/// list, so their key names are empty here.
+pub const ACCELERATORS: [Accelerator; 21] = [
     key("<Control>o", "Ctrl+O", Command::Open),
     key("<Control>w", "Ctrl+W", Command::CloseTab),
     key("<Control>F4", "Ctrl+F4", Command::CloseTab),
@@ -68,6 +73,8 @@ pub const ACCELERATORS: [Accelerator; 19] = [
         Command::PreviousTab,
     ),
     key("<Control>Page_Up", "Ctrl+Page Up", Command::PreviousTab),
+    key("<Alt>Page_Down", "Alt+Page Down", Command::NextSheet),
+    key("<Alt>Page_Up", "Alt+Page Up", Command::PreviousSheet),
     key("<Control>1", "", Command::Tab(1)),
     key("<Control>2", "", Command::Tab(2)),
     key("<Control>3", "", Command::Tab(3)),

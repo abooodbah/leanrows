@@ -294,6 +294,8 @@ interface_strings! {
     action_hide_menu,
     action_next_tab,
     action_previous_tab,
+    action_next_sheet,
+    action_previous_sheet,
     action_tab_by_position,
     action_last_tab,
     action_close_tab,

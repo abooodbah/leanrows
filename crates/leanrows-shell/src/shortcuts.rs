@@ -59,13 +59,23 @@ const fn row(group: Text, keys: Keys, action: Text) -> Shortcut {
 
 /// The list in the order the panel shows it. A test checks it against the
 /// accelerator table in `leanrows.rc`.
-pub const SHORTCUTS: [Shortcut; 41] = [
+pub const SHORTCUTS: [Shortcut; 43] = [
     row(
         |s| s.group_file,
         Keys::Name("Ctrl+O"),
         |s| s.action_open_files,
     ),
     row(|s| s.group_file, Keys::Name("F5"), |s| s.action_reload),
+    row(
+        |s| s.group_file,
+        Keys::Name("Alt+Page Down"),
+        |s| s.action_next_sheet,
+    ),
+    row(
+        |s| s.group_file,
+        Keys::Name("Alt+Page Up"),
+        |s| s.action_previous_sheet,
+    ),
     row(
         |s| s.group_rows,
         Keys::Name("Ctrl+C"),

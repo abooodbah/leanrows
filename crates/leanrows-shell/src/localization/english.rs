@@ -297,6 +297,8 @@ pub(super) const TABLE: Strings = Strings {
     action_hide_menu: "Hide a column, or show all",
     action_next_tab: "Next tab",
     action_previous_tab: "Previous tab",
+    action_next_sheet: "Next sheet",
+    action_previous_sheet: "Previous sheet",
     action_tab_by_position: "Go to a tab by position",
     action_last_tab: "Go to the last tab",
     action_close_tab: "Close the tab",

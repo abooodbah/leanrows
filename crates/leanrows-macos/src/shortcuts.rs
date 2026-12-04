@@ -152,6 +152,10 @@ pub const MAC_KEYS: [MacKeys; SHARED.len()] = [
             menu("F5", Command::Reload, F5_KEY, Modifiers::None),
         ],
     ),
+    // The sheet keys are not wired on the Mac yet, so the settings window
+    // does not list them.
+    row("Alt+Page Down", &[]),
+    row("Alt+Page Up", &[]),
     row(
         "Ctrl+C",
         &[menu("⌘C", Command::CopyRows, "c", Modifiers::Command)],
