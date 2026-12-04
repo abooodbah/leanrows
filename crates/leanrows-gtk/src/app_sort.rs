@@ -804,12 +804,17 @@ impl Shell {
             .and_then(|event| event.encoding)
             .map_or("", |encoding| encoding_key(encoding.encoding));
         println!(
-            "{{\"schema\":\"leanrows.gtk-sort\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"rows\":{rows},\"columns\":{columns},\"headers\":{},\"cells\":[{}],\"active_row\":{active_row},\"active_column\":{active_col},\"sort\":\"{}\",\"tab_sorts\":{},\"sort_column\":{},\"hidden\":[{}],\"skipped\":[{}],\"sheet\":{sheet},\"separator\":\"{separator}\",\"encoding\":\"{encoding}\",\"focus\":\"{}\",\"held\":{}}}",
+            "{{\"schema\":\"leanrows.gtk-sort\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"rows\":{rows},\"columns\":{columns},\"headers\":{},\"cells\":[{}],\"active_row\":{active_row},\"active_column\":{active_col},\"sort\":\"{}\",\"asked\":\"{}\",\"tab_sorts\":{},\"sort_column\":{},\"hidden\":[{}],\"skipped\":[{}],\"sheet\":{sheet},\"separator\":\"{separator}\",\"encoding\":\"{encoding}\",\"focus\":\"{}\",\"held\":{}}}",
             escape_json(reply),
             escape_json(&chrome.status.text()),
             json_strings(&headers),
             cells.join(","),
             escape_json(&sort_words(tab.sort.as_ref())),
+            escape_json(
+                &tab.sort
+                    .as_ref()
+                    .map_or_else(|| String::from("none"), |sort| order_words(sort.request))
+            ),
             json_strings(&sorts),
             tab.sort_column,
             hidden.join(","),
@@ -861,12 +866,17 @@ fn named_gesture(widget: &gtk4::Widget, name: &str) -> Option<gtk4::GestureClick
 }
 
 /// A sort state in a few words for the test reports: its phase, then the
-/// order in force as `column:mode:direction` (0-based column) or `source`.
+/// order in force. The report's `asked` field is the order asked for last.
 fn sort_words(sort: Option<&leanrows_shell::worker::WorkerSortState>) -> String {
     let Some(sort) = sort else {
         return String::from("none");
     };
-    let order = sort.committed.map_or_else(
+    format!("{:?} {}", sort.phase, order_words(sort.committed))
+}
+
+/// An order as `column:mode:direction` (0-based column), or `source`.
+fn order_words(order: Option<SortRequest>) -> String {
+    order.map_or_else(
         || String::from("source"),
         |request| {
             format!(
@@ -874,8 +884,7 @@ fn sort_words(sort: Option<&leanrows_shell::worker::WorkerSortState>) -> String 
                 request.column, request.mode, request.direction
             )
         },
-    );
-    format!("{:?} {order}", sort.phase)
+    )
 }
 
 /// Adds the entries of `model` and its sections and submenus to `items`,

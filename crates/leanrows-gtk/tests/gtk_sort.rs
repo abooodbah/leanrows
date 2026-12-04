@@ -502,8 +502,12 @@ fn a_sort_finishes_in_a_background_tab_and_cancel_stops_a_waiting_sort() -> Resu
     // Two clicks before the worker answers: the second flips the sort the
     // first asked for.
     app.run("hold-sort", "hold-sort")?;
-    app.run("header-click 1", "header-click")?;
-    app.run("header-click 1", "header-click")?;
+    // The tab knows what it asked for the moment the header is clicked,
+    // before the worker says it has the request.
+    let first = app.run("header-click 1", "header-click")?;
+    assert_eq!(text(&first, "asked"), "0:Text:Ascending", "{first}");
+    let second = app.run("header-click 1", "header-click")?;
+    assert_eq!(text(&second, "asked"), "0:Text:Descending", "{second}");
     app.run("release-sort", "release-sort")?;
     app.until_sorted("Complete 0:Text:Descending", &[0, 2, 3, 1])?;
     app.more("restore-order")?;
