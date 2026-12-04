@@ -189,6 +189,15 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_settings -- \
             --ignored --skip every_label_fits_in_chinese_and_japanese --test-threads=1 --nocapture
 
+      - name: Update check against a local fake GitHub
+        if: success() || failure()
+        run: |
+          # Every launch has test hooks and a 127.0.0.1 address; none
+          # reaches GitHub.
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_update -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Bundled icons match their drawing script
         if: success() || failure()
         run: python3 crates/leanrows-gtk/icons/draw_icons.py --check
