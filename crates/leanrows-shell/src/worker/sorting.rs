@@ -17,7 +17,11 @@ pub(super) fn default_sort_directory() -> io::Result<PathBuf> {
     #[cfg(windows)]
     let directory =
         prepare_windows_sort_directory_from(std::env::var_os("LOCALAPPDATA").as_deref())?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let directory = prepare_unix_sort_directory_in(apple_sort_scratch_dir(
+        std::env::var_os("HOME").as_deref(),
+    )?)?;
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let directory = prepare_unix_sort_directory_from(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
@@ -35,12 +39,19 @@ fn prepare_windows_sort_directory_from(
     Ok(directory)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn prepare_unix_sort_directory_from(
     xdg_cache_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> io::Result<PathBuf> {
-    let directory = unix_sort_scratch_dir(xdg_cache_home, home)?;
+    prepare_unix_sort_directory_in(unix_sort_scratch_dir(xdg_cache_home, home)?)
+}
+
+/// Creates the application folder above `directory`, then the sort folder,
+/// and removes stale sort data from it, for the Linux and the macOS rule
+/// alike.
+#[cfg(any(not(windows), test))]
+fn prepare_unix_sort_directory_in(directory: PathBuf) -> io::Result<PathBuf> {
     if let Some(application) = directory.parent() {
         ensure_unix_application_scratch(application)?;
     }
