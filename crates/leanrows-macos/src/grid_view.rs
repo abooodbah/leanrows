@@ -665,6 +665,12 @@ impl GridView {
         self.scrolled();
     }
 
+    /// Scrolls by `delta` rows, as a wheel or trackpad does; the end of the
+    /// file stops it.
+    pub fn scroll_by_rows(&self, delta: f64) {
+        self.scroll_rows(delta);
+    }
+
     fn scroll_rows(&self, delta: f64) {
         let (_, body_height) = self.body_size();
         {

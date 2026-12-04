@@ -57,6 +57,8 @@ pub struct Doc {
     pub serial: u64,
     pub cached: CachedRange,
     pub pending: Option<u64>,
+    /// Viewport requests the worker took, for `--measure-test`.
+    pub viewport_requests: u64,
     pub rows: u64,
     pub data_columns: usize,
     pub scan_complete: bool,
@@ -208,6 +210,7 @@ impl Doc {
             serial: 0,
             cached: CachedRange::default(),
             pending: None,
+            viewport_requests: 0,
             rows: 0,
             data_columns: 0,
             scan_complete: false,
@@ -416,6 +419,7 @@ impl Doc {
             && worker.request_viewport(self.serial, start)
         {
             self.pending = Some(start);
+            self.viewport_requests += 1;
         }
     }
 
