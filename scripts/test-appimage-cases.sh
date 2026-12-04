@@ -34,9 +34,9 @@ chmod 755 "$work/good.AppImage"
 failed=0
 count=0
 
-# case LABEL EXPECTED_MESSAGE BREAK_FUNCTION
+# case LABEL EXPECTED_MESSAGE BREAK_FUNCTION [BREAK_THE_PACKED_FILE]
 case_() {
-  local label=$1 expected=$2 break_it=$3
+  local label=$1 expected=$2 break_it=$3 break_packed=${4:-}
   local dir="$work/$label"
   count=$((count + 1))
   mkdir -p "$dir/out"
@@ -49,6 +49,7 @@ case_() {
     failed=$((failed + 1))
     return
   }
+  [ -z "$break_packed" ] || "$break_packed" "$dir/out/$name"
   (cd "$dir/out" && sha256sum "$name" > "$name.sha256")
   if [ "$label" = checksum ]; then
     printf '%064d  %s\n' 0 "$name" > "$dir/out/$name.sha256"
@@ -78,12 +79,24 @@ group_writable_apprun() { chmod 775 "$1/AppRun"; }
 no_appdata() { rm "$1/usr/share/metainfo/$app_id.appdata.xml"; }
 bad_desktop() { sed -i 's#^Terminal=false#Terminal=maybe#' "$1/$app_id.desktop"; }
 other_icon() { cp "$1/usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/$app_id.png"; }
+not_executable() { chmod 644 "$1/usr/bin/leanrows"; }
+other_dir_icon() { ln -sf "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/.DirIcon"; }
+# One byte of the runtime's update-information section, which is zeros
+# when no update information is given, so the runtime still starts.
+other_runtime() {
+  local offset
+  offset=$(readelf -S -W "$1" | sed -n 's/^ *\[ *[0-9]*\] \.upd_info *[A-Z]* *[0-9a-f]* \([0-9a-f]*\) .*/\1/p')
+  [ -n "$offset" ] || { echo "the runtime has no .upd_info section" >&2; return 1; }
+  printf 'X' | dd of="$1" bs=1 seek=$((16#$offset)) conv=notrunc status=none
+}
 old_release() { sed -i "s#<release version=\"$version\"#<release version=\"0.0.1\"#" "$1/usr/share/metainfo/$app_id.appdata.xml"; }
 
 case_ checksum "the checksum does not match" same_tree
+case_ other-runtime "the runtime is not the pinned type2-runtime" same_tree other_runtime
 case_ bundled-library "the AppImage bundles a library" bundled_library
 case_ second-elf "the ELF files are not just usr/bin/leanrows" second_elf
 case_ other-binary "the binary is not the package's" other_binary
+case_ not-executable "usr/bin/leanrows is not executable" not_executable
 case_ unfilled-floor "AppRun is not packaging/appimage/AppRun" unfilled_floor
 case_ lower-gtk-floor "AppRun is not packaging/appimage/AppRun" lower_gtk_floor
 case_ lower-glibc-floor "AppRun is not packaging/appimage/AppRun" lower_glibc_floor
@@ -92,6 +105,7 @@ case_ group-writable-apprun "AppRun's mode is 775" group_writable_apprun
 case_ no-appdata "unexpected files" no_appdata
 case_ other-desktop "the top-level desktop entry is not the package's" bad_desktop
 case_ other-icon "the top-level icon is not branding/leanrows-icon.png" other_icon
+case_ other-dir-icon ".DirIcon does not point at $app_id.png" other_dir_icon
 case_ old-release "the metadata is not the package's" old_release
 
 if [ "$failed" -ne 0 ]; then

@@ -10,7 +10,8 @@
 #      the GTK library's file name and fails if AppRun could not read the
 #      version from it, and prints GIO's TLS module;
 #   4. a GTK named one minor version below the floor gets the GTK message;
-#      one at the floor, and one whose name AppRun cannot read, start;
+#      one at the floor, and one whose name AppRun cannot read, start; the
+#      same two versions again where only the loader cache knows the GTK;
 #   5. the document smoke passes on a CSV and an Excel fixture given by
 #      relative paths, through a FUSE mount and with
 #      APPIMAGE_EXTRACT_AND_RUN=1, and leaves no mount or process behind;
@@ -203,6 +204,28 @@ fake=$(fake_gtk "$(encode "$gtk_floor")" real)
 smoke "GTK named as $gtk_floor" LD_LIBRARY_PATH="$fake"
 fake=$(fake_gtk libgtk-4.so.1.custom real)
 smoke "GTK under a name AppRun cannot read" LD_LIBRARY_PATH="$fake"
+
+# GTK known only to the loader cache, in a directory that a file under
+# /etc/ld.so.conf.d lists, as a GTK built into /usr/local would be. The
+# distribution's copy is set aside for these runs.
+aside=$(mktemp -d)
+mv -- "$gtk_link" "$gtk_file" "$aside/"
+cached=/opt/leanrows-test-gtk
+mkdir -p "$cached"
+echo "$cached" > /etc/ld.so.conf.d/zz-leanrows-test.conf
+cp -- "$aside/${gtk_file##*/}" "$cached/$(encode "$(below "$gtk_floor")")"
+ldconfig
+run "GTK $(below "$gtk_floor") in the loader cache" 127
+grep -Fxq "LeanRows needs GTK $gtk_floor or newer; this system has GTK $(below "$gtk_floor")." /tmp/run.err ||
+  { cat /tmp/run.err >&2; fail "AppRun did not read the GTK version from the loader cache"; }
+rm -f "$cached"/*
+cp -- "$aside/${gtk_file##*/}" "$cached/$(encode "$gtk_floor")"
+ldconfig
+smoke "GTK $gtk_floor in the loader cache"
+rm -rf "$cached" /etc/ld.so.conf.d/zz-leanrows-test.conf
+mv -- "$aside/${gtk_link##*/}" "$aside/${gtk_file##*/}" "${gtk_link%/*}/"
+ldconfig
+[ "$(readlink -f -- "$gtk_link")" = "$gtk_file" ] || fail "the distribution's GTK was not put back"
 
 echo "== 5. the document smoke"
 smoke "FUSE mount"

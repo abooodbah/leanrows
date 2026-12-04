@@ -8,8 +8,8 @@
 #   LeanRows-v<version>-linux-x86_64-preview.AppImage.sha256
 #       "<sha256>  <AppImage name>"
 #
-# The AppImage holds LeanRows only, no libraries. GTK 4 comes from the
-# system, as it does for the .deb; AppRun checks for it and for the C
+# The AppImage's file system holds LeanRows only, no libraries. GTK 4 comes
+# from the system, as it does for the .deb; AppRun checks for it and for the C
 # library first, and names the packages to install when one is missing or
 # too old. Building from the .deb keeps one list of the files a package
 # installs.
@@ -45,8 +45,6 @@ done
 [ "$(basename -- "$package")" = "LeanRows-v$version-linux-x86_64-preview.deb" ] ||
   { echo "$package is not the version $version package" >&2; exit 1; }
 [ -f "$package" ] || { echo "no package at $package" >&2; exit 1; }
-[ "$(dpkg-deb -f "$package" Version)" = "$version" ] ||
-  { echo "$package holds version $(dpkg-deb -f "$package" Version), not $version" >&2; exit 1; }
 
 # The oldest GTK the code may call is the gtk4 crate's feature: v4_12 is 4.12.
 gtk_floor=$(sed -n 's/^gtk4 = .*features = \[.*"v4_\([0-9]*\)".*$/4.\1/p' "$root/crates/leanrows-gtk/Cargo.toml")

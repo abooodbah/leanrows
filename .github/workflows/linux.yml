@@ -118,6 +118,16 @@ jobs:
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" deb \
             "$RUNNER_TEMP/appimage-tools"
 
+      # A second build, under a stricter umask, gives the same bytes.
+      - name: The same package gives the same AppImage
+        run: |
+          (umask 077 && bash scripts/package-appimage.sh \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/again-appimage" \
+            "$RUNNER_TEMP/appimage-tools")
+          name="LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
+          cmp "deb/$name" "$RUNNER_TEMP/again-appimage/$name"
+          cmp "deb/$name.sha256" "$RUNNER_TEMP/again-appimage/$name.sha256"
+
       - name: Check the AppImage
         run: |
           bash scripts/test-appimage.sh \
@@ -130,10 +140,18 @@ jobs:
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage" "$LEANROWS_VERSION" \
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$RUNNER_TEMP/appimage-tools"
 
-      # A copy of the script whose pinned runtime digest is not the
-      # download's must stop before it builds anything.
-      - name: The AppImage script refuses a tool that is not the pinned one
+      # Another version's name, and a copy of the script whose pinned runtime
+      # digest is not the download's, must stop before anything is built.
+      - name: The AppImage script refuses another version and a tool that is not the pinned one
         run: |
+          if bash scripts/package-appimage.sh \
+              "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" 0.0.1 "$RUNNER_TEMP/refused-appimage" \
+              "$RUNNER_TEMP/appimage-tools" 2> "$RUNNER_TEMP/version.txt"; then
+            echo "the script packaged version 0.0.1 from the $LEANROWS_VERSION package" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/version.txt"
+          grep -Fq "is not the version 0.0.1 package" "$RUNNER_TEMP/version.txt"
           copy="$RUNNER_TEMP/pinned"
           mkdir -p "$copy/crates/leanrows-gtk"
           cp -r scripts packaging "$copy/"
