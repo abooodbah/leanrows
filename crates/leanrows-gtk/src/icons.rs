@@ -29,15 +29,20 @@ pub const FIND_NEXT_ICON: &str = "pan-end-symbolic";
 /// The toolbar's More menu button, as the Windows toolbar shows "...".
 pub const MORE_ICON: &str = "view-more-symbolic";
 
+/// The toolbar's settings button: `LeanMark`'s three sliders, which the
+/// Windows toolbar paints too.
+pub const SETTINGS_ICON: &str = "leanrows-settings-symbolic";
+
 /// The icons the window's own chrome draws: the tab close button, the tab
 /// strip's scroll arrows, which the GTK theme names and the Find previous
 /// and next buttons share (the More menu's submenus show the right arrow
-/// too), and the More menu button.
-pub const CHROME_ICONS: [&str; 4] = [
+/// too), the More menu button and the settings button.
+pub const CHROME_ICONS: [&str; 5] = [
     TAB_CLOSE_ICON,
     FIND_PREVIOUS_ICON,
     FIND_NEXT_ICON,
     MORE_ICON,
+    SETTINGS_ICON,
 ];
 
 /// The icons GTK's own Open dialog names when no desktop portal answers and

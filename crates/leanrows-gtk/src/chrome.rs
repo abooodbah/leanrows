@@ -18,7 +18,7 @@ use leanrows_shell::themes::ThemeMode;
 
 use crate::find_input::{gtk_mnemonic, plain_label};
 use crate::grid_widget::GridView;
-use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, MORE_ICON, TAB_CLOSE_ICON};
+use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, MORE_ICON, SETTINGS_ICON, TAB_CLOSE_ICON};
 use crate::theme_css::{swatch_class, swatch_css};
 
 /// The settings shortcut the settings button's tooltip names.
@@ -276,7 +276,6 @@ impl Chrome {
         name(&self.more, text.gesture_more_menu);
         self.tabs
             .update_property(&[gtk4::accessible::Property::Label(text.tab_strip_name)]);
-        self.settings.set_label(text.settings_button);
         self.settings.set_tooltip_text(Some(&fill(
             text.settings_tooltip,
             &[("keys", &SETTINGS_SHORTCUT)],
@@ -368,7 +367,9 @@ impl ToolbarParts {
         theme_content.append(&theme_swatch);
         theme_content.append(&theme_label);
         let theme = gtk4::Button::builder().child(&theme_content).build();
-        let settings = gtk4::Button::with_label(text.settings_button);
+        // An icon, as the Windows toolbar's compact settings button; its
+        // words are the tooltip and the screen reader name.
+        let settings = gtk4::Button::from_icon_name(SETTINGS_ICON);
         settings.set_tooltip_text(Some(&fill(
             text.settings_tooltip,
             &[("keys", &SETTINGS_SHORTCUT)],
