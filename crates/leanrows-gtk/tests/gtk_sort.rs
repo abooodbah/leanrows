@@ -499,6 +499,16 @@ fn a_sort_finishes_in_a_background_tab_and_cancel_stops_a_waiting_sort() -> Resu
     app.more("restore-order")?;
     app.until_sorted("Complete source", &[0, 1, 2, 3])?;
 
+    // Two clicks before the worker answers: the second flips the sort the
+    // first asked for.
+    app.run("hold-sort", "hold-sort")?;
+    app.run("header-click 1", "header-click")?;
+    app.run("header-click 1", "header-click")?;
+    app.run("release-sort", "release-sort")?;
+    app.until_sorted("Complete 0:Text:Descending", &[0, 2, 3, 1])?;
+    app.more("restore-order")?;
+    app.until_sorted("Complete source", &[0, 1, 2, 3])?;
+
     // Cancel stops a sort that waits for the permit; the order stays.
     app.run("hold-sort", "hold-sort")?;
     app.run("header-click 1", "header-click")?;
@@ -513,13 +523,6 @@ fn a_sort_finishes_in_a_background_tab_and_cancel_stops_a_waiting_sort() -> Resu
     );
     app.run("release-sort", "release-sort")?;
 
-    // Two clicks before the worker answers: the second flips the sort the
-    // first asked for.
-    app.run("hold-sort", "hold-sort")?;
-    app.run("header-click 1", "header-click")?;
-    app.run("header-click 1", "header-click")?;
-    app.run("release-sort", "release-sort")?;
-    app.until_sorted("Complete 0:Text:Descending", &[0, 2, 3, 1])?;
     // A More menu sort entry sorts the column whose header was clicked
     // last, and the Row header restores source order.
     app.run("header-click 2", "header-click")?;
