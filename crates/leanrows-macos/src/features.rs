@@ -18,6 +18,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 
+use leanrows_shell::localization::{around, strings};
+
 use crate::app::{App, open_path, quit, run_after, with_app};
 use crate::grid_view::GridView;
 use crate::menus::{ENCODING_TAG_BASE, SEPARATOR_TAG_BASE};
@@ -94,6 +96,12 @@ pub struct Walk {
     pub ascending_first: Option<String>,
     /// The same after a second click.
     pub descending_first: Option<String>,
+    /// The status strip just after the first header click, while the sort
+    /// is prepared.
+    pub status_after_sort_click: Option<String>,
+    /// The first sort progress line the status strip showed during that
+    /// sort.
+    pub status_while_sorting: Option<String>,
     /// The Row column of the row go-to landed on, in the sorted view.
     pub go_to_row_number: Option<String>,
     /// Windows in the first window's tab group after the second file opened.
@@ -178,6 +186,7 @@ impl Walk {
                 "\"status_after_load\":{},",
                 "\"find_focused\":{},\"find_row\":{},\"find_us\":{},",
                 "\"ascending_first\":{},\"descending_first\":{},",
+                "\"status_after_sort_click\":{},\"status_while_sorting\":{},",
                 "\"go_to_row_number\":{},",
                 "\"tabs_after_open\":{},\"documents_after_close\":{},",
                 "\"accessible_selected\":{},\"copied\":{},",
@@ -197,6 +206,8 @@ impl Walk {
             json_number(self.find_us),
             json_text(self.ascending_first.as_deref()),
             json_text(self.descending_first.as_deref()),
+            json_text(self.status_after_sort_click.as_deref()),
+            json_text(self.status_while_sorting.as_deref()),
             json_text(self.go_to_row_number.as_deref()),
             json_number(self.tabs_after_open),
             json_number(self.documents_after_close),
@@ -245,6 +256,12 @@ impl App {
                 later(|| click_header(1));
             }
             Stage::SortingAscending => {
+                let status = doc.status_text();
+                if self.walk.status_while_sorting.is_none()
+                    && status.starts_with(sort_progress_start())
+                {
+                    self.walk.status_while_sorting = Some(status);
+                }
                 if let Some(text) = sorted_first(self, SortDirection::Ascending) {
                     self.walk.ascending_first = Some(text);
                     self.begin(Stage::SortingDescending);
@@ -510,6 +527,17 @@ fn click_header(column: usize) {
         Some(event) => controls.grid.mouseDown(&event),
         None => fail_walk("could not make a mouse event"),
     }
+    let _ = with_app(|app| {
+        if app.walk.status_after_sort_click.is_none() {
+            app.walk.status_after_sort_click = app.docs.first().map(crate::doc::Doc::status_text);
+        }
+    });
+}
+
+/// How a running sort's status line starts in the language shown, before
+/// the sort's name: "Sorting " in English.
+fn sort_progress_start() -> &'static str {
+    around(strings().mac_sort_progress, "sort").0
 }
 
 fn go_to_by_keyboard() {
@@ -698,6 +726,7 @@ mod tests {
                 "\"status_after_load\":null,",
                 "\"find_focused\":null,\"find_row\":500000,\"find_us\":null,",
                 "\"ascending_first\":\"r0_c1\",\"descending_first\":null,",
+                "\"status_after_sort_click\":null,\"status_while_sorting\":null,",
                 "\"go_to_row_number\":null,",
                 "\"tabs_after_open\":null,\"documents_after_close\":null,",
                 "\"accessible_selected\":null,\"copied\":null,",

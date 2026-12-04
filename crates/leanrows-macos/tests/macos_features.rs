@@ -7,7 +7,8 @@
 //! 1. presses Cmd+F, types `r500000_c7` and Return: the grid marks row
 //!    500000;
 //! 2. clicks the header of the first field: as text, ascending, the first row
-//!    is `r0_c0`;
+//!    is `r0_c0`; while the sort is prepared and while it runs, the status
+//!    strip says Cancel sort is in a column header's menu;
 //! 3. clicks it again: descending, the first row is `r9_c0` (`_` sorts after
 //!    the digits, so `r9_c0` is the largest);
 //! 4. presses Cmd+L, types 750000 and Return: in the sorted view that is the
@@ -124,6 +125,20 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("find_row", "500000")?;
     check("ascending_first", "r0_c0")?;
     check("descending_first", "r9_c0")?;
+    // The app has no More menu: the status names the header menu's Cancel
+    // sort while the sort is prepared and while it runs.
+    let english = leanrows_shell::localization::english();
+    check("status_after_sort_click", english.mac_sort_preparing)?;
+    let cancel = english
+        .mac_sort_progress
+        .rsplit(" | ")
+        .next()
+        .unwrap_or_default();
+    let running = value(line, "status_while_sorting").unwrap_or_default();
+    if !running.starts_with("Sorting column 1 / Text / Ascending | ") || !running.ends_with(cancel)
+    {
+        return Err(format!("status_while_sorting: {running:?}"));
+    }
     check("go_to_row_number", "750000")?;
     check("tabs_after_open", "2")?;
     check("documents_after_close", "1")?;
