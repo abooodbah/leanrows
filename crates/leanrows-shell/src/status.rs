@@ -7,7 +7,7 @@ use crate::chrome::progress_percent;
 use crate::columns::HiddenColumns;
 use crate::find::{ActiveFind, failure_requires_reload, query_status};
 use crate::localization::{fill, strings, translate_message};
-use crate::sorting::sort_status;
+use crate::sorting::{CancelSort, sort_status_with};
 use crate::worker::{WorkerEvent, WorkerPhase, WorkerResult};
 
 /// A failure template filled with the translated error.
@@ -18,15 +18,27 @@ pub(crate) fn failed(template: &str, error: &dyn std::fmt::Display) -> String {
     )
 }
 
-/// The status strip text for a worker event. When columns are hidden it
-/// says how many, or, while Find is showing, that Find still searches them.
+/// The status strip text for a worker event, for a window with a More
+/// menu. When columns are hidden it says how many, or, while Find is
+/// showing, that Find still searches them.
 #[must_use]
 pub fn worker_status(
     event: &WorkerEvent,
     active_find: Option<&ActiveFind>,
     hidden: HiddenColumns,
 ) -> String {
-    let (mut status, kind) = event_status(event, active_find, hidden);
+    worker_status_with(event, active_find, hidden, CancelSort::InMoreMenu)
+}
+
+/// [`worker_status`] for a window that offers Cancel sort in `cancel`.
+#[must_use]
+pub fn worker_status_with(
+    event: &WorkerEvent,
+    active_find: Option<&ActiveFind>,
+    hidden: HiddenColumns,
+    cancel: CancelSort,
+) -> String {
+    let (mut status, kind) = event_status_with(event, active_find, hidden, cancel);
     if hidden.is_empty() {
         return status;
     }
@@ -56,6 +68,17 @@ pub fn event_status(
     active_find: Option<&ActiveFind>,
     hidden: HiddenColumns,
 ) -> (String, StatusKind) {
+    event_status_with(event, active_find, hidden, CancelSort::InMoreMenu)
+}
+
+/// [`event_status`] for a window that offers Cancel sort in `cancel`.
+#[must_use]
+pub fn event_status_with(
+    event: &WorkerEvent,
+    active_find: Option<&ActiveFind>,
+    hidden: HiddenColumns,
+    cancel: CancelSort,
+) -> (String, StatusKind) {
     let text = strings();
     if let WorkerResult::Failed { message } = &event.result {
         let reload = if failure_requires_reload(message) {
@@ -69,7 +92,7 @@ pub fn event_status(
     }
     if let Some(sort) = &event.sort
         && (!matches!(sort.phase, leanrows_core::SortPhase::Complete) || active_find.is_none())
-        && let Some(status) = sort_status(event, hidden)
+        && let Some(status) = sort_status_with(event, hidden, cancel)
     {
         let kind = if sort.error.is_some() {
             StatusKind::Failure

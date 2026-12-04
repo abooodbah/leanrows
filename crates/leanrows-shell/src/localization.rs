@@ -320,6 +320,7 @@ pub const MESSAGE_KEYS: &[&str] = &[
     "copy_not_cached",
     "copy_column_loading",
     "copy_too_large",
+    "mac_copy_too_large",
     "clipboard_busy",
     "drop_too_many",
     "find_empty",

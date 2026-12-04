@@ -5,7 +5,7 @@ use leanrows_core::{SortDirection, SortMode, SortPhase, SortRequest};
 
 use crate::chrome::progress_percent;
 use crate::columns::HiddenColumns;
-use crate::localization::{fill, strings};
+use crate::localization::{Strings, fill, strings};
 use crate::status::failed;
 use crate::worker::WorkerEvent;
 
@@ -62,10 +62,52 @@ pub fn sort_description(request: Option<SortRequest>, hidden: HiddenColumns) -> 
     })
 }
 
+/// Where a window offers Cancel sort, which the status strip names while a
+/// sort is prepared and while it runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CancelSort {
+    /// In the More menu, as in the Windows and GTK windows.
+    #[default]
+    InMoreMenu,
+    /// In a column header's menu, as in the macOS app, which has no More
+    /// menu.
+    InHeaderMenu,
+}
+
+impl CancelSort {
+    /// The status strip while a sort is prepared, in the language shown.
+    #[must_use]
+    pub fn preparing(self) -> &'static str {
+        let text = strings();
+        match self {
+            Self::InMoreMenu => text.sort_preparing,
+            Self::InHeaderMenu => text.mac_sort_preparing,
+        }
+    }
+
+    /// The template of a running sort's status.
+    const fn progress(self, text: &'static Strings) -> &'static str {
+        match self {
+            Self::InMoreMenu => text.sort_progress,
+            Self::InHeaderMenu => text.mac_sort_progress,
+        }
+    }
+}
+
 /// The status strip's sort part for `event`, or `None` when the event
-/// carries no sort.
+/// carries no sort, for a window with a More menu.
 #[must_use]
 pub fn sort_status(event: &WorkerEvent, hidden: HiddenColumns) -> Option<String> {
+    sort_status_with(event, hidden, CancelSort::InMoreMenu)
+}
+
+/// [`sort_status`] for a window that offers Cancel sort in `cancel`.
+#[must_use]
+pub fn sort_status_with(
+    event: &WorkerEvent,
+    hidden: HiddenColumns,
+    cancel: CancelSort,
+) -> Option<String> {
     let sort = event.sort.as_ref()?;
     let text = strings();
     if let Some(error) = &sort.error {
@@ -89,7 +131,7 @@ pub fn sort_status(event: &WorkerEvent, hidden: HiddenColumns) -> Option<String>
                 _ => text.sort_phase_building_inverse,
             };
             fill(
-                text.sort_progress,
+                cancel.progress(text),
                 &[
                     ("sort", &description),
                     ("phase", &step),
