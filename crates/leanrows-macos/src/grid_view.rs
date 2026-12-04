@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
+use leanrows_core::SortRequest;
 use leanrows_shell::ImmutableRowCache;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -55,9 +56,15 @@ pub struct GridState {
     /// A scroll moved to rows that were not cached: the last frame stays on
     /// screen until they are, or until [`ROWS_WAIT`] has passed.
     waiting_since: Option<Instant>,
+    /// The committed sort, for the header arrow.
+    sort: Option<SortRequest>,
+    /// The display row a find or go-to landed on, drawn highlighted.
+    active_row: Option<u64>,
 }
 
 pub struct GridIvars {
+    /// The document this grid shows, for the app's callbacks.
+    doc: u32,
     state: RefCell<GridState>,
 }
 
@@ -120,6 +127,16 @@ mod class {
                 self.layout_scroller();
             }
 
+            #[unsafe(method(mouseDown:))]
+            fn mouse_down(&self, event: &NSEvent) {
+                self.click(event, false);
+            }
+
+            #[unsafe(method(rightMouseDown:))]
+            fn right_mouse_down(&self, event: &NSEvent) {
+                self.click(event, true);
+            }
+
             #[unsafe(method(scrollerMoved:))]
             fn scroller_moved(&self, sender: &AnyObject) {
                 if let Some(scroller) = sender.downcast_ref::<NSScroller>() {
@@ -133,12 +150,13 @@ mod class {
 pub use class::GridView;
 
 impl GridView {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect, doc: u32) -> Retained<Self> {
         let font = CellFont::system(FONT_SIZE);
         let (ascent, descent) = font
             .as_ref()
             .map_or((10.0, 3.0), |f| (f.ascent(), f.descent()));
         let this = Self::alloc(mtm).set_ivars(GridIvars {
+            doc,
             state: RefCell::new(GridState {
                 geometry: Geometry::new(0, 0, ascent, descent),
                 cache: Arc::default(),
@@ -147,6 +165,8 @@ impl GridView {
                 font,
                 scroller: None,
                 waiting_since: None,
+                sort: None,
+                active_row: None,
             }),
         });
         // SAFETY: `initWithFrame:` is NSView's designated initializer.
@@ -283,6 +303,41 @@ impl GridView {
         }
     }
 
+    pub fn set_sort(&self, sort: Option<SortRequest>) {
+        self.ivars().state.borrow_mut().sort = sort;
+        self.redraw_unless_waiting();
+    }
+
+    pub fn set_active_row(&self, row: Option<u64>) {
+        self.ivars().state.borrow_mut().active_row = row;
+        self.redraw_unless_waiting();
+    }
+
+    /// A click in the header sorts by its column, or opens the sort menu for
+    /// it with the secondary button; a click in the body takes the keyboard.
+    fn click(&self, event: &NSEvent, secondary: bool) {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let (column, in_header) = {
+            let state = self.ivars().state.borrow();
+            let in_header = point.y < state.geometry.row_height();
+            (state.geometry.column_at(point.x, state.left), in_header)
+        };
+        if let Some(window) = self.window() {
+            window.makeFirstResponder(Some(self));
+        }
+        if !in_header {
+            return;
+        }
+        let Some(column) = column.filter(|column| *column > 0) else {
+            return;
+        };
+        if secondary {
+            crate::app::header_menu(self.ivars().doc, column, event, self);
+        } else {
+            crate::app::header_clicked(self.ivars().doc, column);
+        }
+    }
+
     /// Ends a wait for rows that has lasted [`ROWS_WAIT`]: the new rows are
     /// drawn, empty where they are still not cached.
     pub fn end_wait_if_due(&self) {
@@ -347,6 +402,31 @@ impl GridView {
         Some(dark)
     }
 
+    /// The text of grid column `column` (0 is the row number) in display
+    /// row `row`, if that row is cached. Used by `--feature-test`.
+    #[must_use]
+    pub fn cell_text(&self, row: u64, column: usize) -> Option<String> {
+        let state = self.ivars().state.borrow();
+        state.cache.cell_utf8(row, column).map(str::to_owned)
+    }
+
+    /// The middle of the header cell of grid column `column`, in window
+    /// coordinates, as a click there would report it.
+    #[must_use]
+    pub fn header_point_in_window(&self, column: usize) -> Option<NSPoint> {
+        let (x, middle_y) = {
+            let state = self.ivars().state.borrow();
+            let (start, width) = state.geometry.column_bounds(column)?;
+            let x = if column == 0 {
+                start
+            } else {
+                start - state.left
+            };
+            (x + width / 2.0, state.geometry.row_height() / 2.0)
+        };
+        Some(self.convertPoint_toView(NSPoint::new(x, middle_y), None))
+    }
+
     /// Puts `row` at the top of the body, or as near as the end allows.
     pub fn scroll_to_row(&self, row: u64) {
         let (_, body_height) = self.body_size();
@@ -391,9 +471,9 @@ impl GridView {
                 state.waiting_since = Some(Instant::now());
             }
             drop(state);
-            crate::app::wait_for_rows(ROWS_WAIT);
+            crate::app::wait_for_rows(self.ivars().doc, ROWS_WAIT);
         }
-        crate::app::grid_scrolled();
+        crate::app::grid_scrolled(self.ivars().doc);
     }
 
     fn scroll_by_event(&self, event: &NSEvent) {
@@ -480,7 +560,7 @@ impl GridView {
     fn draw(&self) {
         let started = Instant::now();
         let record = self.draw_cells(started);
-        crate::app::grid_drew(record);
+        crate::app::grid_drew(self.ivars().doc, record);
     }
 
     #[allow(clippy::too_many_lines, reason = "one pass over the visible cells")]
@@ -545,7 +625,10 @@ impl GridView {
                 draw_clipped(
                     &context,
                     font,
-                    &column_title(column),
+                    &match crate::sorting::header_arrow(state.sort, column) {
+                        Some(arrow) => format!("{} {arrow}", column_title(column)),
+                        None => column_title(column),
+                    },
                     x,
                     0.0,
                     width,
@@ -566,6 +649,10 @@ impl GridView {
             for row in rows.first..=rows.last {
                 let index = u64_to_f64(row - rows.first);
                 let y = row_height + index * row_height - rows.offset;
+                if state.active_row == Some(row) {
+                    CGContext::set_rgb_fill_color(ctx, 0.85, 0.90, 0.99, 1.0);
+                    CGContext::fill_rect(ctx, rect(0.0, y, body_width, row_height));
+                }
                 if !state.cache.contains_row(row) {
                     all_cached = false;
                     continue;

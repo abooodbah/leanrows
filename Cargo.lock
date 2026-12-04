@@ -444,6 +444,7 @@ name = "leanrows-macos"
 version = "0.8.0"
 dependencies = [
  "dispatch2",
+ "leanrows-core",
  "leanrows-shell",
  "libc",
  "objc2",

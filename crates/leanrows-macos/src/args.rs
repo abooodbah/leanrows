@@ -9,8 +9,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub const USAGE: &str =
-    "usage: leanrows-macos [--measure-test | --hold-test SECONDS] [--] [FILE...]";
+pub const USAGE: &str = "usage: leanrows-macos [--measure-test | --hold-test SECONDS | \
+     --feature-test] [--] [FILE...]";
 
 /// The longest `--hold-test` accepted, in seconds.
 pub const MAX_HOLD_SECONDS: u32 = 120;
@@ -24,6 +24,10 @@ pub enum Mode {
     /// Open one file, print one line when its first rows are drawn, and quit
     /// after this many seconds.
     Hold(u32),
+    /// Open the first of two files, drive find, sort, go-to and tabs with
+    /// real key and mouse events, open the second as a tab, print one JSON
+    /// line and quit.
+    Feature,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,6 +60,7 @@ where
         match argument.to_str() {
             Some("--") => only_paths = true,
             Some("--measure-test") if mode == Mode::Normal => mode = Mode::Measure,
+            Some("--feature-test") if mode == Mode::Normal => mode = Mode::Feature,
             Some("--hold-test") if mode == Mode::Normal => {
                 let seconds = iter
                     .next()
@@ -72,7 +77,12 @@ where
             _ => paths.push(PathBuf::from(argument)),
         }
     }
-    if mode != Mode::Normal && paths.len() != 1 {
+    let wanted = match mode {
+        Mode::Normal => None,
+        Mode::Measure | Mode::Hold(_) => Some(1),
+        Mode::Feature => Some(2),
+    };
+    if wanted.is_some_and(|count| paths.len() != count) {
         return Err(USAGE);
     }
     Ok(Arguments { mode, paths })
@@ -112,6 +122,15 @@ mod tests {
             args(&["--hold-test", "5", "a.csv"]).map(|a| a.mode),
             Ok(Mode::Hold(5))
         );
+    }
+
+    #[test]
+    fn the_feature_test_takes_two_files() {
+        assert_eq!(
+            args(&["--feature-test", "a.csv", "b.csv"]).map(|a| a.mode),
+            Ok(Mode::Feature)
+        );
+        assert_eq!(args(&["--feature-test", "a.csv"]), Err(USAGE));
     }
 
     #[test]

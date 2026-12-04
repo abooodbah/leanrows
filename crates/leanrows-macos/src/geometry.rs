@@ -136,6 +136,22 @@ impl Geometry {
         first..last.max(first + 1)
     }
 
+    /// The grid column under `x` points from the left edge, with the data
+    /// columns scrolled `left` points; column 0 holds row numbers.
+    #[must_use]
+    pub fn column_at(&self, x: f64, left: f64) -> Option<usize> {
+        if x < 0.0 {
+            return None;
+        }
+        if x < self.row_number_width {
+            return Some(0);
+        }
+        let column =
+            f64_to_usize(((x - self.row_number_width + left.max(0.0)) / DATA_COLUMN_WIDTH).floor())
+                + 1;
+        (column <= self.data_columns).then_some(column)
+    }
+
     /// The top row that puts `row` at the top of the body, kept in range.
     #[must_use]
     pub fn top_for_row(&self, row: u64, body_height: f64) -> f64 {
@@ -284,6 +300,27 @@ mod tests {
         assert!(
             (geometry.total_width() - (numbers + 64.0 * DATA_COLUMN_WIDTH)).abs() < f64::EPSILON
         );
+    }
+
+    #[test]
+    fn a_click_finds_its_column_with_the_columns_scrolled_or_not() {
+        let geometry = grid(TEN_MILLION, 3);
+        let numbers = row_number_width(TEN_MILLION);
+        assert_eq!(geometry.column_at(5.0, 0.0), Some(0));
+        assert_eq!(geometry.column_at(numbers + 1.0, 0.0), Some(1));
+        assert_eq!(
+            geometry.column_at(numbers + DATA_COLUMN_WIDTH + 1.0, 0.0),
+            Some(2)
+        );
+        assert_eq!(
+            geometry.column_at(numbers + 1.0, DATA_COLUMN_WIDTH),
+            Some(2)
+        );
+        assert_eq!(
+            geometry.column_at(numbers + 3.0 * DATA_COLUMN_WIDTH + 1.0, 0.0),
+            None
+        );
+        assert_eq!(geometry.column_at(-1.0, 0.0), None);
     }
 
     #[test]
