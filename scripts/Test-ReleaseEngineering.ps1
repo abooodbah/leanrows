@@ -4,7 +4,10 @@ param(
     [string]$ArtifactDirectory,
 
     # Check the artifact directory against the signed package contract.
-    [switch]$Signed
+    [switch]$Signed,
+
+    # Check a folder holding everything the tagged release publishes.
+    [string]$ReleaseDirectory
 )
 
 Set-StrictMode -Version 3.0
@@ -759,7 +762,7 @@ function Test-WorkflowContract {
         'Unsigned artifact disclosure' = 'Upload the unsigned portable package'
         'Attestation identity permission' = '(?s)github-release:.*?id-token: write.*?deploy-pages:'
         'Attestation store permission' = '(?s)github-release:.*?attestations: write.*?deploy-pages:'
-        'Provenance attested before publishing' = '(?s)actions/attest-build-provenance@[0-9a-f]{40}.*?subject-path: artifacts/\*\.zip.*?gh release create'
+        'Provenance attested before publishing' = '(?s)actions/attest-build-provenance@[0-9a-f]{40}.*?subject-path: \|\s+artifacts/\*\.zip\s+artifacts/\*\.deb\s.*?gh release create'
         'Pages waits for release' = '(?s)deploy-pages:.*needs: github-release'
         'Pages deployment' = 'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346'
     }
@@ -767,6 +770,58 @@ function Test-WorkflowContract {
         Assert-Matches -Text $workflow -Pattern $requirement.Value `
             -Message "Workflow contract missing: $($requirement.Key)"
     }
+
+    # The tagged release publishes the Windows ZIP and the Debian package
+    # together, after one check of the whole set.
+    $tagGate = "if: startsWith(github.ref, 'refs/tags/v')"
+    $releaseSet = './scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts'
+    $jobs = @{}
+    foreach ($job in [regex]::Matches(
+            $workflow,
+            '(?ms)^  (?<name>[a-z][a-z0-9-]*):\r?\n(?<body>.*?)(?=^  [a-z][a-z0-9-]*:\r?\n|\z)')) {
+        $jobs[$job.Groups['name'].Value] = $job.Groups['body'].Value
+    }
+    foreach ($name in @('linux-packages', 'release-artifacts', 'github-release')) {
+        Assert-True -Condition $jobs.ContainsKey($name) `
+            -Message "Workflow contract missing: the $name job."
+    }
+    foreach ($contract in @($tagGate, 'uses: ./.github/workflows/linux.yml')) {
+        Assert-True -Condition $jobs['linux-packages'].Contains($contract) `
+            -Message "The Linux packages job is missing: $contract"
+    }
+    foreach ($contract in @(
+        $tagGate,
+        'needs: [quality-and-package, linux-packages]',
+        'contents: read',
+        'name: leanrows-windows-x64',
+        'name: leanrows-linux-deb',
+        $releaseSet
+    )) {
+        Assert-True -Condition $jobs['release-artifacts'].Contains($contract) `
+            -Message "The release artifact set job is missing: $contract"
+    }
+    Assert-True -Condition (-not $jobs['release-artifacts'].Contains('write')) `
+        -Message 'The release artifact set job must not have write permissions.'
+    foreach ($contract in @(
+        'needs: release-artifacts',
+        'name: leanrows-windows-x64',
+        'name: leanrows-linux-deb',
+        './artifacts/*.deb `'
+    )) {
+        Assert-True -Condition $jobs['github-release'].Contains($contract) `
+            -Message "The release job is missing: $contract"
+    }
+    Assert-Matches -Text $jobs['github-release'] `
+        -Pattern ('(?s)' + [regex]::Escape($releaseSet) + '.*?actions/attest-build-provenance@.*?gh release create') `
+        -Message 'The release job must check the whole set before it attests and publishes.'
+
+    $linuxWorkflow = [System.IO.File]::ReadAllText(
+        (Join-Path $repositoryRoot '.github/workflows/linux.yml'))
+    $linuxTriggers = [regex]::Match($linuxWorkflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^\S)').Groups['body'].Value
+    Assert-True -Condition $linuxTriggers.Contains('workflow_call:') `
+        -Message 'linux.yml must be callable from the release run (workflow_call).'
+    Assert-True -Condition (-not $linuxTriggers.Contains('tags:')) `
+        -Message 'linux.yml must not build tags on its own; the release run calls it.'
 
     $shellSmokeStep = [regex]::Match(
         $workflow,
@@ -995,6 +1050,132 @@ function Test-ChecksumArtifact {
     $actualHash = (Get-FileHash -LiteralPath $zipFiles[0].FullName -Algorithm SHA256).Hash
     Assert-True -Condition ($actualHash -eq $match.Groups['hash'].Value) `
         -Message 'Portable ZIP does not match its SHA-256 file.'
+}
+
+function Test-ReleaseArtifactSet {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Version
+    )
+
+    # Not written yet: the old release job's count of one ZIP and one checksum.
+    $files = @(Get-ChildItem -LiteralPath $Directory -File)
+    $zip = @($files | Where-Object Extension -eq '.zip')
+    $checksum = @($files | Where-Object Extension -eq '.sha256')
+    if ($files.Count -ne 2 -or $zip.Count -ne 1 -or $checksum.Count -ne 1) {
+        throw "Expected exactly one ZIP and one SHA-256 file ($Version)."
+    }
+}
+
+# The set check on folders built here: the right set passes, and each
+# broken set fails with its own message.
+function Test-ReleaseArtifactSetCases {
+    $version = [string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1'))
+    $zip = "LeanRows-v$version-windows-x64.zip"
+    $unsignedZip = "LeanRows-v$version-windows-x64-unsigned.zip"
+    $deb = "LeanRows-v$version-linux-x86_64-preview.deb"
+    $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "leanrows-release-set-$([guid]::NewGuid().ToString('N'))"
+
+    function New-ReleaseFolder {
+        param([string]$Name, [string]$WindowsZip)
+        $folder = Join-Path $temporaryRoot $Name
+        [System.IO.Directory]::CreateDirectory($folder) | Out-Null
+        foreach ($package in @($WindowsZip, $deb)) {
+            $path = Join-Path $folder $package
+            [System.IO.File]::WriteAllText($path, "contents of $package")
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksum = if ($package.EndsWith('.zip')) {
+                $package.Substring(0, $package.Length - '.zip'.Length) + '.sha256'
+            }
+            else {
+                "$package.sha256"
+            }
+            [System.IO.File]::WriteAllText((Join-Path $folder $checksum), "$hash  $package`n")
+        }
+        return $folder
+    }
+
+    function Get-SetFailure {
+        param([string]$Folder)
+        try {
+            Test-ReleaseArtifactSet -Directory $Folder -Version $version
+            return ''
+        }
+        catch {
+            return [string]$_.Exception.Message
+        }
+    }
+
+    try {
+        foreach ($windowsZip in @($zip, $unsignedZip)) {
+            $folder = New-ReleaseFolder -Name "good-$windowsZip" -WindowsZip $windowsZip
+            $failure = Get-SetFailure -Folder $folder
+            Assert-True -Condition ($failure -eq '') `
+                -Message "Release set check refused a complete set with $windowsZip`: $failure"
+        }
+
+        $cases = [ordered]@{
+            'missing .deb' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f $deb) }
+                Expected = "The release is missing $deb."
+            }
+            'missing .deb checksum' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f "$deb.sha256") }
+                Expected = "The release is missing $deb.sha256."
+            }
+            'missing Windows ZIP' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f $zip) }
+                Expected = 'The release needs one Windows ZIP'
+            }
+            'missing Windows checksum' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f "LeanRows-v$version-windows-x64.sha256") }
+                Expected = "The release is missing LeanRows-v$version-windows-x64.sha256."
+            }
+            'signed and unsigned ZIP' = @{
+                Break = { param($f) Copy-Item -LiteralPath (Join-Path $f $zip) -Destination (Join-Path $f $unsignedZip) }
+                Expected = 'The release needs one Windows ZIP'
+            }
+            '.deb of another version' = @{
+                Break = {
+                    param($f)
+                    Rename-Item -LiteralPath (Join-Path $f $deb) -NewName 'LeanRows-v0.0.1-linux-x86_64-preview.deb'
+                }
+                Expected = "The release is missing $deb."
+            }
+            '.deb changed after its checksum' = @{
+                Break = { param($f) [System.IO.File]::AppendAllText((Join-Path $f $deb), 'changed') }
+                Expected = "$deb does not match $deb.sha256."
+            }
+            'checksum names another file' = @{
+                Break = {
+                    param($f)
+                    $path = Join-Path $f "$deb.sha256"
+                    $text = [System.IO.File]::ReadAllText($path)
+                    [System.IO.File]::WriteAllText($path, $text.Replace("  $deb", '  leanrows.deb'))
+                }
+                Expected = "$deb.sha256 does not name $deb."
+            }
+            'extra file' = @{
+                Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'qa-receipt.json'), '{}') }
+                Expected = 'The release holds files it does not publish: qa-receipt.json.'
+            }
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $folder = New-ReleaseFolder -Name ($case.Key -replace '[^A-Za-z0-9]', '-') -WindowsZip $zip
+            & $case.Value.Break $folder
+            $failure = Get-SetFailure -Folder $folder
+            Assert-True -Condition ($failure.StartsWith($case.Value.Expected)) `
+                -Message "Release set case '$($case.Key)' should fail with '$($case.Value.Expected)'; it gave '$failure'."
+        }
+    }
+    finally {
+        if ([System.IO.Directory]::Exists($temporaryRoot)) {
+            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+        }
+    }
 }
 
 function Find-WindowsSdkTool {
@@ -1264,6 +1445,7 @@ Test-InstallerContract
 Test-WindowsSourceContract
 Test-WorkflowContract
 Test-StorePackageContract
+Test-ReleaseArtifactSetCases
 
 if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
     Test-WindowsBinaryMetadata -ApplicationBinary $BinaryPath
@@ -1272,6 +1454,11 @@ if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
 
 if (-not [string]::IsNullOrWhiteSpace($ArtifactDirectory)) {
     Test-ChecksumArtifact -Directory $ArtifactDirectory -Signed:$Signed
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ReleaseDirectory)) {
+    Test-ReleaseArtifactSet -Directory $ReleaseDirectory `
+        -Version ([string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1')))
 }
 
 Write-Output 'LeanRows release-engineering gates passed.'
