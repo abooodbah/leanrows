@@ -1,12 +1,14 @@
-//! The separator and encoding choices both shells offer: the menu words,
-//! what a reload keeps, and the status strip's note on each.
+//! The separator, encoding and sheet choices every frontend offers: the
+//! menu words, what a reload or a menu choice opens again, and the status
+//! strip's note on each.
 
 use leanrows_core::{Separator, TextEncoding};
 
 use crate::document_engine::{
-    DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+    DocumentEncoding, DocumentSeparator, EncodingOrigin, OpenChoices, SeparatorOrigin,
 };
 use crate::localization::{fill, strings};
+use crate::worker::WorkerSheets;
 
 /// The separator a reload keeps: the reader's choice, not a detected one,
 /// which is detected again.
@@ -96,15 +98,83 @@ pub fn encoding_status_prefix(encoding: Option<DocumentEncoding>) -> String {
     fill(template, &[("encoding", &encoding.encoding.name())])
 }
 
+/// What Reload opens: the same sheet, and the separator and encoding the
+/// reader chose; detected ones are detected again.
+#[must_use]
+pub fn reload_choices(
+    sheets: Option<&WorkerSheets>,
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+) -> OpenChoices {
+    OpenChoices {
+        sheet: sheets.map(|sheets| sheets.current),
+        separator: separator_kept_on_reload(separator),
+        encoding: encoding_kept_on_reload(encoding),
+    }
+}
+
+/// What choosing `chosen` in the Separator menu opens: the file again
+/// with it and the chosen encoding, or nothing when the file has no
+/// separator or already uses this one.
+#[must_use]
+pub fn separator_choices(
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+    chosen: Separator,
+) -> Option<OpenChoices> {
+    let current = separator?;
+    if current.separator == chosen {
+        return None;
+    }
+    Some(OpenChoices {
+        separator: Some(chosen),
+        encoding: encoding_kept_on_reload(encoding),
+        ..OpenChoices::default()
+    })
+}
+
+/// What choosing `chosen` in the Encoding menu opens: the file again with
+/// it and the chosen separator, or nothing when the file has no encoding
+/// or already uses this one.
+#[must_use]
+pub fn encoding_choices(
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+    chosen: TextEncoding,
+) -> Option<OpenChoices> {
+    let current = encoding?;
+    if current.encoding == chosen {
+        return None;
+    }
+    Some(OpenChoices {
+        encoding: Some(chosen),
+        separator: separator_kept_on_reload(separator),
+        ..OpenChoices::default()
+    })
+}
+
+/// What Next sheet (or Previous sheet) opens: the workbook again at the
+/// next shown sheet, wrapping; nothing with fewer than two sheets.
+#[must_use]
+pub fn sheet_choices(sheets: Option<&WorkerSheets>, forward: bool) -> Option<OpenChoices> {
+    let sheet = sheets?.adjacent(forward)?;
+    Some(OpenChoices {
+        sheet: Some(sheet),
+        ..OpenChoices::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        encoding_kept_on_reload, encoding_status_prefix, separator_kept_on_reload,
-        separator_status_prefix,
+        encoding_choices, encoding_kept_on_reload, encoding_status_prefix, reload_choices,
+        separator_choices, separator_kept_on_reload, separator_status_prefix, sheet_choices,
     };
     use crate::document_engine::{
-        DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+        DocumentEncoding, DocumentSeparator, EncodingOrigin, OpenChoices, SeparatorOrigin,
+        SheetChoice,
     };
+    use crate::worker::WorkerSheets;
     use leanrows_core::{Separator, TextEncoding};
 
     #[test]
@@ -152,6 +222,99 @@ mod tests {
             None
         );
         assert_eq!(encoding_kept_on_reload(None), None);
+    }
+
+    fn sheets(current: usize, indexes: &[usize]) -> WorkerSheets {
+        WorkerSheets {
+            choices: indexes
+                .iter()
+                .map(|index| SheetChoice {
+                    index: *index,
+                    name: format!("Sheet {index}"),
+                })
+                .collect(),
+            current,
+        }
+    }
+
+    #[test]
+    fn reopening_keeps_only_the_readers_choices() {
+        let chosen = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Chosen,
+            extension_default: Separator::Comma,
+        });
+        let detected = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Sample,
+            extension_default: Separator::Comma,
+        });
+        let western = Some(DocumentEncoding {
+            encoding: TextEncoding::Windows1252,
+            origin: EncodingOrigin::Chosen,
+        });
+        let book = sheets(3, &[1, 3, 4]);
+        // Reload keeps the sheet and what the reader chose.
+        assert_eq!(
+            reload_choices(Some(&book), chosen, western),
+            OpenChoices {
+                sheet: Some(3),
+                separator: Some(Separator::Semicolon),
+                encoding: Some(TextEncoding::Windows1252),
+            }
+        );
+        assert_eq!(reload_choices(None, detected, None), OpenChoices::default());
+        // A separator: a new one keeps the chosen encoding; the same one
+        // and a file without a separator open nothing.
+        assert_eq!(
+            separator_choices(detected, western, Separator::Pipe),
+            Some(OpenChoices {
+                separator: Some(Separator::Pipe),
+                encoding: Some(TextEncoding::Windows1252),
+                sheet: None,
+            })
+        );
+        assert_eq!(
+            separator_choices(detected, western, Separator::Semicolon),
+            None
+        );
+        assert_eq!(separator_choices(None, western, Separator::Pipe), None);
+        // An encoding keeps the chosen separator, not a detected one.
+        assert_eq!(
+            encoding_choices(chosen, western, TextEncoding::Utf8),
+            Some(OpenChoices {
+                encoding: Some(TextEncoding::Utf8),
+                separator: Some(Separator::Semicolon),
+                sheet: None,
+            })
+        );
+        assert_eq!(
+            encoding_choices(detected, western, TextEncoding::Utf8),
+            Some(OpenChoices {
+                encoding: Some(TextEncoding::Utf8),
+                ..OpenChoices::default()
+            })
+        );
+        assert_eq!(
+            encoding_choices(chosen, western, TextEncoding::Windows1252),
+            None
+        );
+        assert_eq!(encoding_choices(chosen, None, TextEncoding::Utf8), None);
+        // Sheets wrap and need two.
+        assert_eq!(
+            sheet_choices(Some(&book), true).and_then(|choices| choices.sheet),
+            Some(4)
+        );
+        assert_eq!(
+            sheet_choices(Some(&sheets(4, &[1, 3, 4])), true).and_then(|choices| choices.sheet),
+            Some(1)
+        );
+        assert_eq!(
+            sheet_choices(Some(&sheets(1, &[1, 3, 4])), false).and_then(|choices| choices.sheet),
+            Some(4)
+        );
+        assert_eq!(sheet_choices(Some(&sheets(1, &[1])), true), None);
+        assert_eq!(sheet_choices(None, true), None);
     }
 
     #[test]
