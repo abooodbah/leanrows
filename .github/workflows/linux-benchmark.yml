@@ -67,13 +67,22 @@ jobs:
         working-directory: base
         run: |
           cargo +1.97.1 build --release --locked -p leanrows-gtk
+          cp target/release/leanrows-gtk "$RUNNER_TEMP/base-leanrows-gtk"
           echo "LEANROWS_GTK_BASE_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
       - name: Build the branch and the benchmark
         working-directory: head
         run: |
+          # The same command as the base. The copy is the binary measured:
+          # the test build may link the binary again.
           cargo +1.97.1 build --release --locked -p leanrows-gtk
+          cp target/release/leanrows-gtk "$RUNNER_TEMP/head-leanrows-gtk"
           cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_benchmark --no-run
+          if cmp -s target/release/leanrows-gtk "$RUNNER_TEMP/head-leanrows-gtk"; then
+            echo "The test build left the release binary as it was."
+          else
+            echo "The test build linked the release binary again; the copy from cargo build is measured."
+          fi
           echo "LEANROWS_GTK_HEAD_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
       - name: Write the large fixtures
@@ -85,7 +94,8 @@ jobs:
       - name: Measure the base and the branch
         working-directory: head
         env:
-          LEANROWS_GTK_BASE_BINARY: ${{ github.workspace }}/base/target/release/leanrows-gtk
+          LEANROWS_GTK_BASE_BINARY: ${{ runner.temp }}/base-leanrows-gtk
+          LEANROWS_GTK_HEAD_BINARY: ${{ runner.temp }}/head-leanrows-gtk
           LEANROWS_GTK_BASE_NAME: ${{ inputs.base || 'main' }}
           LEANROWS_GTK_FIXTURES: ${{ runner.temp }}/fixtures
           LEANROWS_GTK_BACKEND: x11

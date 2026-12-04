@@ -9,7 +9,9 @@
 //! build reads it cold; then the builds take turns, the base first in odd
 //! runs and this build first in even runs.
 //!
-//! The job sets `LEANROWS_GTK_BASE_BINARY` (the base build),
+//! The job sets `LEANROWS_GTK_BASE_BINARY` and `LEANROWS_GTK_HEAD_BINARY`
+//! (copies of each side's `cargo build --release` output, the binary the
+//! package ships, taken before the test build relinks it),
 //! `LEANROWS_GTK_BASE_NAME`, `LEANROWS_GTK_BASE_COMMIT`,
 //! `LEANROWS_GTK_HEAD_COMMIT`, `LEANROWS_GTK_FIXTURES` and
 //! `LEANROWS_GTK_BACKEND`. It needs a display, so it is ignored in the
@@ -53,6 +55,7 @@ fn measure(
         ));
     }
     let line = display::json_line(&output.stdout).ok_or("no JSON line")?;
+    println!("{line}");
     display::valid_measure_line(line, rows, columns, backend)?;
     let number = |key: &str| display::number(line, key);
     let flag = |key: &str| display::boolean(line, key);
@@ -102,7 +105,7 @@ const FIXTURES: [Fixture; 2] = [
 #[ignore = "needs a display, a base build and LEANROWS_GTK_FIXTURES; CI runs it under Xvfb"]
 fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String> {
     let base_binary = PathBuf::from(variable("LEANROWS_GTK_BASE_BINARY")?);
-    let head_binary = PathBuf::from(display::BINARY);
+    let head_binary = PathBuf::from(variable("LEANROWS_GTK_HEAD_BINARY")?);
     let base_name = variable("LEANROWS_GTK_BASE_NAME")?;
     let base_commit = variable("LEANROWS_GTK_BASE_COMMIT")?;
     let head_commit = variable("LEANROWS_GTK_HEAD_COMMIT")?;

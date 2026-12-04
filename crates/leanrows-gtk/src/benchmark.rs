@@ -413,6 +413,11 @@ mod tests {
             failures(&five(|s| s.column_jump_us = None)),
             ["wide: a branch run does not report column jump until on screen"]
         );
+        // A PSS reading before a trim is only read for the trim rule.
+        assert_eq!(
+            failures(&five(|s| s.pss_first_paint_bytes = None)),
+            ["wide: trim_heap after first paint gave back less than 262144 bytes"]
+        );
     }
 
     #[test]
