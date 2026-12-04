@@ -116,6 +116,7 @@ interface_strings! {
     theme_dim,
     theme_dusk,
     theme_high_contrast,
+    theme_high_contrast_desktop,
     theme_system_resolved,
     theme_tooltip,
     theme_accessible,

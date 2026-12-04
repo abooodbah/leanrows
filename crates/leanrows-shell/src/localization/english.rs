@@ -119,6 +119,7 @@ pub(super) const TABLE: Strings = Strings {
     theme_dim: "Dim",
     theme_dusk: "Dusk",
     theme_high_contrast: "{theme} (Windows high contrast)",
+    theme_high_contrast_desktop: "{theme} (desktop high contrast)",
     theme_system_resolved: "System ({theme})",
     theme_tooltip: "Theme: {theme} ({keys})",
     theme_accessible: "Theme: {theme}. Activate to change theme.",
