@@ -414,10 +414,7 @@ fn the_window_shows_the_saved_language_or_the_systems() -> Result<(), String> {
         assert_eq!(text(&report, "language_setting"), choice, "{report}");
         // GLib names the locale as locale.alias spells it, ja_JP.eucJP on
         // Ubuntu; the window resolves that to Japanese.
-        assert!(
-            text(&report, "system_tag").starts_with("ja_JP"),
-            "{report}"
-        );
+        assert!(text(&report, "system_tag").starts_with("ja_JP"), "{report}");
         // The settings path is the scratch folder's, as GLib reads
         // XDG_CONFIG_HOME.
         assert_eq!(
@@ -495,7 +492,10 @@ fn a_language_switch_shows_what_a_launch_in_that_language_shows() -> Result<(), 
         let cold_words = words_with_everything_built(&mut cold, &files)?;
         cold.finish()?;
         let open = format!("label:{}", strings_for(language).open_button);
-        assert!(cold_words.contains(&open), "cold: no {open:?} in {cold_words:?}");
+        assert!(
+            cold_words.contains(&open),
+            "cold: no {open:?} in {cold_words:?}"
+        );
 
         // A launch in English, switched from the panel.
         let live_config = scratch(&format!("live-{choice}"))?;
@@ -868,7 +868,11 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
                 count(report, "minimum_width")
             );
         }
-        assert_eq!(count(&panel, "panel_width"), PANEL_WIDTH, "{choice}: {panel}");
+        assert_eq!(
+            count(&panel, "panel_width"),
+            PANEL_WIDTH,
+            "{choice}: {panel}"
+        );
         measured.push((choice, [welcome, panel], config));
     }
     for (choice, reports, config) in &measured {
