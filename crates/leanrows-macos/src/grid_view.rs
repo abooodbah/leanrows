@@ -402,6 +402,12 @@ impl GridView {
         self.setNeedsDisplay(true);
     }
 
+    /// The body colour the grid draws with now, as `#rrggbb`.
+    #[must_use]
+    pub fn surface_hex(&self) -> String {
+        self.ivars().state.borrow().palette.surface.hex()
+    }
+
     /// Sets the zoom in percent: the cell font, and with it the row height.
     pub fn set_zoom(&self, zoom: u32) {
         let font = CellFont::system(FONT_SIZE * f64::from(zoom) / f64::from(DEFAULT_ZOOM));

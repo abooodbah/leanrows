@@ -135,6 +135,11 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("zoom_after", "110")?;
     check("rows_grew", "true")?;
     check("theme_after", "dark")?;
+    // The grid paints Dark's body colour from the shared themes.
+    check(
+        "surface_after_theme",
+        &leanrows_shell::themes::DARK.surface.hex(),
+    )?;
     // The macOS list has 34 rows (`shortcuts::SHORTCUTS`): the shared rows
     // the app offers, once for each macOS key. The number is written out so
     // that a row added or dropped shows here.
