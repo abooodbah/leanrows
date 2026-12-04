@@ -101,6 +101,43 @@ const FIXTURES: [Fixture; 2] = [
     },
 ];
 
+/// The base and this build on one fixture: one unmeasured launch of each,
+/// because the first launch on a fixture reads it cold, then
+/// `RUNS_PER_FIXTURE` measured launches of each, taking turns.
+fn measure_both(
+    base_binary: &std::path::Path,
+    head_binary: &std::path::Path,
+    fixtures: &std::path::Path,
+    fixture: &Fixture,
+    backend: DisplayBackend,
+) -> Result<(Vec<Sample>, Vec<Sample>), String> {
+    let path = fixtures.join(fixture.file);
+    let launch = |binary: &std::path::Path| {
+        measure(
+            binary.as_os_str(),
+            &path,
+            fixture.rows,
+            fixture.columns,
+            backend,
+        )
+        .map_err(|error| format!("{}: {error}", fixture.file))
+    };
+    launch(base_binary)?;
+    launch(head_binary)?;
+    let mut base = Vec::new();
+    let mut head = Vec::new();
+    for run in 0..RUNS_PER_FIXTURE {
+        if run % 2 == 0 {
+            base.push(launch(base_binary)?);
+            head.push(launch(head_binary)?);
+        } else {
+            head.push(launch(head_binary)?);
+            base.push(launch(base_binary)?);
+        }
+    }
+    Ok((base, head))
+}
+
 #[test]
 #[ignore = "needs a display, a base build and LEANROWS_GTK_FIXTURES; CI runs it under Xvfb"]
 fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String> {
@@ -117,32 +154,13 @@ fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String>
 
     let mut runs: Vec<(Vec<Sample>, Vec<Sample>)> = Vec::new();
     for fixture in &FIXTURES {
-        let path = fixtures.join(fixture.file);
-        let launch = |binary: &PathBuf| {
-            measure(
-                binary.as_os_str(),
-                &path,
-                fixture.rows,
-                fixture.columns,
-                backend,
-            )
-            .map_err(|error| format!("{}: {error}", fixture.file))
-        };
-        // Unmeasured: the first launch on a fixture reads it cold.
-        launch(&base_binary)?;
-        launch(&head_binary)?;
-        let mut base = Vec::new();
-        let mut head = Vec::new();
-        for run in 0..RUNS_PER_FIXTURE {
-            if run % 2 == 0 {
-                base.push(launch(&base_binary)?);
-                head.push(launch(&head_binary)?);
-            } else {
-                head.push(launch(&head_binary)?);
-                base.push(launch(&base_binary)?);
-            }
-        }
-        runs.push((base, head));
+        runs.push(measure_both(
+            &base_binary,
+            &head_binary,
+            &fixtures,
+            fixture,
+            backend,
+        )?);
     }
 
     let size = |path: &PathBuf| {
@@ -180,16 +198,16 @@ fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String>
         }
     );
     println!("{report}");
-    if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
-        if !summary.is_empty() {
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&summary)
-                .map_err(|error| format!("{summary}: {error}"))?;
-            file.write_all(report.as_bytes())
-                .map_err(|error| format!("{summary}: {error}"))?;
-        }
+    if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY")
+        && !summary.is_empty()
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&summary)
+            .map_err(|error| format!("{summary}: {error}"))?;
+        file.write_all(report.as_bytes())
+            .map_err(|error| format!("{summary}: {error}"))?;
     }
     // The table must name both builds; a table without them is no report.
     assert!(
