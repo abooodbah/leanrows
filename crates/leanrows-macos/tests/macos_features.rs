@@ -140,14 +140,22 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
         "surface_after_theme",
         &leanrows_shell::themes::DARK.surface.hex(),
     )?;
-    // The macOS list has 34 rows (`shortcuts::SHORTCUTS`): the shared rows
+    // The macOS list has 36 rows (`shortcuts::SHORTCUTS`): the shared rows
     // the app offers, once for each macOS key. The number is written out so
     // that a row added or dropped shows here.
-    check("settings_rows", "34")?;
+    check("settings_rows", "36")?;
     let japanese =
         leanrows_shell::localization::strings_for(leanrows_shell::localization::Language::Japanese);
     check("file_menu_title", japanese.group_file)?;
     check("find_cue", japanese.find_cue)?;
+    check("row_header", japanese.row_column)?;
+    // Hiding the first field from its header menu: the next field's title
+    // moves into its place, and Show all columns puts it back.
+    check("header_after_hide", "Column 2")?;
+    check("header_after_show", "Column 1")?;
+    // With Match case on, R500000_C7 matches nothing: every cell is lower
+    // case.
+    check("match_case_hits", "0")?;
     if output.status.success() {
         Ok(())
     } else {

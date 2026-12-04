@@ -8,16 +8,14 @@ use leanrows_shell::localization::english;
 
 /// Shared rows the macOS app does not offer, by their place in
 /// `leanrows_shell::shortcuts::SHORTCUTS` and the Windows keys there:
-/// the zoom wheel (its words name Ctrl), the More menu and the two column
-/// rows (the app has no More menu and no column hiding yet), Ctrl+Page Down
-/// and Ctrl+Page Up, Ctrl+F4, middle click and the arrow keys on a tab (the
-/// native tab bar has its own), and the arrow keys in the theme list (the
-/// settings window uses a pop-up).
-const LEFT_OUT: [(usize, &str); 10] = [
+/// the zoom wheel (its words name Ctrl), the More menu's sort entries (the
+/// app sorts from the header and its menu), Ctrl+Page Down and Ctrl+Page Up,
+/// Ctrl+F4, middle click and the arrow keys on a tab (the native tab bar has
+/// its own), and the arrow keys in the theme list (the settings window uses
+/// a pop-up).
+const LEFT_OUT: [(usize, &str); 8] = [
     (10, "Ctrl+wheel"),
     (20, "More menu"),
-    (21, "Right-click a column header"),
-    (22, "More menu"),
     (25, "Ctrl+Page Down"),
     (26, "Ctrl+Page Up"),
     (30, "Ctrl+F4"),
