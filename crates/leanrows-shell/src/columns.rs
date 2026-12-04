@@ -10,6 +10,9 @@
 //! columns, so one bit per column is enough and the set never grows with the
 //! file.
 
+use crate::document_engine::UiColumnKind;
+use crate::localization::{english, fill, strings};
+
 /// The highest data column a viewport holds, and so the highest one that can
 /// be hidden. It equals the document engine's 64-field projection cap.
 pub const MAX_HIDDEN_COLUMN: usize = 64;
@@ -124,6 +127,51 @@ impl HiddenColumns {
     }
 }
 
+/// The header title of a data column: `Column 3`, or `C` in a workbook.
+#[must_use]
+pub fn column_title(kind: UiColumnKind, file_column: usize) -> String {
+    match kind {
+        UiColumnKind::Preview => strings().preview_column.to_owned(),
+        UiColumnKind::Fields => fill(strings().data_column, &[("number", &file_column)]),
+        UiColumnKind::Cells => sheet_column_letters(u8::try_from(file_column).unwrap_or(u8::MAX)),
+    }
+}
+
+/// The status after hiding the column titled `title`.
+#[must_use]
+pub fn hidden_status(title: &str, sorted_by_it: bool) -> String {
+    let mut status = fill(strings().column_hid, &[("title", &title)]);
+    if sorted_by_it {
+        status.push_str(strings().column_hid_sorted);
+    }
+    status
+}
+
+/// Why data column `file_column` of `data_columns` cannot be hidden.
+#[must_use]
+pub fn hide_refusal(hidden: HiddenColumns, data_columns: u8, file_column: usize) -> &'static str {
+    if file_column == 0 || file_column > usize::from(data_columns) {
+        english().column_only_data
+    } else if hidden.contains(file_column) {
+        english().column_already_hidden
+    } else {
+        english().column_last_visible
+    }
+}
+
+/// Spreadsheet column letters for a one-based column: 1 is A, 27 is AA.
+#[must_use]
+pub fn sheet_column_letters(column: u8) -> String {
+    let mut remaining = u32::from(column);
+    let mut letters = Vec::new();
+    while remaining > 0 {
+        let digit = (remaining - 1) % 26;
+        letters.push(char::from(b'A' + u8::try_from(digit).unwrap_or(0)));
+        remaining = (remaining - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HiddenColumns, MAX_HIDDEN_COLUMN};
@@ -227,5 +275,36 @@ mod tests {
         assert!(HiddenColumns::NONE.is_empty());
         assert!(!set.is_empty());
         assert_eq!(HiddenColumns::default(), HiddenColumns::NONE);
+    }
+
+    #[test]
+    fn titles_letters_and_refusals_name_the_column() {
+        use super::{column_title, hidden_status, hide_refusal, sheet_column_letters};
+        use crate::document_engine::UiColumnKind;
+        assert_eq!(column_title(UiColumnKind::Fields, 3), "Column 3");
+        assert_eq!(column_title(UiColumnKind::Cells, 28), "AB");
+        assert_eq!(column_title(UiColumnKind::Preview, 1), "Preview");
+        assert_eq!(sheet_column_letters(1), "A");
+        assert_eq!(sheet_column_letters(26), "Z");
+        assert_eq!(sheet_column_letters(27), "AA");
+        assert!(hidden_status("C", true).len() > hidden_status("C", false).len());
+        let mut hidden = HiddenColumns::NONE;
+        assert_eq!(
+            hide_refusal(hidden, 3, 0),
+            crate::localization::english().column_only_data
+        );
+        assert_eq!(
+            hide_refusal(hidden, 3, 4),
+            crate::localization::english().column_only_data
+        );
+        assert!(hidden.hide(2, 3));
+        assert_eq!(
+            hide_refusal(hidden, 3, 2),
+            crate::localization::english().column_already_hidden
+        );
+        assert_eq!(
+            hide_refusal(hidden, 3, 1),
+            crate::localization::english().column_last_visible
+        );
     }
 }

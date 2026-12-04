@@ -2,7 +2,6 @@
 //! grid widget. Nothing here uses GTK, so it builds and tests on every target.
 //! Ported from the GTK grid spike.
 
-use std::fmt::Write as _;
 use std::ops::Range;
 
 use leanrows_shell::zoom::{DEFAULT_ZOOM, scale_by_zoom};
@@ -276,6 +275,25 @@ impl GridGeometry {
         (row < self.total_rows).then_some((row, col))
     }
 
+    /// The column whose header band holds `(x, y)` in the viewport, with
+    /// the view scrolled `h_scroll` pixels to the right.
+    #[must_use]
+    pub fn hit_test_header(&self, x: f32, y: f32, h_scroll: f32) -> Option<usize> {
+        if self.total_cols == 0
+            || !x.is_finite()
+            || !y.is_finite()
+            || !h_scroll.is_finite()
+            || x < 0.0
+            || y < 0.0
+            || y >= self.row_height
+        {
+            return None;
+        }
+        let canvas_x = x + h_scroll.max(0.0);
+        let col = self.col_offsets[1..].partition_point(|&end| end <= canvas_x);
+        (col < self.total_cols).then_some(col)
+    }
+
     /// Computes the updated `(active_row, active_col)` after handling `key`.
     #[must_use]
     pub fn step_selection(
@@ -391,16 +409,6 @@ impl GridGeometry {
     }
 }
 
-/// Formats the header text (`"Row"` or `"Column {col}"`) into `buf` without extra allocation.
-pub fn write_column_header(buf: &mut String, col: usize) {
-    buf.clear();
-    if col == 0 {
-        buf.push_str("Row");
-    } else {
-        let _ = write!(buf, "Column {col}");
-    }
-}
-
 /// `design` pixels at `zoom` percent, rounded as the Windows shell rounds.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn zoomed_width(design: f32, zoom: u32) -> f32 {
@@ -442,10 +450,7 @@ fn f64_to_f32_nonneg(val: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows,
-        write_column_header,
-    };
+    use super::{DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows};
 
     #[test]
     fn zoom_scales_the_column_widths_and_returns_to_them() {
@@ -532,11 +537,39 @@ mod tests {
         assert_eq!(pos, (99_999, 63));
         pos = geo.step_selection(pos.0, pos.1, NavKey::CtrlHome, 28);
         assert_eq!(pos, (0, 0));
+    }
 
-        let mut hdr = String::new();
-        write_column_header(&mut hdr, 0);
-        assert_eq!(hdr, "Row");
-        write_column_header(&mut hdr, 12);
-        assert_eq!(hdr, "Column 12");
+    #[test]
+    fn a_header_click_finds_the_column_under_it() {
+        let geo = GridGeometry::new(100, 4, 24.0);
+        let (start, width) = geo.col_bounds(1).unwrap_or_default();
+        assert_eq!(geo.hit_test_header(10.0, 10.0, 0.0), Some(0));
+        assert_eq!(geo.hit_test_header(start, 0.0, 0.0), Some(1));
+        assert_eq!(geo.hit_test_header(start - 0.5, 23.9, 0.0), Some(0));
+        assert_eq!(geo.hit_test_header(start + width, 10.0, 0.0), Some(2));
+        // Below the band, above it, left of it and past the last column.
+        assert_eq!(geo.hit_test_header(10.0, 24.0, 0.0), None);
+        assert_eq!(geo.hit_test_header(10.0, -1.0, 0.0), None);
+        assert_eq!(geo.hit_test_header(-1.0, 10.0, 0.0), None);
+        let (last, last_width) = geo.col_bounds(3).unwrap_or_default();
+        assert_eq!(
+            geo.hit_test_header(last + last_width - 0.5, 10.0, 0.0),
+            Some(3)
+        );
+        assert_eq!(geo.hit_test_header(last + last_width, 10.0, 0.0), None);
+        // Scrolled right: the same point is a later column, as in the body.
+        assert_eq!(geo.hit_test_header(10.0, 10.0, start), Some(1));
+        for x in [5.0, start + 3.0, last + 1.0] {
+            assert_eq!(
+                geo.hit_test_header(x, 10.0, 40.0),
+                geo.hit_test_cell(x, 30.0, 40.0, 0.0, 700.0)
+                    .map(|(_, col)| col)
+            );
+        }
+        assert_eq!(
+            GridGeometry::new(100, 0, 24.0).hit_test_header(10.0, 10.0, 0.0),
+            None
+        );
+        assert_eq!(geo.hit_test_header(f32::NAN, 10.0, 0.0), None);
     }
 }

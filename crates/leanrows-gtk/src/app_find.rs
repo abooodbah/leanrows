@@ -13,9 +13,8 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib, graphene};
 use leanrows_shell::find::{
     ActiveFind, RevealedMatch, find_requested, query_match_to_reveal, query_mode_description,
-    query_status,
 };
-use leanrows_shell::localization::{english, fill, strings};
+use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::worker::{QueryDirection, WorkerEvent};
 use leanrows_shell::zoom::{step_zoom, wheel_notches, zoom_after_notches};
 
@@ -26,13 +25,6 @@ use crate::ink;
 use crate::keys::{Command, LATE_ACCELERATORS};
 use crate::smoke::escape_json;
 
-/// What the window's search adds to a worker event: the status to show,
-/// and the match to move to, once per match.
-pub(super) struct FindOutcome {
-    pub status: Option<String>,
-    pub reveal: Option<RevealedMatch>,
-}
-
 /// The Find part of one tab's state.
 #[derive(Default)]
 pub(super) struct TabFind {
@@ -41,21 +33,15 @@ pub(super) struct TabFind {
 }
 
 impl TabFind {
-    /// Reads a worker event: the Find status when it answers this tab's
-    /// search, and the match to show when it is one not shown yet.
-    pub fn take_event(&mut self, event: &WorkerEvent) -> FindOutcome {
-        let status = match (event.query.as_ref(), self.active.as_ref()) {
-            (Some(query), Some(active)) if query.query_serial == active.query_serial => {
-                Some(query_status(query, active.case_sensitive))
-            }
-            _ => None,
-        };
+    /// Reads a worker event: the match to show, when it is one not shown
+    /// yet. The status strip's Find words come from the shared status.
+    pub fn take_event(&mut self, event: &WorkerEvent) -> Option<RevealedMatch> {
         let reveal = query_match_to_reveal(event, self.active.as_ref())
             .filter(|reveal| self.revealed != Some(*reveal));
         if reveal.is_some() {
             self.revealed = reveal;
         }
-        FindOutcome { status, reveal }
+        reveal
     }
 }
 
@@ -329,7 +315,9 @@ impl Shell {
     }
 
     /// The Go to row box's Go: a row within the indexed rows is selected and
-    /// the box closes; anything else is explained under the box.
+    /// the box closes; anything else is explained under the box. Under a
+    /// sort the number is the row's number in the file: the worker says
+    /// where the sort put it, and the grid moves there when it answers.
     fn go_to_row(&self) {
         let (Some(grid), Some(goto)) = (self.grid(), self.goto.borrow().clone()) else {
             return;
@@ -337,9 +325,30 @@ impl Shell {
         let (rows, _) = grid.shape();
         match goto_row(&goto.entry.text(), rows) {
             Ok(row) => {
+                let asked = {
+                    let tabs = self.tabs.borrow();
+                    let tab = tabs.active();
+                    let sorted = tab
+                        .sort
+                        .as_ref()
+                        .is_some_and(|sort| sort.committed.is_some());
+                    sorted.then(|| {
+                        tab.worker
+                            .as_ref()
+                            .is_some_and(|worker| worker.request_source_row(tab.serial, row))
+                    })
+                };
+                if asked == Some(false) {
+                    goto.show_error(Some(&translate_message(
+                        "source-row navigation was rejected",
+                    )));
+                    return;
+                }
                 goto.popover.popdown();
-                let (_, col) = grid.active_cell();
-                grid.select_cell(row, col, true);
+                if asked.is_none() {
+                    let (_, col) = grid.active_cell();
+                    grid.select_cell(row, col, true);
+                }
                 grid.grab_focus();
                 self.set_status(&fill(
                     strings().status_selected_row,
@@ -350,20 +359,11 @@ impl Shell {
         }
     }
 
-    /// F5 and Reload: the active tab's file is read again in the same tab.
+    /// F5 and Reload: the active tab's file is read again in the same tab,
+    /// with the same sheet and the separator and encoding the reader chose.
     fn reload(&self) {
-        let mut tabs = self.tabs.borrow_mut();
-        let tab = tabs.active_mut();
-        let (Some(path), Some(worker)) = (tab.path.clone(), tab.worker.as_ref()) else {
-            return;
-        };
-        tab.serial = worker.submit_path(path);
-        tab.cached = crate::viewport::CachedRange::default();
-        tab.pending = None;
-        tab.find = TabFind::default();
-        strings().status_opening.clone_into(&mut tab.chrome.status);
-        drop(tabs);
-        self.set_status(strings().status_opening);
+        let choices = self.reload_choices();
+        self.reopen(choices);
     }
 
     /// Ctrl+C on the rows: the active row as tab-delimited text.
@@ -379,9 +379,9 @@ impl Shell {
             .as_ref()
             .map(|event| Arc::clone(&event.cache));
         let (row, _) = grid.active_cell();
-        let (_, columns) = grid.shape();
+        let view = grid.columns();
         let copied = match cache {
-            Some(cache) if columns > 0 => copy_row(&cache, row, columns),
+            Some(cache) if view.grid_columns() > 0 => copy_row(&cache, row, view.shown()),
             _ => Err("select one or more cached rows first"),
         };
         match copied {

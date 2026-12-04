@@ -10,6 +10,7 @@
 )]
 use super::*;
 use crate::columns::{HiddenColumns, MAX_HIDDEN_COLUMN};
+pub(super) use leanrows_shell::columns::{column_title, hidden_status};
 use windows::Win32::UI::WindowsAndMessaging::MF_POPUP;
 
 /// Hides the column whose header was right-clicked last.
@@ -36,23 +37,6 @@ pub(super) fn menu_state(
         hide: hidden.can_hide(file_column, columns.data_columns),
         show_all: !hidden.is_empty(),
     }
-}
-
-/// The header title of a data column: `Column 3`, or `C` in a workbook.
-pub(super) fn column_title(kind: UiColumnKind, file_column: usize) -> String {
-    match kind {
-        UiColumnKind::Preview => strings().preview_column.to_owned(),
-        UiColumnKind::Fields => fill(strings().data_column, &[("number", &file_column)]),
-        UiColumnKind::Cells => sheet_column_letters(u8::try_from(file_column).unwrap_or(u8::MAX)),
-    }
-}
-
-pub(super) fn hidden_status(title: &str, sorted_by_it: bool) -> String {
-    let mut status = fill(strings().column_hid, &[("title", &title)]);
-    if sorted_by_it {
-        status.push_str(strings().column_hid_sorted);
-    }
-    status
 }
 
 /// The More menu command that hides data column `file_column`.
@@ -101,9 +85,9 @@ fn hide(state: &mut WindowState, file_column: usize) -> Result<String, ShellErro
     };
     let mut hidden = state.hidden_columns;
     if !hidden.hide(file_column, state.columns.data_columns) {
-        return Err(ShellError::new(refusal(
+        return Err(ShellError::new(leanrows_shell::columns::hide_refusal(
             state.hidden_columns,
-            state.columns,
+            state.columns.data_columns,
             file_column,
         )));
     }
@@ -117,16 +101,6 @@ fn hide(state: &mut WindowState, file_column: usize) -> Result<String, ShellErro
         &column_title(kind, file_column),
         sorted_by_it,
     ))
-}
-
-fn refusal(hidden: HiddenColumns, columns: NativeColumns, file_column: usize) -> &'static str {
-    if file_column == 0 || file_column > usize::from(columns.data_columns) {
-        english().column_only_data
-    } else if hidden.contains(file_column) {
-        english().column_already_hidden
-    } else {
-        english().column_last_visible
-    }
 }
 
 fn show_all(state: &mut WindowState) -> Result<String, ShellError> {

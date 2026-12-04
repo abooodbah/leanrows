@@ -150,6 +150,10 @@ def object_select():
     return path([(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)], S)
 
 
+def view_more():
+    return [dot(3.5, 8.0, 1.3), dot(8.0, 8.0, 1.3), dot(12.5, 8.0, 1.3)]
+
+
 def find():
     return [ring(6.8, 6.8, 4.2, S), line(9.9, 9.9, 13.2, 13.2, S)]
 
@@ -244,6 +248,7 @@ ICONS = {
     "leanrows-tab-close-symbolic": tab_close,
     "pan-start-symbolic": pan_start,
     "pan-end-symbolic": pan_end,
+    "view-more-symbolic": view_more,
     "pan-down-symbolic": pan_down,
     "list-add-symbolic": list_add,
     "object-select-symbolic": object_select,

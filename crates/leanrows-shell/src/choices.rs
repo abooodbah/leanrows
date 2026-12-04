@@ -1,0 +1,183 @@
+//! The separator and encoding choices both shells offer: the menu words,
+//! what a reload keeps, and the status strip's note on each.
+
+use leanrows_core::{Separator, TextEncoding};
+
+use crate::document_engine::{
+    DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+};
+use crate::localization::{fill, strings};
+
+/// The separator a reload keeps: the reader's choice, not a detected one,
+/// which is detected again.
+#[must_use]
+pub fn separator_kept_on_reload(separator: Option<DocumentSeparator>) -> Option<Separator> {
+    separator
+        .filter(|separator| separator.origin == SeparatorOrigin::Chosen)
+        .map(|separator| separator.separator)
+}
+
+/// The Separator menu's words for `separator`.
+#[must_use]
+pub fn separator_menu_label(separator: Separator) -> &'static str {
+    let text = strings();
+    match separator {
+        Separator::Comma => text.menu_separator_comma,
+        Separator::Semicolon => text.menu_separator_semicolon,
+        Separator::Tab => text.menu_separator_tab,
+        Separator::Pipe => text.menu_separator_pipe,
+    }
+}
+
+/// The separator's name in the status strip.
+#[must_use]
+pub fn separator_name(separator: Separator) -> &'static str {
+    let text = strings();
+    match separator {
+        Separator::Comma => text.separator_comma,
+        Separator::Semicolon => text.separator_semicolon,
+        Separator::Tab => text.separator_tab,
+        Separator::Pipe => text.separator_pipe,
+    }
+}
+
+/// The status bar's note on the separator: empty for the extension's own
+/// separator, otherwise its name and how it was decided.
+#[must_use]
+pub fn separator_status_prefix(separator: Option<DocumentSeparator>) -> String {
+    let Some(separator) =
+        separator.filter(|separator| separator.separator != separator.extension_default)
+    else {
+        return String::new();
+    };
+    let text = strings();
+    let template = match separator.origin {
+        SeparatorOrigin::Chosen => text.status_separator_chosen,
+        SeparatorOrigin::SepLine => text.status_separator_line,
+        SeparatorOrigin::Sample | SeparatorOrigin::Extension => text.status_separator_detected,
+    };
+    fill(
+        template,
+        &[("separator", &separator_name(separator.separator))],
+    )
+}
+
+/// The encoding a reload keeps: the reader's choice, not a detected one,
+/// which is detected again.
+#[must_use]
+pub fn encoding_kept_on_reload(encoding: Option<DocumentEncoding>) -> Option<TextEncoding> {
+    encoding
+        .filter(|encoding| encoding.origin == EncodingOrigin::Chosen)
+        .map(|encoding| encoding.encoding)
+}
+
+/// The Encoding menu's words for `encoding`.
+#[must_use]
+pub fn encoding_menu_label(encoding: TextEncoding) -> &'static str {
+    let text = strings();
+    match encoding {
+        TextEncoding::Utf8 => text.menu_encoding_utf8,
+        TextEncoding::Windows1252 => text.menu_encoding_windows_1252,
+    }
+}
+
+/// The status bar's note on the encoding: empty for UTF-8, otherwise its
+/// name and how it was decided.
+#[must_use]
+pub fn encoding_status_prefix(encoding: Option<DocumentEncoding>) -> String {
+    let Some(encoding) = encoding.filter(|encoding| encoding.encoding != TextEncoding::Utf8) else {
+        return String::new();
+    };
+    let text = strings();
+    let template = match encoding.origin {
+        EncodingOrigin::Chosen => text.status_encoding_chosen,
+        EncodingOrigin::Sample | EncodingOrigin::Default => text.status_encoding_detected,
+    };
+    fill(template, &[("encoding", &encoding.encoding.name())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        encoding_kept_on_reload, encoding_status_prefix, separator_kept_on_reload,
+        separator_status_prefix,
+    };
+    use crate::document_engine::{
+        DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+    };
+    use leanrows_core::{Separator, TextEncoding};
+
+    #[test]
+    fn reload_keeps_only_a_chosen_separator() {
+        let separator = |origin| {
+            Some(DocumentSeparator {
+                separator: Separator::Pipe,
+                origin,
+                extension_default: Separator::Comma,
+            })
+        };
+        assert_eq!(
+            separator_kept_on_reload(separator(SeparatorOrigin::Chosen)),
+            Some(Separator::Pipe)
+        );
+        for origin in [
+            SeparatorOrigin::Sample,
+            SeparatorOrigin::SepLine,
+            SeparatorOrigin::Extension,
+        ] {
+            assert_eq!(separator_kept_on_reload(separator(origin)), None);
+        }
+        assert_eq!(separator_kept_on_reload(None), None);
+        assert_eq!(separator_status_prefix(None), "");
+    }
+
+    #[test]
+    fn reload_keeps_only_a_chosen_encoding() {
+        let encoding = |origin| {
+            Some(DocumentEncoding {
+                encoding: TextEncoding::Windows1252,
+                origin,
+            })
+        };
+        assert_eq!(
+            encoding_kept_on_reload(encoding(EncodingOrigin::Chosen)),
+            Some(TextEncoding::Windows1252)
+        );
+        assert_eq!(
+            encoding_kept_on_reload(encoding(EncodingOrigin::Sample)),
+            None
+        );
+        assert_eq!(
+            encoding_kept_on_reload(encoding(EncodingOrigin::Default)),
+            None
+        );
+        assert_eq!(encoding_kept_on_reload(None), None);
+    }
+
+    #[test]
+    fn the_status_names_a_separator_or_encoding_that_is_not_the_default() {
+        assert_eq!(encoding_status_prefix(None), "");
+        let chosen = DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Chosen,
+            extension_default: Separator::Comma,
+        };
+        assert!(!separator_status_prefix(Some(chosen)).is_empty());
+        let default = DocumentSeparator {
+            separator: Separator::Comma,
+            origin: SeparatorOrigin::Chosen,
+            extension_default: Separator::Comma,
+        };
+        assert_eq!(separator_status_prefix(Some(default)), "");
+        let utf8 = DocumentEncoding {
+            encoding: TextEncoding::Utf8,
+            origin: EncodingOrigin::Chosen,
+        };
+        assert_eq!(encoding_status_prefix(Some(utf8)), "");
+        let latin = DocumentEncoding {
+            encoding: TextEncoding::Windows1252,
+            origin: EncodingOrigin::Chosen,
+        };
+        assert!(!encoding_status_prefix(Some(latin)).is_empty());
+    }
+}

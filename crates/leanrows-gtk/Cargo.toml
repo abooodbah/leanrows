@@ -13,6 +13,7 @@ name = "leanrows-gtk"
 path = "src/main.rs"
 
 [dependencies]
+leanrows-core = { path = "../leanrows-core" }
 leanrows-shell = { path = "../leanrows-shell" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

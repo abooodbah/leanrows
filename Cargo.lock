@@ -417,6 +417,7 @@ name = "leanrows-gtk"
 version = "0.8.0"
 dependencies = [
  "gtk4",
+ "leanrows-core",
  "leanrows-linux-bootstrap",
  "leanrows-shell",
 ]
