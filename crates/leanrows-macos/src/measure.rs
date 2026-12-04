@@ -38,6 +38,10 @@ pub struct Measurement {
     /// Dark samples in the body at the end, back at the top: zero means no
     /// cell text was drawn.
     pub body_ink_samples: Option<u64>,
+    /// Viewport requests sent for one stop: a jump to the last rows, when
+    /// they are not cached, then three scrolls down at the end of the file
+    /// in the same turn. The rows on screen do not change, so this is 1.
+    pub nudge_requests: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -61,6 +65,7 @@ impl Measurement {
             ("row_jump_draw_us", self.row_jump_draw_us),
             ("row_jump_on_screen_us", self.row_jump_on_screen_us),
             ("body_ink_samples", self.body_ink_samples),
+            ("nudge_requests", self.nudge_requests),
         ] {
             match value {
                 Some(value) => {
@@ -141,6 +146,7 @@ mod tests {
         assert!(!line.contains('\n'));
         assert!(line.starts_with("{\"schema\":\"leanrows.macos-measure\",\"rows\":10,"));
         assert!(line.contains("\"window_visible_us\":120,\"first_rows_us\":null"));
+        assert!(line.contains("\"body_ink_samples\":null,\"nudge_requests\":null"));
         assert!(line.ends_with("\"error\":\"a \\\"quoted\\\"\\u000aline\"}"));
     }
 

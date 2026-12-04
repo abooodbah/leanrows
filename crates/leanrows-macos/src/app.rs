@@ -630,6 +630,30 @@ fn system_is_dark(mtm: MainThreadMarker) -> bool {
         .is_some_and(|name| &*name == dark)
 }
 
+/// The last step of a measure run: jump to the last rows, which are not
+/// cached after the return to the top, then scroll down three more times in
+/// the same main-queue turn, before the worker can answer. The end of the
+/// file holds the rows on screen still, so the grid should ask once.
+fn count_requests_for_one_stop() {
+    let Some((grid, before)) = with_app(|app| {
+        app.docs
+            .first()
+            .map(|doc| (doc.grid.clone(), doc.viewport_requests))
+    })
+    .flatten() else {
+        return;
+    };
+    grid.scroll_to_row(u64::MAX);
+    for _ in 0..3 {
+        grid.scroll_by_rows(1.0);
+    }
+    let _ = with_app(|app| {
+        let after = app.docs.first().map_or(before, |doc| doc.viewport_requests);
+        app.measurement.nudge_requests = Some(after - before);
+        app.finish();
+    });
+}
+
 fn shut_down() {
     APP.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut()
@@ -842,8 +866,10 @@ impl App {
             Step::Returning if shows_rows && record.first_row == Some(0) => {
                 trim_heap();
                 self.measurement.footprint_back_at_top = phys_footprint();
+                self.measurement.body_ink_samples = self.docs[0].grid.body_ink_samples();
                 self.step = Step::Done;
-                self.finish();
+                // Outside this borrow, so each scroll asks the worker at once.
+                DispatchQueue::main().exec_async(count_requests_for_one_stop);
             }
             _ => {}
         }
@@ -872,7 +898,6 @@ impl App {
 
     fn finish(&mut self) {
         if let Some(doc) = self.docs.first() {
-            self.measurement.body_ink_samples = doc.grid.body_ink_samples();
             self.measurement.rows = doc.rows;
             self.measurement.data_columns = doc.data_columns;
         }
