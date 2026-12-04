@@ -327,15 +327,16 @@ impl Shell {
         self.show_theme_name();
     }
 
-    /// The theme button's dot, name, tooltip and screen reader name. The
-    /// shared "(Windows high contrast)" name does not fit Linux, so under
-    /// high contrast the button names the chosen theme as it would without.
+    /// The theme button's dot, name, tooltip and screen reader name. Under
+    /// the desktop's high contrast the name says so, as Windows does.
     fn show_theme_name(&self) {
         let Some(chrome) = self.chrome() else {
             return;
         };
         let preference = self.settings.chosen.get().theme;
-        let desktop_dark = gtk4::Settings::default().is_some_and(|settings| {
+        let settings = gtk4::Settings::default();
+        let high_contrast = settings.as_ref().is_some_and(settings_high_contrast);
+        let desktop_dark = settings.is_some_and(|settings| {
             let prefers = self
                 .settings
                 .desktop_dark
@@ -343,7 +344,7 @@ impl Shell {
                 .unwrap_or_else(|| settings.is_gtk_application_prefer_dark_theme());
             desktop_is_dark(settings.gtk_theme_name().as_deref(), prefers)
         });
-        let effective = select_effective_theme(preference, Some(false), Some(desktop_dark));
+        let effective = select_effective_theme(preference, Some(high_contrast), Some(desktop_dark));
         chrome.show_theme(
             preference,
             &theme_tooltip(preference, effective),

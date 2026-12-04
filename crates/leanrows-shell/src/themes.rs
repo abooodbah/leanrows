@@ -144,16 +144,18 @@ pub fn select_effective_theme(
 }
 
 /// "Dusk", or "System (Dark)", so the name never depends on colour alone.
-/// Under Windows high contrast every theme shows system colours, so the name
-/// says so; the string names Windows.
+/// Under high contrast every theme shows system colours, so the name says
+/// so, and whose setting it is: Windows on Windows, the desktop elsewhere.
 #[must_use]
 pub fn theme_display_name(preference: ThemeMode, effective: EffectiveTheme) -> String {
     let strings = strings();
     if effective == EffectiveTheme::HighContrast {
-        return fill(
-            strings.theme_high_contrast,
-            &[("theme", &preference.label())],
-        );
+        let template = if cfg!(windows) {
+            strings.theme_high_contrast
+        } else {
+            strings.theme_high_contrast_desktop
+        };
+        return fill(template, &[("theme", &preference.label())]);
     }
     if preference == ThemeMode::System {
         let shown = if effective.is_dark() {
@@ -369,13 +371,16 @@ mod tests {
             "System (Light)"
         );
         assert_eq!(theme_display_name(ThemeMode::Dusk, Dusk), "Dusk");
+        // Under high contrast the name says whose setting it is: Windows on
+        // Windows, the desktop elsewhere.
+        let setting = if cfg!(windows) { "Windows" } else { "desktop" };
         assert_eq!(
             theme_display_name(ThemeMode::System, HighContrast),
-            "System (Windows high contrast)"
+            format!("System ({setting} high contrast)")
         );
         assert_eq!(
             theme_display_name(ThemeMode::Dim, HighContrast),
-            "Dim (Windows high contrast)"
+            format!("Dim ({setting} high contrast)")
         );
         assert_eq!(
             theme_tooltip(ThemeMode::System, Dark),

@@ -532,6 +532,49 @@ fn the_choices_name_each_language_in_itself() {
     }
 }
 
+/// The theme button's name under high contrast on Linux names the desktop,
+/// not Windows, in each language; the Windows name stays as it was.
+#[test]
+fn high_contrast_names_the_desktop_off_windows_in_every_language() {
+    for (language, windows, desktop) in [
+        (
+            Language::English,
+            "{theme} (Windows high contrast)",
+            "{theme} (desktop high contrast)",
+        ),
+        (
+            Language::ChineseSimplified,
+            "{theme}（Windows 高对比度）",
+            "{theme}（桌面高对比度）",
+        ),
+        (
+            Language::Japanese,
+            "{theme} (Windows のハイ コントラスト)",
+            "{theme} (デスクトップのハイ コントラスト)",
+        ),
+    ] {
+        let entries = strings_for(language).entries();
+        let entry = |key: &str| {
+            entries
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, text)| *text)
+        };
+        assert_eq!(
+            entry("theme_high_contrast"),
+            Some(windows),
+            "{}",
+            language.tag()
+        );
+        assert_eq!(
+            entry("theme_high_contrast_desktop"),
+            Some(desktop),
+            "{}",
+            language.tag()
+        );
+    }
+}
+
 fn sample(name: &str) -> &'static str {
     match name {
         "error" => "disk on fire",

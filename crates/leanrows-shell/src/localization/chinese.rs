@@ -119,6 +119,7 @@ pub(super) const TABLE: Strings = Strings {
     theme_dim: "暗淡",
     theme_dusk: "暮色",
     theme_high_contrast: "{theme}（Windows 高对比度）",
+    theme_high_contrast_desktop: "{theme}（桌面高对比度）",
     theme_system_resolved: "跟随系统（{theme}）",
     theme_tooltip: "主题：{theme} ({keys})",
     theme_accessible: "主题：{theme}。按下可切换主题。",
