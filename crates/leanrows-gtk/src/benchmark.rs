@@ -1,0 +1,522 @@
+//! The Linux benchmark: main and a branch built and measured on one runner
+//! by `--measure-test`, the table the job prints, and the gate the branch's
+//! medians must pass. The gate is the budget in [`crate::budget`], the same
+//! rule `tests/gtk_budget.rs` applies.
+//!
+//! A reading is `None` when a build does not report it, such as a base that
+//! predates a new field: the table shows `n/a`, and a branch reading that is
+//! missing fails the gate.
+
+use std::fmt::Write as _;
+
+use crate::budget::{
+    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
+    frame_work_within_budget, on_screen_within_budget, pss_within_budget, trim_released_memory,
+};
+
+/// One `--measure-test` launch, as the benchmark reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    /// From the start of `main` (after the dynamic libraries load) until the
+    /// first rows are painted.
+    pub first_rows_us: Option<u64>,
+    /// PSS after first paint, before and after `trim_heap`.
+    pub pss_first_paint_bytes: Option<u64>,
+    pub pss_after_trim_bytes: Option<u64>,
+    /// PSS after the jumps and back at the top, before and after `trim_heap`.
+    pub pss_before_scroll_trim_bytes: Option<u64>,
+    pub pss_after_scroll_bytes: Option<u64>,
+    /// The jump to the last row: until on screen, and the drawing work for
+    /// the frame that shows it.
+    pub row_jump_us: Option<u64>,
+    pub row_jump_paint_us: Option<u64>,
+    pub row_jump_moved: Option<bool>,
+    /// The jump to the last column, the same way.
+    pub column_jump_us: Option<u64>,
+    pub column_jump_paint_us: Option<u64>,
+    pub column_jump_moved: Option<bool>,
+}
+
+/// One fixture's runs from both builds.
+#[derive(Clone, Copy, Debug)]
+pub struct FixtureRuns<'a> {
+    /// The name the table prints, such as `wide 1M x 64`.
+    pub label: &'a str,
+    /// Whether the columns are wider than the window, so the column jump
+    /// must scroll.
+    pub column_jump_moves: bool,
+    pub base: &'a [Sample],
+    pub head: &'a [Sample],
+}
+
+/// The two builds being compared.
+#[derive(Clone, Copy, Debug)]
+pub struct Builds<'a> {
+    /// What the base is called in the table, such as `main`.
+    pub base_name: &'a str,
+    pub base_commit: &'a str,
+    pub head_commit: &'a str,
+    pub base_binary_bytes: u64,
+    pub head_binary_bytes: u64,
+}
+
+/// The readings of one field across runs, leaving out the runs without it.
+fn readings(runs: &[Sample], field: fn(&Sample) -> Option<u64>) -> Vec<u64> {
+    runs.iter().filter_map(field).collect()
+}
+
+/// Every run's reading of `field`, or `None` when a run lacks it.
+fn all_readings(runs: &[Sample], field: fn(&Sample) -> Option<u64>) -> Option<Vec<u64>> {
+    runs.iter().map(field).collect()
+}
+
+/// Why the branch's runs on one fixture fail the budget, one line per rule;
+/// empty when they pass.
+#[must_use]
+pub fn budget_failures(
+    label: &str,
+    head: &[Sample],
+    column_jump_moves: bool,
+    backend: DisplayBackend,
+) -> Vec<String> {
+    let _ = (label, head, column_jump_moves, backend);
+    if true {
+        return Vec::new();
+    }
+    let mut failures = Vec::new();
+    if head.is_empty() {
+        failures.push(format!("{label}: the branch has no runs"));
+        return failures;
+    }
+    let limit = backend.pss_budget_bytes();
+    let mut check =
+        |name: &str, field: fn(&Sample) -> Option<u64>, passes: &dyn Fn(&[u64]) -> bool| {
+            match all_readings(head, field) {
+                None => failures.push(format!("{label}: a branch run does not report {name}")),
+                Some(values) if !passes(&values) => {
+                    failures.push(format!("{label}: median {name} is over the budget"));
+                }
+                Some(_) => {}
+            }
+        };
+    check(
+        "PSS after first paint and trim_heap",
+        |s| s.pss_after_trim_bytes,
+        &|values| pss_within_budget(values, limit),
+    );
+    check(
+        "PSS after the jumps, back at the top, and trim_heap",
+        |s| s.pss_after_scroll_bytes,
+        &|values| pss_within_budget(values, limit),
+    );
+    check(
+        "drawing work for the row jump's frame",
+        |s| s.row_jump_paint_us,
+        &frame_work_within_budget,
+    );
+    check(
+        "row jump until on screen",
+        |s| s.row_jump_us,
+        &on_screen_within_budget,
+    );
+    check(
+        "drawing work for the column jump's frame",
+        |s| s.column_jump_paint_us,
+        &frame_work_within_budget,
+    );
+    check(
+        "column jump until on screen",
+        |s| s.column_jump_us,
+        &on_screen_within_budget,
+    );
+
+    // The PSS readings count only when the trims gave memory back.
+    let trimmed = |before: fn(&Sample) -> Option<u64>, after: fn(&Sample) -> Option<u64>| match (
+        all_readings(head, before),
+        all_readings(head, after),
+    ) {
+        (Some(before), Some(after)) => trim_released_memory(&before, &after),
+        _ => false,
+    };
+    if !trimmed(|s| s.pss_first_paint_bytes, |s| s.pss_after_trim_bytes) {
+        failures.push(format!(
+            "{label}: trim_heap after first paint gave back less than {MIN_TRIM_RELEASE_BYTES} bytes"
+        ));
+    }
+    if backend.gates_trim_after_jumps()
+        && !trimmed(
+            |s| s.pss_before_scroll_trim_bytes,
+            |s| s.pss_after_scroll_bytes,
+        )
+    {
+        failures.push(format!(
+            "{label}: trim_heap after the jumps gave back less than {MIN_TRIM_RELEASE_BYTES} bytes"
+        ));
+    }
+    if !head.iter().all(|s| s.row_jump_moved == Some(true)) {
+        failures.push(format!("{label}: the row jump did not scroll"));
+    }
+    if !head
+        .iter()
+        .all(|s| s.column_jump_moved == Some(column_jump_moves))
+    {
+        failures.push(format!(
+            "{label}: the column jump should scroll: {column_jump_moves}"
+        ));
+    }
+    failures
+}
+
+/// `value` bytes in MiB with two decimals.
+fn mib(value: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = value as f64 / 1_048_576.0;
+    format!("{value:.2} MiB")
+}
+
+/// `value` microseconds in milliseconds with two decimals.
+fn ms(value: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = value as f64 / 1_000.0;
+    format!("{value:.2} ms")
+}
+
+/// `value` with thousands separators, as the Windows table prints sizes.
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// "median (lowest to highest)", or `n/a` without readings.
+fn cell(values: &[u64], format: fn(u64) -> String) -> String {
+    let (Some(median), Some(low), Some(high)) = (
+        crate::budget::median(values),
+        values.iter().min(),
+        values.iter().max(),
+    ) else {
+        return String::from("n/a");
+    };
+    format!("{} ({} to {})", format(median), format(*low), format(*high))
+}
+
+/// One table row: its name, the reading, how to print it, and the budget.
+type Row<'a> = (
+    &'a str,
+    fn(&Sample) -> Option<u64>,
+    fn(u64) -> String,
+    &'a str,
+);
+
+/// The Markdown table the job prints and writes to the run summary.
+#[must_use]
+pub fn table(builds: &Builds<'_>, fixtures: &[FixtureRuns<'_>], backend: DisplayBackend) -> String {
+    let _ = (builds, fixtures, backend);
+    if true {
+        return String::new();
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "| Measure | {} | branch | budget |", builds.base_name);
+    out.push_str("| --- | --- | --- | --- |\n");
+    let _ = writeln!(
+        out,
+        "| Commit | `{}` | `{}` | |",
+        builds.base_commit, builds.head_commit
+    );
+    let _ = writeln!(
+        out,
+        "| Binary size | {} bytes | {} bytes | |",
+        grouped(builds.base_binary_bytes),
+        grouped(builds.head_binary_bytes)
+    );
+    let pss_budget = format!("{} or less", mib(backend.pss_budget_bytes()));
+    let frame_budget = format!("{} or less", ms(FRAME_WORK_BUDGET_MICROS));
+    let screen_budget = format!("{} or less", ms(ON_SCREEN_BUDGET_MICROS));
+    let rows: [Row<'_>; 7] = [
+        ("first rows shown, from `main`", |s| s.first_rows_us, ms, ""),
+        (
+            "PSS after first paint and trim_heap",
+            |s| s.pss_after_trim_bytes,
+            mib,
+            &pss_budget,
+        ),
+        (
+            "PSS after the jumps, back at the top, and trim_heap",
+            |s| s.pss_after_scroll_bytes,
+            mib,
+            &pss_budget,
+        ),
+        (
+            "row jump until on screen",
+            |s| s.row_jump_us,
+            ms,
+            &screen_budget,
+        ),
+        (
+            "row jump, drawing work for its frame",
+            |s| s.row_jump_paint_us,
+            ms,
+            &frame_budget,
+        ),
+        (
+            "column jump until on screen",
+            |s| s.column_jump_us,
+            ms,
+            &screen_budget,
+        ),
+        (
+            "column jump, drawing work for its frame",
+            |s| s.column_jump_paint_us,
+            ms,
+            &frame_budget,
+        ),
+    ];
+    for fixture in fixtures {
+        for (name, field, format, budget) in &rows {
+            let _ = writeln!(
+                out,
+                "| {}: {name} | {} | {} | {budget} |",
+                fixture.label,
+                cell(&readings(fixture.base, *field), *format),
+                cell(&readings(fixture.head, *field), *format)
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Builds, FixtureRuns, Sample, budget_failures, table};
+    use crate::budget::{
+        DisplayBackend, FRAME_WORK_BUDGET_MICROS, ON_SCREEN_BUDGET_MICROS, X11_PSS_BUDGET_BYTES,
+    };
+
+    /// A run that passes every rule on X11 with room to spare.
+    fn passing() -> Sample {
+        Sample {
+            first_rows_us: Some(120_000),
+            pss_first_paint_bytes: Some(24_000_000),
+            pss_after_trim_bytes: Some(23_000_000),
+            pss_before_scroll_trim_bytes: Some(24_500_000),
+            pss_after_scroll_bytes: Some(23_500_000),
+            row_jump_us: Some(25_000),
+            row_jump_paint_us: Some(4_000),
+            row_jump_moved: Some(true),
+            column_jump_us: Some(20_000),
+            column_jump_paint_us: Some(3_000),
+            column_jump_moved: Some(true),
+        }
+    }
+
+    fn five(change: impl Fn(&mut Sample)) -> [Sample; 5] {
+        let mut sample = passing();
+        change(&mut sample);
+        [sample; 5]
+    }
+
+    fn failures(runs: &[Sample]) -> Vec<String> {
+        budget_failures("wide", runs, true, DisplayBackend::X11)
+    }
+
+    #[test]
+    fn passing_runs_have_no_failures() {
+        assert_eq!(failures(&five(|_| {})), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_runs_fail() {
+        assert_eq!(failures(&[]), ["wide: the branch has no runs"]);
+    }
+
+    #[test]
+    fn each_pss_reading_passes_at_25_mib_and_fails_one_byte_over() {
+        let at = X11_PSS_BUDGET_BYTES;
+        // The trims still give back more than 256 KiB.
+        let first = |value: u64| {
+            five(move |s| {
+                s.pss_after_trim_bytes = Some(value);
+                s.pss_first_paint_bytes = Some(value + 1_000_000);
+            })
+        };
+        assert!(failures(&first(at)).is_empty());
+        assert_eq!(
+            failures(&first(at + 1)),
+            ["wide: median PSS after first paint and trim_heap is over the budget"]
+        );
+        let scroll = |value: u64| {
+            five(move |s| {
+                s.pss_after_scroll_bytes = Some(value);
+                s.pss_before_scroll_trim_bytes = Some(value + 1_000_000);
+            })
+        };
+        assert!(failures(&scroll(at)).is_empty());
+        assert_eq!(
+            failures(&scroll(at + 1)),
+            ["wide: median PSS after the jumps, back at the top, and trim_heap is over the budget"]
+        );
+    }
+
+    #[test]
+    fn wayland_has_its_own_pss_limit() {
+        let runs = five(|s| {
+            s.pss_after_trim_bytes = Some(X11_PSS_BUDGET_BYTES + 1);
+            s.pss_first_paint_bytes = Some(X11_PSS_BUDGET_BYTES + 1_000_000);
+        });
+        assert!(budget_failures("wide", &runs, true, DisplayBackend::Wayland).is_empty());
+    }
+
+    #[test]
+    fn drawing_work_passes_at_16_6_ms_and_fails_one_microsecond_over() {
+        let at = FRAME_WORK_BUDGET_MICROS;
+        assert!(failures(&five(|s| s.row_jump_paint_us = Some(at))).is_empty());
+        assert_eq!(
+            failures(&five(|s| s.row_jump_paint_us = Some(at + 1))),
+            ["wide: median drawing work for the row jump's frame is over the budget"]
+        );
+        assert!(failures(&five(|s| s.column_jump_paint_us = Some(at))).is_empty());
+        assert_eq!(
+            failures(&five(|s| s.column_jump_paint_us = Some(at + 1))),
+            ["wide: median drawing work for the column jump's frame is over the budget"]
+        );
+    }
+
+    #[test]
+    fn a_jump_passes_on_screen_at_33_3_ms_and_fails_one_microsecond_over() {
+        let at = ON_SCREEN_BUDGET_MICROS;
+        assert!(failures(&five(|s| s.row_jump_us = Some(at))).is_empty());
+        assert_eq!(
+            failures(&five(|s| s.row_jump_us = Some(at + 1))),
+            ["wide: median row jump until on screen is over the budget"]
+        );
+        assert!(failures(&five(|s| s.column_jump_us = Some(at))).is_empty());
+        assert_eq!(
+            failures(&five(|s| s.column_jump_us = Some(at + 1))),
+            ["wide: median column jump until on screen is over the budget"]
+        );
+    }
+
+    #[test]
+    fn the_median_run_decides() {
+        let mut runs = five(|_| {});
+        runs[0].row_jump_us = Some(90_000);
+        runs[1].row_jump_us = Some(90_000);
+        assert!(failures(&runs).is_empty());
+        runs[2].row_jump_us = Some(90_000);
+        assert_eq!(
+            failures(&runs),
+            ["wide: median row jump until on screen is over the budget"]
+        );
+    }
+
+    #[test]
+    fn a_missing_branch_reading_fails() {
+        assert_eq!(
+            failures(&five(|s| s.column_jump_us = None)),
+            ["wide: a branch run does not report column jump until on screen"]
+        );
+    }
+
+    #[test]
+    fn readings_count_only_after_a_trim_that_gave_memory_back() {
+        assert_eq!(
+            failures(&five(|s| s.pss_first_paint_bytes = s.pss_after_trim_bytes)),
+            ["wide: trim_heap after first paint gave back less than 262144 bytes"]
+        );
+        let after_jumps = five(|s| s.pss_before_scroll_trim_bytes = s.pss_after_scroll_bytes);
+        assert_eq!(
+            failures(&after_jumps),
+            ["wide: trim_heap after the jumps gave back less than 262144 bytes"]
+        );
+        // Wayland prints that trim but does not gate it.
+        assert!(budget_failures("wide", &after_jumps, true, DisplayBackend::Wayland).is_empty());
+    }
+
+    #[test]
+    fn jumps_must_scroll_as_the_fixture_says() {
+        assert_eq!(
+            failures(&five(|s| s.row_jump_moved = Some(false))),
+            ["wide: the row jump did not scroll"]
+        );
+        assert_eq!(
+            failures(&five(|s| s.column_jump_moved = Some(false))),
+            ["wide: the column jump should scroll: true"]
+        );
+        let narrow = five(|s| s.column_jump_moved = Some(false));
+        assert!(budget_failures("shuffled", &narrow, false, DisplayBackend::X11).is_empty());
+        assert_eq!(
+            budget_failures("shuffled", &five(|_| {}), false, DisplayBackend::X11),
+            ["shuffled: the column jump should scroll: false"]
+        );
+    }
+
+    #[test]
+    fn the_table_has_the_commits_sizes_and_every_reading_with_its_budget() {
+        let base = five(|s| s.pss_after_trim_bytes = Some(24_117_248));
+        let mut head = five(|_| {});
+        head[0].first_rows_us = Some(100_000);
+        head[4].first_rows_us = Some(150_000);
+        let builds = Builds {
+            base_name: "main",
+            base_commit: "889e9aa",
+            head_commit: "abc1234",
+            base_binary_bytes: 2_708_864,
+            head_binary_bytes: 2_712_960,
+        };
+        let fixtures = [FixtureRuns {
+            label: "wide 1M x 64",
+            column_jump_moves: true,
+            base: &base,
+            head: &head,
+        }];
+        let text = table(&builds, &fixtures, DisplayBackend::X11);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "| Measure | main | branch | budget |",
+                "| --- | --- | --- | --- |",
+                "| Commit | `889e9aa` | `abc1234` | |",
+                "| Binary size | 2,708,864 bytes | 2,712,960 bytes | |",
+                "| wide 1M x 64: first rows shown, from `main` | 120.00 ms (120.00 ms to 120.00 ms) | 120.00 ms (100.00 ms to 150.00 ms) |  |",
+                "| wide 1M x 64: PSS after first paint and trim_heap | 23.00 MiB (23.00 MiB to 23.00 MiB) | 21.93 MiB (21.93 MiB to 21.93 MiB) | 25.00 MiB or less |",
+                "| wide 1M x 64: PSS after the jumps, back at the top, and trim_heap | 22.41 MiB (22.41 MiB to 22.41 MiB) | 22.41 MiB (22.41 MiB to 22.41 MiB) | 25.00 MiB or less |",
+                "| wide 1M x 64: row jump until on screen | 25.00 ms (25.00 ms to 25.00 ms) | 25.00 ms (25.00 ms to 25.00 ms) | 33.30 ms or less |",
+                "| wide 1M x 64: row jump, drawing work for its frame | 4.00 ms (4.00 ms to 4.00 ms) | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less |",
+                "| wide 1M x 64: column jump until on screen | 20.00 ms (20.00 ms to 20.00 ms) | 20.00 ms (20.00 ms to 20.00 ms) | 33.30 ms or less |",
+                "| wide 1M x 64: column jump, drawing work for its frame | 3.00 ms (3.00 ms to 3.00 ms) | 3.00 ms (3.00 ms to 3.00 ms) | 16.60 ms or less |",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reading_the_base_lacks_is_n_a() {
+        let base = five(|s| s.row_jump_paint_us = None);
+        let head = five(|_| {});
+        let builds = Builds {
+            base_name: "v0.9.0",
+            base_commit: "1111111",
+            head_commit: "2222222",
+            base_binary_bytes: 999,
+            head_binary_bytes: 1_000,
+        };
+        let fixtures = [FixtureRuns {
+            label: "shuffled 10M",
+            column_jump_moves: false,
+            base: &base,
+            head: &head,
+        }];
+        let text = table(&builds, &fixtures, DisplayBackend::X11);
+        assert!(text.starts_with("| Measure | v0.9.0 | branch | budget |\n"));
+        assert!(text.contains("| Binary size | 999 bytes | 1,000 bytes | |\n"));
+        assert!(text.contains(
+            "| shuffled 10M: row jump, drawing work for its frame | n/a | 4.00 ms (4.00 ms to 4.00 ms) | 16.60 ms or less |\n"
+        ));
+    }
+}

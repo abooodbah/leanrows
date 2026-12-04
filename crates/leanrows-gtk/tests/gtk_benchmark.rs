@@ -1,0 +1,214 @@
+//! The Linux benchmark: a base build (main, unless the job names another
+//! ref) and this build, measured the same way on one runner by
+//! `--measure-test` on the two large generated fixtures. It prints a table
+//! of both builds' medians and ranges, writes it to the run summary, and
+//! fails when this build's medians miss the budget in
+//! `leanrows_gtk::budget`. The base is reported, never gated.
+//!
+//! Each fixture gets one unmeasured launch of each build first, so neither
+//! build reads it cold; then the builds take turns, the base first in odd
+//! runs and this build first in even runs.
+//!
+//! The job sets `LEANROWS_GTK_BASE_BINARY` (the base build),
+//! `LEANROWS_GTK_BASE_NAME`, `LEANROWS_GTK_BASE_COMMIT`,
+//! `LEANROWS_GTK_HEAD_COMMIT`, `LEANROWS_GTK_FIXTURES` and
+//! `LEANROWS_GTK_BACKEND`. It needs a display, so it is ignored in the
+//! ordinary test run; CI runs it under `xvfb-run` and `dbus-run-session`.
+
+#![cfg(target_os = "linux")]
+
+mod display;
+
+use std::ffi::OsStr;
+use std::io::Write as _;
+use std::path::PathBuf;
+
+use leanrows_gtk::benchmark::{Builds, FixtureRuns, Sample, budget_failures, table};
+use leanrows_gtk::budget::{DisplayBackend, RUNS_PER_FIXTURE};
+
+fn variable(name: &str) -> Result<String, String> {
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        _ => Err(format!("{name} is not set")),
+    }
+}
+
+/// One launch of `binary` on `path`, checked to be a measurement of that
+/// fixture with the Cairo renderer on `backend`. Readings the build does not
+/// report are `None`.
+fn measure(
+    binary: &OsStr,
+    path: &std::path::Path,
+    rows: u64,
+    columns: u64,
+    backend: DisplayBackend,
+) -> Result<Sample, String> {
+    let output = display::run_binary(binary, &["--measure-test".as_ref(), path.as_os_str()])?;
+    if !output.success {
+        return Err(format!(
+            "{} --measure-test failed\nstdout: {}\nstderr: {}",
+            binary.display(),
+            output.stdout,
+            output.stderr
+        ));
+    }
+    let line = display::json_line(&output.stdout).ok_or("no JSON line")?;
+    display::valid_measure_line(line, rows, columns, backend)?;
+    let number = |key: &str| display::number(line, key);
+    let flag = |key: &str| display::boolean(line, key);
+    Ok(Sample {
+        first_rows_us: number("first_rows_us"),
+        pss_first_paint_bytes: number("pss_first_paint_bytes"),
+        pss_after_trim_bytes: number("pss_after_trim_bytes"),
+        pss_before_scroll_trim_bytes: number("pss_before_scroll_back_trim_bytes"),
+        pss_after_scroll_bytes: number("pss_after_scroll_back_bytes"),
+        row_jump_us: number("row_jump_us"),
+        row_jump_paint_us: number("row_jump_paint_us"),
+        row_jump_moved: flag("row_jump_moved"),
+        column_jump_us: number("column_jump_us"),
+        column_jump_paint_us: number("column_jump_paint_us"),
+        column_jump_moved: flag("column_jump_moved"),
+    })
+}
+
+/// A fixture the job wrote and what the measurement must report for it.
+struct Fixture {
+    file: &'static str,
+    label: &'static str,
+    rows: u64,
+    columns: u64,
+    column_jump_moves: bool,
+}
+
+const FIXTURES: [Fixture; 2] = [
+    // 3 columns fit in the window, so the column jump has nothing to scroll.
+    Fixture {
+        file: "shuffled-10000000.csv",
+        label: "shuffled 10M x 3",
+        rows: 10_000_000,
+        columns: 3,
+        column_jump_moves: false,
+    },
+    Fixture {
+        file: "wide_1m_64cols.csv",
+        label: "wide 1M x 64",
+        rows: 1_000_000,
+        columns: 64,
+        column_jump_moves: true,
+    },
+];
+
+#[test]
+#[ignore = "needs a display, a base build and LEANROWS_GTK_FIXTURES; CI runs it under Xvfb"]
+fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String> {
+    let base_binary = PathBuf::from(variable("LEANROWS_GTK_BASE_BINARY")?);
+    let head_binary = PathBuf::from(display::BINARY);
+    let base_name = variable("LEANROWS_GTK_BASE_NAME")?;
+    let base_commit = variable("LEANROWS_GTK_BASE_COMMIT")?;
+    let head_commit = variable("LEANROWS_GTK_HEAD_COMMIT")?;
+    let fixtures = PathBuf::from(variable("LEANROWS_GTK_FIXTURES")?);
+    let backend_name = variable("LEANROWS_GTK_BACKEND")?;
+    let backend = DisplayBackend::from_name(&backend_name).ok_or(format!(
+        "LEANROWS_GTK_BACKEND must be x11 or wayland, not {backend_name}"
+    ))?;
+
+    let mut runs: Vec<(Vec<Sample>, Vec<Sample>)> = Vec::new();
+    for fixture in &FIXTURES {
+        let path = fixtures.join(fixture.file);
+        let launch = |binary: &PathBuf| {
+            measure(
+                binary.as_os_str(),
+                &path,
+                fixture.rows,
+                fixture.columns,
+                backend,
+            )
+            .map_err(|error| format!("{}: {error}", fixture.file))
+        };
+        // Unmeasured: the first launch on a fixture reads it cold.
+        launch(&base_binary)?;
+        launch(&head_binary)?;
+        let mut base = Vec::new();
+        let mut head = Vec::new();
+        for run in 0..RUNS_PER_FIXTURE {
+            if run % 2 == 0 {
+                base.push(launch(&base_binary)?);
+                head.push(launch(&head_binary)?);
+            } else {
+                head.push(launch(&head_binary)?);
+                base.push(launch(&base_binary)?);
+            }
+        }
+        runs.push((base, head));
+    }
+
+    let size = |path: &PathBuf| {
+        std::fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let builds = Builds {
+        base_name: &base_name,
+        base_commit: &base_commit,
+        head_commit: &head_commit,
+        base_binary_bytes: size(&base_binary)?,
+        head_binary_bytes: size(&head_binary)?,
+    };
+    let same_binary = std::fs::read(&base_binary).map_err(|error| error.to_string())?
+        == std::fs::read(&head_binary).map_err(|error| error.to_string())?;
+    let fixture_runs: Vec<FixtureRuns<'_>> = FIXTURES
+        .iter()
+        .zip(&runs)
+        .map(|(fixture, (base, head))| FixtureRuns {
+            label: fixture.label,
+            column_jump_moves: fixture.column_jump_moves,
+            base,
+            head,
+        })
+        .collect();
+    let text = table(&builds, &fixture_runs, backend);
+    let report = format!(
+        "## Linux benchmark ({}, {RUNS_PER_FIXTURE} runs per build and fixture)\n\n{text}\nThe two binaries are {}.\n",
+        backend.as_str(),
+        if same_binary {
+            "identical"
+        } else {
+            "different"
+        }
+    );
+    println!("{report}");
+    if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
+        if !summary.is_empty() {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&summary)
+                .map_err(|error| format!("{summary}: {error}"))?;
+            file.write_all(report.as_bytes())
+                .map_err(|error| format!("{summary}: {error}"))?;
+        }
+    }
+    // The table must name both builds; a table without them is no report.
+    assert!(
+        text.contains(&format!("| Commit | `{base_commit}` | `{head_commit}` |")),
+        "the table does not name both commits:\n{text}"
+    );
+
+    let failures: Vec<String> = fixture_runs
+        .iter()
+        .flat_map(|fixture| {
+            budget_failures(
+                fixture.label,
+                fixture.head,
+                fixture.column_jump_moves,
+                backend,
+            )
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "the branch misses the budget:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
