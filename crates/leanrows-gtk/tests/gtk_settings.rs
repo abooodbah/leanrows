@@ -562,6 +562,24 @@ fn assert_paints(report: &str, colors: &ThemeColors, dark: bool) {
     assert_eq!(flag(report, "prefer_dark"), dark, "{report}");
 }
 
+/// The desktop turns its dark preference on while Light is chosen: the
+/// window keeps Light's own controls, and System then follows the
+/// desktop's new preference, and its next one. Starts and ends on System.
+fn assert_follows_the_desktops_dark(app: &mut App) -> Result<(), String> {
+    app.send("key <Control><Shift>t")?;
+    app.until("light again", |line| text(line, "theme") == "light")?;
+    let turned = app.run("desktop-dark true", "desktop-dark")?;
+    assert!(!flag(&turned, "prefer_dark"), "{turned}");
+    for _ in ["dark", "dim", "dusk", "system"] {
+        app.send("key <Control><Shift>t")?;
+    }
+    let followed = app.until("system again", |line| text(line, "theme") == "system")?;
+    assert!(flag(&followed, "prefer_dark"), "{followed}");
+    let off = app.run("desktop-dark false", "desktop-dark")?;
+    assert!(!flag(&off, "prefer_dark"), "{off}");
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
 fn each_theme_paints_its_colours_and_is_kept_for_the_next_launch() -> Result<(), String> {
@@ -637,6 +655,8 @@ fn each_theme_paints_its_colours_and_is_kept_for_the_next_launch() -> Result<(),
         desktop,
         "{back}"
     );
+
+    assert_follows_the_desktops_dark(&mut app)?;
 
     // The theme button steps the same way.
     let clicked = app.run("click theme", "click")?;

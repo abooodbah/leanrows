@@ -520,6 +520,14 @@ impl Shell {
                     None => self.fail(&format!("there is no button {argument}")),
                 }
             }
+            // The desktop changes GTK's dark preference, as a settings
+            // portal or XSETTINGS change does: `desktop-dark true`.
+            "desktop-dark" => {
+                if let Some(settings) = gtk4::Settings::default() {
+                    settings.set_gtk_application_prefer_dark_theme(argument == "true");
+                }
+                self.wait_for(Waiting::SettingsReport(String::from(verb)));
+            }
             _ => return false,
         }
         true
