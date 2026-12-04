@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::update_check::{HookError, UpdateHooks};
+
 /// What a launch does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Mode {
@@ -36,6 +38,8 @@ pub struct Arguments {
     pub paths: Vec<PathBuf>,
     /// `--gpu`: let GTK choose its renderer.
     pub gpu: bool,
+    /// The update check's test hooks (`--update-check-*`).
+    pub update: UpdateHooks,
 }
 
 /// A command line the shell cannot read.
@@ -43,15 +47,15 @@ pub struct Arguments {
 pub struct UsageError;
 
 /// The usage text printed for a command line the shell cannot read.
-pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test | --tabs-test] [--] [FILE...]";
+pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test | --tabs-test] [--update-check-url=http://127.0.0.1:PORT/PATH] [--update-check-now=SECONDS] [--update-check-store=NAME] [--] [FILE...]";
 
 /// Reads the arguments after the program name. Files may follow `--` when
 /// their names start with `--`. The smoke and measure modes take exactly one
 /// file; the handover and tabs tests take none.
 ///
 /// # Errors
-/// Returns [`UsageError`] for an unknown option, two modes, or the wrong
-/// number of files for the mode.
+/// Returns [`UsageError`] for an unknown option, an update check hook it
+/// cannot read, two modes, or the wrong number of files for the mode.
 pub fn parse_arguments(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Arguments, UsageError> {
@@ -77,6 +81,10 @@ pub fn parse_arguments(
             Some("--handover-test") => Mode::HandoverTest,
             Some("--accessibility-test") => Mode::AccessibilityTest,
             Some("--tabs-test") => Mode::TabsTest,
+            Some(text) if text.starts_with("--update-check-") => {
+                parsed.update.read(text).map_err(|HookError| UsageError)?;
+                continue;
+            }
             Some(text) if text.starts_with("--") => return Err(UsageError),
             _ => {
                 parsed.paths.push(PathBuf::from(argument));
@@ -176,9 +184,43 @@ mod tests {
     #[test]
     fn unknown_options_and_two_modes_are_refused() {
         assert_eq!(parse(&["--bogus"]), Err(UsageError));
+        assert_eq!(parse(&["--update-check-soon"]), Err(UsageError));
+        assert_eq!(parse(&["--update-check-now=later"]), Err(UsageError));
         assert_eq!(
             parse(&["--document-smoke-test", "--measure-test", "rows.csv"]),
             Err(UsageError)
         );
+    }
+
+    #[test]
+    fn update_check_hooks_are_read_with_any_mode_and_files_after_them() {
+        let parsed = parse(&[
+            "--tabs-test",
+            "--update-check-url=http://127.0.0.1:8080/latest",
+            "--update-check-now=1764547200",
+            "--update-check-store=qa-1",
+        ]);
+        assert!(parsed.as_ref().is_ok_and(|parsed| {
+            parsed.mode == Mode::TabsTest
+                && parsed.update.given
+                && parsed.update.now == Some(1_764_547_200)
+                && parsed.update.store.as_deref() == Some("qa-1")
+                && parsed
+                    .update
+                    .url
+                    .as_ref()
+                    .is_some_and(|url| url.port == 8080)
+        }));
+        let file = parse(&["--update-check-now=5", "rows.csv"]);
+        assert!(
+            file.is_ok_and(
+                |parsed| parsed.paths == [PathBuf::from("rows.csv")] && parsed.update.given
+            )
+        );
+        // After `--` a hook's text is a file name.
+        let named = parse(&["--", "--update-check-now=5"]);
+        assert!(named.is_ok_and(|parsed| !parsed.update.given
+            && parsed.paths == [PathBuf::from("--update-check-now=5")]));
+        assert!(parse(&["rows.csv"]).is_ok_and(|parsed| !parsed.update.given));
     }
 }

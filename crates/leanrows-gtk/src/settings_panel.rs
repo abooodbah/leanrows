@@ -1,6 +1,6 @@
 //! The settings panel beside the rows, as on Windows: the theme, the rows'
-//! zoom, the interface language, every keyboard shortcut, and the version.
-//! The update check is a later story.
+//! zoom, the interface language, every keyboard shortcut, the optional
+//! update check, and the version.
 //!
 //! The theme and language choices are check buttons bound to the window's
 //! `win.theme` and `win.language` actions by their saved names, so GTK
@@ -37,6 +37,13 @@ pub struct SettingsPanel {
     pub languages: [gtk4::CheckButton; 4],
     pub shortcuts_heading: gtk4::Label,
     pub shortcuts: gtk4::ListBox,
+    pub updates_heading: gtk4::Label,
+    /// The update check's tick box; its words are `update_check_label`,
+    /// which wraps inside the panel.
+    pub update_check: gtk4::CheckButton,
+    pub update_check_label: gtk4::Label,
+    /// What the check sends and to whom.
+    pub update_note: gtk4::Label,
     pub version: gtk4::Label,
 }
 
@@ -79,6 +86,22 @@ impl SettingsPanel {
         shortcuts.add_css_class("lr-shortcuts");
         shortcuts.set_selection_mode(gtk4::SelectionMode::None);
 
+        let updates_heading = heading("lr-settings-heading");
+        let update_check_label = gtk4::Label::new(None);
+        update_check_label.set_xalign(0.0);
+        update_check_label.set_wrap(true);
+        update_check_label.set_hexpand(true);
+        let update_check = gtk4::CheckButton::new();
+        update_check.set_child(Some(&update_check_label));
+        let update_note = gtk4::Label::new(None);
+        update_note.set_xalign(0.0);
+        update_note.set_wrap(true);
+        update_note.add_css_class("lr-file-meta");
+        update_check.update_relation(&[
+            gtk4::accessible::Relation::LabelledBy(&[update_check_label.upcast_ref()]),
+            gtk4::accessible::Relation::DescribedBy(&[update_note.upcast_ref()]),
+        ]);
+
         let version = gtk4::Label::new(None);
         version.set_xalign(0.0);
         version.add_css_class("lr-file-meta");
@@ -98,6 +121,9 @@ impl SettingsPanel {
         }
         content.append(&shortcuts_heading);
         content.append(&shortcuts);
+        content.append(&updates_heading);
+        content.append(&update_check);
+        content.append(&update_note);
         content.append(&version);
 
         let root = gtk4::ScrolledWindow::builder()
@@ -127,6 +153,10 @@ impl SettingsPanel {
             languages,
             shortcuts_heading,
             shortcuts,
+            updates_heading,
+            update_check,
+            update_check_label,
+            update_note,
             version,
         };
         panel.relabel();
@@ -166,6 +196,9 @@ impl SettingsPanel {
                 text.settings_shortcut_list,
             )]);
         self.fill_shortcuts();
+        self.updates_heading.set_text(text.settings_updates);
+        self.update_check_label.set_text(text.settings_update_check);
+        self.update_note.set_text(text.settings_update_note);
         self.version.set_text(&fill(
             text.settings_version,
             &[("version", &env!("CARGO_PKG_VERSION"))],
