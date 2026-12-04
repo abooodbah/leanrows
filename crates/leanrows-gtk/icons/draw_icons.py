@@ -150,6 +150,22 @@ def object_select():
     return path([(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)], S)
 
 
+def settings():
+    # LeanMark's settings icon, as the Windows toolbar paints it: three
+    # sliders, each a line broken by a ring.
+    return [
+        line(2.0, 4.0, 8.0, 4.0, CHROME_STROKE),
+        line(11.0, 4.0, 14.0, 4.0, CHROME_STROKE),
+        line(2.0, 8.0, 4.0, 8.0, CHROME_STROKE),
+        line(7.0, 8.0, 14.0, 8.0, CHROME_STROKE),
+        line(2.0, 12.0, 9.0, 12.0, CHROME_STROKE),
+        line(12.0, 12.0, 14.0, 12.0, CHROME_STROKE),
+        ring(9.5, 4.0, 1.5, CHROME_STROKE),
+        ring(5.5, 8.0, 1.5, CHROME_STROKE),
+        ring(10.5, 12.0, 1.5, CHROME_STROKE),
+    ]
+
+
 def view_more():
     return [dot(3.5, 8.0, 1.3), dot(8.0, 8.0, 1.3), dot(12.5, 8.0, 1.3)]
 
@@ -249,6 +265,7 @@ ICONS = {
     "pan-start-symbolic": pan_start,
     "pan-end-symbolic": pan_end,
     "view-more-symbolic": view_more,
+    "leanrows-settings-symbolic": settings,
     "pan-down-symbolic": pan_down,
     "list-add-symbolic": list_add,
     "object-select-symbolic": object_select,

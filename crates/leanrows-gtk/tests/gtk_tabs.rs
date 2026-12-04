@@ -15,7 +15,7 @@ mod display;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -33,10 +33,8 @@ struct App {
 
 impl App {
     fn start() -> Result<(Self, String), String> {
-        let mut child = Command::new(display::BINARY)
+        let mut child = display::command()
             .arg("--tabs-test")
-            .env_remove("GSK_RENDERER")
-            .env_remove("GDK_DEBUG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

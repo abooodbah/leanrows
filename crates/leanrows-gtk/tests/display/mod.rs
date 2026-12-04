@@ -5,6 +5,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The binary under test, built by Cargo for this test target.
@@ -29,12 +30,42 @@ pub fn committed_fixture(relative: &str) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// Runs the binary with `arguments`, killing it after [`RUN_TIMEOUT`].
-pub fn run(arguments: &[&std::ffi::OsStr]) -> Result<Output, String> {
-    let child = Command::new(BINARY)
-        .args(arguments)
+/// The launches this test process made, to give each its own folder.
+static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// A new, empty folder for one launch's settings.
+pub fn scratch_config() -> PathBuf {
+    let launch = LAUNCHES.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "leanrows-test-config-{}-{launch}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    directory
+}
+
+/// The binary under test, set up so no launch depends on another or on the
+/// machine: it keeps its settings in a new scratch folder, so a theme,
+/// zoom or language one launch saves never reaches the next, and it runs in
+/// the C locale with no `LANGUAGE`, so it shows English unless a test asks
+/// for another language. GTK picks its renderer and debug output itself.
+pub fn command() -> Command {
+    let mut command = Command::new(BINARY);
+    command
         .env_remove("GSK_RENDERER")
         .env_remove("GDK_DEBUG")
+        .env("XDG_CONFIG_HOME", scratch_config())
+        .env_remove("LANGUAGE")
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove("LC_MESSAGES")
+        .env("LANG", "C.UTF-8");
+    command
+}
+
+/// Runs the binary with `arguments`, killing it after [`RUN_TIMEOUT`].
+pub fn run(arguments: &[&std::ffi::OsStr]) -> Result<Output, String> {
+    let child = command()
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

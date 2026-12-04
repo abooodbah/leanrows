@@ -1183,17 +1183,7 @@ impl GridView {
     /// Reads whether `settings` ask for high contrast, and redraws when
     /// that changed.
     pub fn follow_contrast(&self, settings: &gtk4::Settings) {
-        let theme = settings.gtk_theme_name();
-        let contrast = settings
-            .find_property("gtk-interface-contrast")
-            .and_then(|_| {
-                settings
-                    .property_value("gtk-interface-contrast")
-                    .transform::<i32>()
-                    .ok()
-            })
-            .and_then(|value| value.get::<i32>().ok());
-        let next = high_contrast(theme.as_deref(), contrast);
+        let next = settings_high_contrast(settings);
         let changed = {
             let mut state = self.imp().state.borrow_mut();
             let changed = state.high_contrast != next;
@@ -1309,6 +1299,22 @@ fn paint_border_box(snapshot: &gtk4::Snapshot, rect: &graphene::Rect, color: &gd
     snapshot.append_color(color, &graphene::Rect::new(x, y + h - border, w, border));
     snapshot.append_color(color, &graphene::Rect::new(x, y, border, h));
     snapshot.append_color(color, &graphene::Rect::new(x + w - border, y, border, h));
+}
+
+/// Whether GTK's `settings` ask for high contrast: the theme name, and on
+/// GTK 4.20 and newer the interface contrast.
+pub fn settings_high_contrast(settings: &gtk4::Settings) -> bool {
+    let theme = settings.gtk_theme_name();
+    let contrast = settings
+        .find_property("gtk-interface-contrast")
+        .and_then(|_| {
+            settings
+                .property_value("gtk-interface-contrast")
+                .transform::<i32>()
+                .ok()
+        })
+        .and_then(|value| value.get::<i32>().ok());
+    high_contrast(theme.as_deref(), contrast)
 }
 
 /// The widget's font at `zoom` percent.

@@ -180,9 +180,75 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_sort -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Themes, settings panel and languages
+        if: success() || failure()
+        run: |
+          # The label width check runs in its own job, with the Noto CJK
+          # fonts; these read words, colours and the saved file.
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_settings -- \
+            --ignored --skip every_label_fits_in_chinese_and_japanese --test-threads=1 --nocapture
+
       - name: Bundled icons match their drawing script
         if: success() || failure()
         run: python3 crates/leanrows-gtk/icons/draw_icons.py --check
+
+  cjk-labels:
+    name: GTK labels in Chinese and Japanese (ubuntu-24.04, Xvfb, Noto CJK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install GTK 4, Xvfb and D-Bus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11
+          pkg-config --modversion gtk4
+          echo "NOTO_CJK_VERSION=$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { print $2 }')" >> "$GITHUB_ENV"
+
+      # fonts-noto-cjk is 49 MB and once took 19 minutes from a slow mirror,
+      # so the package file is cached, keyed by the archive's version, and
+      # installed from the cache when the version is unchanged.
+      - name: Restore the cached Noto CJK package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/noto-cjk
+          key: fonts-noto-cjk-${{ env.NOTO_CJK_VERSION }}
+
+      - name: Install the Noto CJK fonts
+        run: |
+          mkdir -p "$RUNNER_TEMP/noto-cjk"
+          cd "$RUNNER_TEMP/noto-cjk"
+          if ! ls fonts-noto-cjk_*.deb > /dev/null 2>&1; then
+            timeout 1200 apt-get download fonts-noto-cjk
+          fi
+          ls -l
+          sudo apt-get install -y --no-install-recommends ./fonts-noto-cjk_*.deb
+          fc-match "sans:lang=ja" family
+          fc-match "sans:lang=zh-cn" family
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup override set 1.97.1
+          rustc +1.97.1 --version --verbose
+
+      - name: Fetch locked dependencies
+        run: cargo +1.97.1 fetch --locked
+
+      - name: Build the release binary and its display tests
+        run: cargo +1.97.1 test --release --locked -p leanrows-gtk --no-run
+
+      - name: Labels fit in Chinese and Japanese
+        env:
+          LEANROWS_GTK_CJK_FONT: Noto Sans CJK
+        run: |
+          timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_settings -- \
+            --ignored --exact every_label_fits_in_chinese_and_japanese --test-threads=1 --nocapture
 
   wayland:
     name: GTK budget under Wayland (${{ matrix.compositor }}, ubuntu-24.04)

@@ -1,6 +1,7 @@
-//! The window's chrome around the grid: the toolbar with the Find box and
-//! the More menu button, the progress rule, the tab strip, the empty state
-//! and the status strip, and the Go to row box.
+//! The window's chrome around the grid: the toolbar with the Find box, the
+//! theme and settings buttons and the More menu button, the progress rule,
+//! the tab strip, the empty state and the status strip, and the Go to row
+//! box.
 //!
 //! The words come from the shared interface strings; nothing here is new
 //! text. The tab strip is a `GtkNotebook` whose pages are empty: the one
@@ -11,15 +12,20 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use leanrows_shell::chrome::EmptyKind;
-use leanrows_shell::localization::strings;
+use leanrows_shell::localization::{fill, strings};
 use leanrows_shell::tabs::TabId;
+use leanrows_shell::themes::ThemeMode;
 
 use crate::find_input::{gtk_mnemonic, plain_label};
 use crate::grid_widget::GridView;
-use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, MORE_ICON, TAB_CLOSE_ICON};
+use crate::icons::{FIND_NEXT_ICON, FIND_PREVIOUS_ICON, MORE_ICON, SETTINGS_ICON, TAB_CLOSE_ICON};
+use crate::theme_css::{swatch_class, swatch_css};
 
-/// The chrome's own rules, on top of the system theme; the themes of a
-/// later story replace the colours. The progress node also gets
+/// The settings shortcut the settings button's tooltip names.
+pub const SETTINGS_SHORTCUT: &str = "Ctrl+/";
+
+/// The chrome's own rules, on top of the system theme; a chosen theme's
+/// colours go on top of these. The progress node also gets
 /// `margin: 0`: GTK's theme gives it `margin: 0 -1px` to cover the trough
 /// border, and with the borders removed here it would measure -2 px wide.
 const CSS: &str = "
@@ -38,6 +44,13 @@ notebook.lr-tabs > stack { min-height: 0; }
 .lr-empty-eyebrow { font-size: 0.8em; font-weight: bold; opacity: 0.7; }
 .lr-empty-title { font-size: 1.4em; font-weight: bold; }
 .lr-status { padding: 3px 10px; font-size: 0.85em; border-top: 1px solid alpha(currentColor, 0.15); }
+.lr-settings { border-left: 1px solid alpha(currentColor, 0.15); }
+.lr-settings-panel { padding: 12px 16px; }
+.lr-settings-title { font-weight: bold; font-size: 1.1em; }
+.lr-settings-heading { font-size: 0.8em; font-weight: bold; opacity: 0.7; margin-top: 8px; }
+.lr-shortcut-group { font-weight: bold; margin-top: 6px; }
+.lr-keys { font-family: monospace; opacity: 0.8; }
+list.lr-shortcuts, list.lr-shortcuts > row { background: none; padding: 1px 0; }
 ";
 
 /// What one tab shows in the chrome.
@@ -94,12 +107,20 @@ pub struct Chrome {
     pub find_next: gtk4::Button,
     pub reload: gtk4::Button,
     pub goto: gtk4::Button,
+    /// The theme button: the theme's dot and its name.
+    pub theme: gtk4::Button,
+    pub theme_swatch: gtk4::Box,
+    pub theme_label: gtk4::Label,
+    pub settings: gtk4::Button,
     pub open: gtk4::Button,
     /// The More menu, as the Windows toolbar's "..." button: its menu is
     /// made each time it opens.
     pub more: gtk4::MenuButton,
     pub progress: gtk4::ProgressBar,
     pub tabs: gtk4::Notebook,
+    /// The row under the toolbar: the tabs and the grid, and the settings
+    /// panel beside them once it is first opened.
+    pub body: gtk4::Box,
     pub scrolled: gtk4::ScrolledWindow,
     pub empty: gtk4::Box,
     pub empty_eyebrow: gtk4::Label,
@@ -121,6 +142,10 @@ impl Chrome {
             file_name,
             file_meta,
             controls,
+            theme,
+            theme_swatch,
+            theme_label,
+            settings,
             open,
             more,
         } = ToolbarParts::new();
@@ -176,12 +201,12 @@ impl Chrome {
         status.set_xalign(0.0);
         status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
+        let body = body(&tabs, &scrolled, &empty);
+
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.append(&toolbar);
         root.append(&progress);
-        root.append(&tabs);
-        root.append(&scrolled);
-        root.append(&empty);
+        root.append(&body);
         root.append(&status);
 
         Self {
@@ -195,10 +220,15 @@ impl Chrome {
             find_next,
             reload,
             goto,
+            theme,
+            theme_swatch,
+            theme_label,
+            settings,
             open,
             more,
             progress,
             tabs,
+            body,
             scrolled,
             empty,
             empty_eyebrow,
@@ -226,6 +256,45 @@ impl Chrome {
         }
         self.empty.set_visible(chrome.empty.is_some());
         self.scrolled.set_visible(chrome.empty.is_none());
+    }
+
+    /// Writes every word the chrome shows in the language shown now. The
+    /// tab strip's tabs, the theme button and the shown tab's own text are
+    /// written by their owners.
+    pub fn relabel(&self) {
+        let text = strings();
+        self.open.set_label(text.open_button);
+        self.empty_open.set_label(text.empty_open_button);
+        self.match_case.set_label(Some(text.match_case));
+        self.reload.set_label(text.reload_button);
+        self.goto.set_label(text.goto_button);
+        self.find.set_placeholder_text(Some(text.find_cue));
+        self.find
+            .update_property(&[gtk4::accessible::Property::Label(text.find_cue)]);
+        name(&self.find_previous, &plain_label(text.menu_find_previous));
+        name(&self.find_next, &plain_label(text.menu_find_next));
+        name(&self.more, text.gesture_more_menu);
+        self.tabs
+            .update_property(&[gtk4::accessible::Property::Label(text.tab_strip_name)]);
+        self.settings.set_tooltip_text(Some(&fill(
+            text.settings_tooltip,
+            &[("keys", &SETTINGS_SHORTCUT)],
+        )));
+        self.settings
+            .update_property(&[gtk4::accessible::Property::Label(text.settings_button_name)]);
+    }
+
+    /// Shows `mode`'s dot and name on the theme button, with `tooltip` and
+    /// the screen reader name `accessible`.
+    pub fn show_theme(&self, mode: ThemeMode, tooltip: &str, accessible: &str) {
+        for other in ThemeMode::ALL {
+            self.theme_swatch.remove_css_class(&swatch_class(other));
+        }
+        self.theme_swatch.add_css_class(&swatch_class(mode));
+        self.theme_label.set_text(mode.label());
+        self.theme.set_tooltip_text(Some(tooltip));
+        self.theme
+            .update_property(&[gtk4::accessible::Property::Label(accessible)]);
     }
 
     /// Writes a message to the status strip until the next file event.
@@ -267,6 +336,10 @@ struct ToolbarParts {
     file_name: gtk4::Label,
     file_meta: gtk4::Label,
     controls: FindControls,
+    theme: gtk4::Button,
+    theme_swatch: gtk4::Box,
+    theme_label: gtk4::Label,
+    settings: gtk4::Button,
     open: gtk4::Button,
     more: gtk4::MenuButton,
 }
@@ -284,6 +357,24 @@ impl ToolbarParts {
         identity.append(&file_meta);
         identity.set_hexpand(true);
         let controls = FindControls::new();
+        // The theme button: a dot drawn by CSS and the theme's name. The app
+        // writes both, with the tooltip, once it knows the saved theme.
+        let theme_swatch = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        theme_swatch.add_css_class("lr-swatch");
+        theme_swatch.set_valign(gtk4::Align::Center);
+        let theme_label = gtk4::Label::new(None);
+        let theme_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        theme_content.append(&theme_swatch);
+        theme_content.append(&theme_label);
+        let theme = gtk4::Button::builder().child(&theme_content).build();
+        // An icon, as the Windows toolbar's compact settings button; its
+        // words are the tooltip and the screen reader name.
+        let settings = gtk4::Button::from_icon_name(SETTINGS_ICON);
+        settings.set_tooltip_text(Some(&fill(
+            text.settings_tooltip,
+            &[("keys", &SETTINGS_SHORTCUT)],
+        )));
+        settings.update_property(&[gtk4::accessible::Property::Label(text.settings_button_name)]);
         let open = gtk4::Button::with_label(text.open_button);
         let more = gtk4::MenuButton::builder()
             .icon_name(MORE_ICON)
@@ -299,6 +390,9 @@ impl ToolbarParts {
         toolbar.append(&wordmark);
         toolbar.append(&identity);
         controls.append_to(&toolbar);
+        // The Windows toolbar's order: the theme, settings, Open, More.
+        toolbar.append(&theme);
+        toolbar.append(&settings);
         toolbar.append(&open);
         toolbar.append(&more);
         Self {
@@ -306,6 +400,10 @@ impl ToolbarParts {
             file_name,
             file_meta,
             controls,
+            theme,
+            theme_swatch,
+            theme_label,
+            settings,
             open,
             more,
         }
@@ -401,6 +499,22 @@ impl GotoBox {
         }
     }
 
+    /// Writes the box's words in the language shown now.
+    pub fn relabel(&self) {
+        let text = strings();
+        if let Some(label) = self
+            .popover
+            .child()
+            .and_then(|content| content.first_child())
+            .and_downcast::<gtk4::Label>()
+        {
+            label.set_text_with_mnemonic(&gtk_mnemonic(text.goto_label));
+        }
+        self.go.set_label(&gtk_mnemonic(text.goto_ok));
+        self.popover
+            .update_property(&[gtk4::accessible::Property::Label(text.goto_title)]);
+    }
+
     /// Shows a message under the box, or hides it.
     pub fn show_error(&self, message: Option<&str>) {
         self.error.set_text(message.unwrap_or_default());
@@ -418,9 +532,15 @@ impl GotoBox {
 /// tooltip and the accessible name.
 fn icon_button(icon: &str, words: &str) -> gtk4::Button {
     let button = gtk4::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(words));
-    button.update_property(&[gtk4::accessible::Property::Label(words)]);
+    name(&button, words);
     button
+}
+
+/// Gives `widget` its words as the tooltip and the accessible name.
+fn name(widget: &impl IsA<gtk4::Widget>, words: &str) {
+    let widget = widget.upcast_ref::<gtk4::Widget>();
+    widget.set_tooltip_text(Some(words));
+    widget.update_property(&[gtk4::accessible::Property::Label(words)]);
 }
 
 /// A tab's label: the file name and a close button. A middle click on the
@@ -452,6 +572,20 @@ fn tab_label(text: &str, id: TabId, close: &Rc<dyn Fn(TabId)>) -> gtk4::Box {
     tab
 }
 
+/// The row under the toolbar: the tabs, the grid and the empty state in a
+/// column, which the settings panel joins on its right once opened.
+fn body(tabs: &gtk4::Notebook, scrolled: &gtk4::ScrolledWindow, empty: &gtk4::Box) -> gtk4::Box {
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.set_hexpand(true);
+    content.append(tabs);
+    content.append(scrolled);
+    content.append(empty);
+    let body = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    body.set_vexpand(true);
+    body.append(&content);
+    body
+}
+
 fn label(class: &str) -> gtk4::Label {
     let label = gtk4::Label::new(None);
     label.add_css_class(class);
@@ -464,7 +598,7 @@ fn install_css() {
         return;
     };
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(CSS);
+    provider.load_from_string(&format!("{CSS}{}", swatch_css()));
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,

@@ -65,10 +65,8 @@ struct Run {
 /// for a file of `rows` rows and `columns` data columns, then asks the app
 /// for its report on standard input.
 fn run(fixture: &Path, rows: u64, columns: u64, keys: Keys) -> Result<Run, String> {
-    let mut app = Command::new(display::BINARY)
+    let mut app = display::command()
         .args(["--accessibility-test".as_ref(), fixture.as_os_str()])
-        .env_remove("GSK_RENDERER")
-        .env_remove("GDK_DEBUG")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -635,10 +633,8 @@ fn a_screen_reader_reads_the_file_of_the_tab_it_switches_to() -> Result<(), Stri
     let result = (|| {
         let first = write_fixture(&directory)?;
         let second = write_second_fixture(&directory)?;
-        let mut app = Command::new(display::BINARY)
+        let mut app = display::command()
             .args(["--accessibility-test".as_ref(), first.as_os_str()])
-            .env_remove("GSK_RENDERER")
-            .env_remove("GDK_DEBUG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

@@ -116,7 +116,7 @@ use self::accessibility::{
 };
 use self::layout::{CommandLayoutMode, UiLayout, UiRect, tab_item_width};
 use self::tabs::TabHover;
-use self::theme::{EffectiveTheme, ThemeMode, ThemeResources};
+use self::theme::{EffectiveTheme, ThemeMode, ThemeModeExt, ThemeResources};
 use crate::columns::HiddenColumns;
 use crate::document_engine::{
     DocumentEncoding, DocumentSeparator, OpenChoices, UiColumnKind, UiColumnLayout,
