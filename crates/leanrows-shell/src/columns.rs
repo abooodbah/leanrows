@@ -1,4 +1,5 @@
-//! Data columns hidden from one tab's view.
+//! Data columns hidden from one tab's view, and the grid's columns under
+//! them ([`ColumnView`]).
 //!
 //! Hiding a column changes only what the grid shows. The file is never
 //! written, and `LeanRows` never held whole columns in memory to begin with:
@@ -10,7 +11,10 @@
 //! columns, so one bit per column is enough and the set never grows with the
 //! file.
 
-use crate::document_engine::UiColumnKind;
+use leanrows_core::{SortDirection, SortRequest};
+
+use crate::ImmutableRowCache;
+use crate::document_engine::{UiColumnKind, UiColumnLayout};
 use crate::localization::{english, fill, strings};
 
 /// The highest data column a viewport holds, and so the highest one that can
@@ -170,6 +174,174 @@ pub fn sheet_column_letters(column: u8) -> String {
         remaining = (remaining - 1) / 26;
     }
     letters.iter().rev().collect()
+}
+
+/// What a column shown again holds until the worker sends its cells, as on
+/// Windows.
+pub const LOADING_TEXT: &str = "Loading\u{2026}";
+
+/// The mark after a sorted column's title, ascending and descending.
+pub const ASCENDING_MARK: &str = " \u{25b2}";
+pub const DESCENDING_MARK: &str = " \u{25bc}";
+
+/// One tab's columns as the grid shows them: grid column 0 is the Row
+/// column, and each other grid column shows the next shown column of the
+/// file. The GTK window's rule (`leanrows-gtk/src/column_view.rs`), moved
+/// here unchanged so every frontend maps columns the same way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ColumnView {
+    pub kind: Option<UiColumnKind>,
+    pub data_columns: u8,
+    pub hidden: HiddenColumns,
+    /// The sort the rows are in now.
+    pub sorted: Option<SortRequest>,
+}
+
+impl ColumnView {
+    /// No file: no columns.
+    pub const EMPTY: Self = Self {
+        kind: None,
+        data_columns: 0,
+        hidden: HiddenColumns::NONE,
+        sorted: None,
+    };
+
+    /// The view of a file with `layout`, its `hidden` columns and the
+    /// committed sort.
+    #[must_use]
+    pub fn new(
+        layout: Option<UiColumnLayout>,
+        hidden: HiddenColumns,
+        sorted: Option<SortRequest>,
+    ) -> Self {
+        layout.map_or(Self::EMPTY, |layout| Self {
+            kind: Some(layout.kind()),
+            data_columns: layout.data_columns(),
+            hidden,
+            sorted,
+        })
+    }
+
+    /// The grid's columns, the Row column included; none without data
+    /// columns.
+    #[must_use]
+    pub fn grid_columns(&self) -> usize {
+        if self.data_columns == 0 {
+            0
+        } else {
+            self.hidden.visible_count(self.data_columns) + 1
+        }
+    }
+
+    /// The file column grid column `native` shows: 0 for the Row column.
+    #[must_use]
+    pub fn file_column(&self, native: usize) -> Option<usize> {
+        if native >= self.grid_columns() {
+            return None;
+        }
+        self.hidden.file_column(native, self.data_columns)
+    }
+
+    /// The grid column that shows file column `file_column`, if shown.
+    #[must_use]
+    pub fn native_column(&self, file_column: usize) -> Option<usize> {
+        if self.data_columns == 0 {
+            return None;
+        }
+        self.hidden.native_column(file_column, self.data_columns)
+    }
+
+    /// The title of grid column `native`: "Row", "Column 3", or the sheet
+    /// letters of a workbook.
+    #[must_use]
+    pub fn title(&self, native: usize) -> Option<String> {
+        let file_column = self.file_column(native)?;
+        if file_column == 0 {
+            return Some(strings().row_column.to_owned());
+        }
+        Some(column_title(self.kind?, file_column))
+    }
+
+    /// The direction of the sort on grid column `native`, when the rows are
+    /// sorted by the file column it shows.
+    #[must_use]
+    pub fn sort_mark(&self, native: usize) -> Option<SortDirection> {
+        let file_column = self.file_column(native)?;
+        self.sorted
+            .filter(|sort| sort.column + 1 == file_column)
+            .map(|sort| sort.direction)
+    }
+
+    /// The header text of grid column `native`: its title, with an arrow
+    /// when the rows are sorted by it.
+    #[must_use]
+    pub fn header(&self, native: usize) -> String {
+        let mut header = self.title(native).unwrap_or_default();
+        match self.sort_mark(native) {
+            Some(SortDirection::Ascending) => header.push_str(ASCENDING_MARK),
+            Some(SortDirection::Descending) => header.push_str(DESCENDING_MARK),
+            None => {}
+        }
+        header
+    }
+
+    /// The file columns the grid shows, the Row column first.
+    pub fn shown(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(0)
+            .filter(|_| self.data_columns != 0)
+            .chain(self.hidden.visible(self.data_columns))
+    }
+
+    /// The text grid column `native` shows for display row `row`: the
+    /// cached cell of its file column, "Loading..." for a column shown
+    /// again before the worker sends it, and `None` while the row is not
+    /// cached or has no such field.
+    #[must_use]
+    pub fn cell_text<'a>(
+        &self,
+        cache: &'a ImmutableRowCache,
+        row: u64,
+        native: usize,
+    ) -> Option<&'a str> {
+        let file_column = self.file_column(native)?;
+        if !cache.contains_row(row) {
+            return None;
+        }
+        if file_column != 0 && cache.skipped().contains(file_column) {
+            return Some(LOADING_TEXT);
+        }
+        cache.cell_utf8(row, file_column)
+    }
+
+    /// The shown columns a Hide column submenu lists, by file column, with
+    /// their titles.
+    /// A layout holds at most 64 data columns, the hidden-column limit, so
+    /// every shown column can be hidden.
+    #[must_use]
+    pub fn hide_entries(&self) -> Vec<(usize, String)> {
+        let Some(kind) = self.kind else {
+            return Vec::new();
+        };
+        self.hidden
+            .visible(self.data_columns)
+            .map(|column| (column, column_title(kind, column)))
+            .collect()
+    }
+
+    /// Whether a Hide column entry can hide anything now.
+    #[must_use]
+    pub fn can_hide_any(&self) -> bool {
+        self.hidden
+            .visible(self.data_columns)
+            .any(|column| self.hidden.can_hide(column, self.data_columns))
+    }
+
+    /// Whether the header menu of file column `file_column` offers Hide
+    /// column.
+    #[must_use]
+    pub fn can_hide(&self, file_column: usize) -> bool {
+        self.hidden.can_hide(file_column, self.data_columns)
+    }
 }
 
 #[cfg(test)]

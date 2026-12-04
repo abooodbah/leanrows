@@ -1,12 +1,14 @@
-//! The separator and encoding choices both shells offer: the menu words,
-//! what a reload keeps, and the status strip's note on each.
+//! The separator, encoding and sheet choices every frontend offers: the
+//! menu words, what a reload or a menu choice opens again, and the status
+//! strip's note on each.
 
 use leanrows_core::{Separator, TextEncoding};
 
 use crate::document_engine::{
-    DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+    DocumentEncoding, DocumentSeparator, EncodingOrigin, OpenChoices, SeparatorOrigin,
 };
 use crate::localization::{fill, strings};
+use crate::worker::WorkerSheets;
 
 /// The separator a reload keeps: the reader's choice, not a detected one,
 /// which is detected again.
@@ -94,6 +96,72 @@ pub fn encoding_status_prefix(encoding: Option<DocumentEncoding>) -> String {
         EncodingOrigin::Sample | EncodingOrigin::Default => text.status_encoding_detected,
     };
     fill(template, &[("encoding", &encoding.encoding.name())])
+}
+
+/// What Reload opens: the same sheet, and the separator and encoding the
+/// reader chose; detected ones are detected again.
+#[must_use]
+pub fn reload_choices(
+    sheets: Option<&WorkerSheets>,
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+) -> OpenChoices {
+    OpenChoices {
+        sheet: sheets.map(|sheets| sheets.current),
+        separator: separator_kept_on_reload(separator),
+        encoding: encoding_kept_on_reload(encoding),
+    }
+}
+
+/// What choosing `chosen` in the Separator menu opens: the file again
+/// with it and the chosen encoding, or nothing when the file has no
+/// separator or already uses this one.
+#[must_use]
+pub fn separator_choices(
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+    chosen: Separator,
+) -> Option<OpenChoices> {
+    let current = separator?;
+    if current.separator == chosen {
+        return None;
+    }
+    Some(OpenChoices {
+        separator: Some(chosen),
+        encoding: encoding_kept_on_reload(encoding),
+        ..OpenChoices::default()
+    })
+}
+
+/// What choosing `chosen` in the Encoding menu opens: the file again with
+/// it and the chosen separator, or nothing when the file has no encoding
+/// or already uses this one.
+#[must_use]
+pub fn encoding_choices(
+    separator: Option<DocumentSeparator>,
+    encoding: Option<DocumentEncoding>,
+    chosen: TextEncoding,
+) -> Option<OpenChoices> {
+    let current = encoding?;
+    if current.encoding == chosen {
+        return None;
+    }
+    Some(OpenChoices {
+        encoding: Some(chosen),
+        separator: separator_kept_on_reload(separator),
+        ..OpenChoices::default()
+    })
+}
+
+/// What Next sheet (or Previous sheet) opens: the workbook again at the
+/// next shown sheet, wrapping; nothing with fewer than two sheets.
+#[must_use]
+pub fn sheet_choices(sheets: Option<&WorkerSheets>, forward: bool) -> Option<OpenChoices> {
+    let sheet = sheets?.adjacent(forward)?;
+    Some(OpenChoices {
+        sheet: Some(sheet),
+        ..OpenChoices::default()
+    })
 }
 
 #[cfg(test)]
