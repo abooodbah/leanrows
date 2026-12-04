@@ -111,6 +111,12 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
         found => Err(format!("{key}: expected {expected}, found {found:?}")),
     };
     check("error", "null")?;
+    // The status strip once the file is indexed: the shared status words,
+    // with every placeholder filled.
+    let status = value(line, "status_after_load").unwrap_or_default();
+    if !status.contains("1000000 rows") || status.contains('{') {
+        return Err(format!("status_after_load: {status:?}"));
+    }
     check("find_focused", "true")?;
     check("find_row", "500000")?;
     check("ascending_first", "r0_c0")?;
@@ -129,9 +135,15 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("zoom_after", "110")?;
     check("rows_grew", "true")?;
     check("theme_after", "dark")?;
-    // The macOS list has 33 rows (`shortcuts::SHORTCUTS`); the number is
-    // written out so this file builds before that list exists.
-    check("settings_rows", "33")?;
+    // The grid paints Dark's body colour from the shared themes.
+    check(
+        "surface_after_theme",
+        &leanrows_shell::themes::DARK.surface.hex(),
+    )?;
+    // The macOS list has 34 rows (`shortcuts::SHORTCUTS`): the shared rows
+    // the app offers, once for each macOS key. The number is written out so
+    // that a row added or dropped shows here.
+    check("settings_rows", "34")?;
     let japanese =
         leanrows_shell::localization::strings_for(leanrows_shell::localization::Language::Japanese);
     check("file_menu_title", japanese.group_file)?;

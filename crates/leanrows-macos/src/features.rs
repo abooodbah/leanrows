@@ -67,6 +67,8 @@ pub struct Walk {
     started: Option<Instant>,
     /// Cmd+F put the keyboard in the find field.
     pub find_focused: Option<bool>,
+    /// The status strip once the first file is indexed.
+    pub status_after_load: Option<String>,
     /// The display row the find landed on.
     pub find_row: Option<u64>,
     pub find_us: Option<u64>,
@@ -90,6 +92,8 @@ pub struct Walk {
     pub rows_grew: Option<bool>,
     /// The theme after Shift+Cmd+T.
     pub theme_after: Option<String>,
+    /// The grid's body colour after that change.
+    pub surface_after_theme: Option<String>,
     /// Shortcut rows in the settings window after Cmd+,.
     pub settings_rows: Option<usize>,
     /// The File menu's title and the find field's cue after Japanese was
@@ -131,15 +135,18 @@ impl Walk {
         format!(
             concat!(
                 "{{\"schema\":\"leanrows.macos-features\",",
+                "\"status_after_load\":{},",
                 "\"find_focused\":{},\"find_row\":{},\"find_us\":{},",
                 "\"ascending_first\":{},\"descending_first\":{},",
                 "\"go_to_row_number\":{},",
                 "\"tabs_after_open\":{},\"documents_after_close\":{},",
                 "\"accessible_selected\":{},\"copied\":{},",
                 "\"zoom_after\":{},\"rows_grew\":{},\"theme_after\":{},",
+                "\"surface_after_theme\":{},",
                 "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
                 "\"error\":{}}}"
             ),
+            json_text(self.status_after_load.as_deref()),
             json_number(self.find_focused),
             json_number(self.find_row),
             json_number(self.find_us),
@@ -153,6 +160,7 @@ impl Walk {
             json_number(self.zoom_after),
             json_number(self.rows_grew),
             json_text(self.theme_after.as_deref()),
+            json_text(self.surface_after_theme.as_deref()),
             json_number(self.settings_rows),
             json_text(self.file_menu_title.as_deref()),
             json_text(self.find_cue.as_deref()),
@@ -171,6 +179,7 @@ impl App {
         };
         match self.walk.stage {
             Stage::Loading if doc.scan_complete && doc.rows > 0 => {
+                self.walk.status_after_load = Some(doc.status_text());
                 self.begin(Stage::Finding);
                 later(find_by_keyboard);
             }
@@ -421,6 +430,7 @@ fn zoom_theme_and_settings() {
         app.walk.zoom_after = Some(zoom);
         app.walk.rows_grew = Some(after > before);
         app.walk.theme_after = Some(app.prefs.theme.name().to_owned());
+        app.walk.surface_after_theme = app.docs.first().map(|doc| doc.grid.surface_hex());
         app.settings.as_ref().map(|settings| {
             (
                 settings.panel.isVisible(),
@@ -494,12 +504,14 @@ mod tests {
             walk.to_json(),
             concat!(
                 "{\"schema\":\"leanrows.macos-features\",",
+                "\"status_after_load\":null,",
                 "\"find_focused\":null,\"find_row\":500000,\"find_us\":null,",
                 "\"ascending_first\":\"r0_c1\",\"descending_first\":null,",
                 "\"go_to_row_number\":null,",
                 "\"tabs_after_open\":null,\"documents_after_close\":null,",
                 "\"accessible_selected\":null,\"copied\":null,",
                 "\"zoom_after\":null,\"rows_grew\":null,\"theme_after\":null,",
+                "\"surface_after_theme\":null,",
                 "\"settings_rows\":null,\"file_menu_title\":null,\"find_cue\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )

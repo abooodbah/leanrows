@@ -10,7 +10,6 @@ pub mod measure;
 pub mod row_names;
 pub mod shortcuts;
 pub mod sorting;
-pub mod theme;
 pub mod viewport;
 
 #[cfg(target_os = "macos")]

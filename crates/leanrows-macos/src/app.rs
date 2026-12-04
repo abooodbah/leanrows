@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use leanrows_core::{SortDirection, SortMode, SortRequest};
-use leanrows_shell::localization::{LanguageSetting, set_current, strings};
+use leanrows_shell::localization::{LanguageSetting, fill, set_current, strings};
+use leanrows_shell::tabs::MAX_OPEN_TABS;
 use leanrows_shell::worker::{QueryDirection, Worker};
 use leanrows_shell::zoom::step_zoom;
 use objc2::rc::Retained;
@@ -38,12 +39,12 @@ use crate::menus::{TAB_TAG_BASE, add_item, command_for_tag};
 use crate::prefs::{Prefs, store, system_language_tag};
 use crate::settings_window::SettingsWindow;
 use crate::shortcuts::Command;
-use crate::theme::{Palette, ThemeMode};
+use leanrows_shell::themes::{
+    DARK, DIM, DUSK, EffectiveTheme, LIGHT, ThemeColors, ThemeMode, select_effective_theme,
+};
 
 /// A test run that has not finished by then fails.
 const TEST_DEADLINE: Duration = Duration::from_mins(5);
-/// At most this many files are open, as on Windows.
-const MAX_DOCUMENTS: usize = 32;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -302,9 +303,12 @@ pub(crate) fn open_path(path: &Path) {
         let reuse = app.docs.iter().position(|doc| doc.path.is_none());
         let index = match reuse {
             Some(index) => index,
-            None if app.docs.len() >= MAX_DOCUMENTS => {
+            None if app.docs.len() >= MAX_OPEN_TABS => {
                 if let Some(doc) = app.docs.first() {
-                    doc.set_status(strings().status_tabs_limit);
+                    doc.set_status(&fill(
+                        strings().status_tabs_limit,
+                        &[("count", &MAX_OPEN_TABS)],
+                    ));
                 }
                 return;
             }
@@ -654,6 +658,23 @@ fn count_requests_for_one_stop() {
     });
 }
 
+/// The theme drawn for `preference`, by the shared rule. macOS has no
+/// Windows high contrast mode, so it is off, and System follows Dark Mode.
+fn effective_theme(mtm: MainThreadMarker, preference: ThemeMode) -> EffectiveTheme {
+    select_effective_theme(preference, Some(false), Some(system_is_dark(mtm)))
+}
+
+/// The shared colours of `theme`. High contrast is never chosen on macOS
+/// (see [`effective_theme`]); it would take Light's.
+const fn colors_for(theme: EffectiveTheme) -> &'static ThemeColors {
+    match theme {
+        EffectiveTheme::Light | EffectiveTheme::HighContrast => &LIGHT,
+        EffectiveTheme::Dark => &DARK,
+        EffectiveTheme::Dim => &DIM,
+        EffectiveTheme::Dusk => &DUSK,
+    }
+}
+
 fn shut_down() {
     APP.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut()
@@ -706,8 +727,8 @@ impl App {
     /// Draws every grid in the theme, and gives each window the matching
     /// light or dark chrome.
     pub(crate) fn apply_theme(&mut self) {
-        let effective = self.prefs.theme.effective(system_is_dark(self.mtm));
-        let palette = Palette::for_theme(effective);
+        let effective = effective_theme(self.mtm, self.prefs.theme);
+        let palette = colors_for(effective);
         // SAFETY: AppKit constants naming the two system appearances.
         #[allow(unsafe_code)]
         let name = unsafe {
@@ -786,8 +807,8 @@ impl App {
             doc.window.center();
         }
         doc.grid.set_zoom(self.prefs.zoom);
-        let effective = self.prefs.theme.effective(system_is_dark(self.mtm));
-        doc.grid.set_palette(Palette::for_theme(effective));
+        doc.grid
+            .set_palette(colors_for(effective_theme(self.mtm, self.prefs.theme)));
         doc.window.makeKeyAndOrderFront(None);
         self.docs.push(doc);
         self.docs.len() - 1
@@ -803,7 +824,7 @@ impl App {
             let Some(event) = doc.worker.as_ref().and_then(Worker::poll) else {
                 break;
             };
-            let outcome = doc.apply(&event);
+            let outcome = doc.apply(event);
             if index == 0 {
                 if outcome.failed {
                     let message = doc.last_error.clone().unwrap_or_default();
