@@ -46,6 +46,24 @@ const SMALL_CSV: &str = "name,count\nalpha,1\nbeta,2\n";
 /// Its words wrap to fit it in every language.
 const PANEL_WIDTH: u64 = 319;
 
+/// The widest the window's minimum width may be, in px, in every language,
+/// with and without the settings panel: the toolbar's first narrow stage
+/// leaves Match case, the Find arrows, Reload and Go to row to the More
+/// menu, so the window fits a 960 px wide screen area.
+const NARROWEST_WINDOW: u64 = 960;
+
+/// Whether a window whose minimum width is `width` px fits
+/// [`NARROWEST_WINDOW`].
+fn fits_the_narrowest_window(width: u64) -> bool {
+    width <= NARROWEST_WINDOW
+}
+
+#[test]
+fn the_narrowest_window_takes_960_px_and_refuses_961() {
+    assert!(fits_the_narrowest_window(960));
+    assert!(!fits_the_narrowest_window(961));
+}
+
 /// A running `--tabs-test` window.
 struct App {
     child: Child,
@@ -866,6 +884,64 @@ fn the_settings_panel_lists_every_shortcut_and_gives_the_focus_back() -> Result<
     Ok(())
 }
 
+/// A menu or box label's words as GTK shows them: no `&` mnemonic marks.
+fn shown(label: &str) -> String {
+    label.replace('&', "")
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn the_narrow_toolbar_leaves_four_controls_to_the_more_menu() -> Result<(), String> {
+    let config = scratch("narrow")?;
+    let fixture = config.join("small.csv");
+    std::fs::write(&fixture, SMALL_CSV).map_err(|error| error.to_string())?;
+    let mut app = App::start(&config, &[])?;
+    app.open(&fixture)?;
+    let table = english();
+
+    // The toolbar shows the Find box, the theme, settings, Open and More;
+    // Match case, the Find arrows, Reload and Go to row are not shown.
+    let words = app.words()?;
+    for kept in [
+        format!("label:{}", table.open_button),
+        format!("tooltip:{}", table.gesture_more_menu),
+    ] {
+        assert!(words.contains(&kept), "no {kept:?} in {words:?}");
+    }
+    for left in [
+        format!("label:{}", table.match_case),
+        format!("label:{}", table.reload_button),
+        format!("label:{}", table.goto_button),
+        format!("tooltip:{}", shown(table.menu_find_previous)),
+        format!("tooltip:{}", shown(table.menu_find_next)),
+    ] {
+        assert!(!words.contains(&left), "{left:?} shows in {words:?}");
+    }
+
+    // Ctrl+G opens the Go to row box under More, with the focus in it.
+    app.send("key <Control>g")?;
+    app.until("Ctrl+G", |line| text(line, "focus") == "goto")?;
+    let words = app.words()?;
+    let label = format!("label:{}", shown(table.goto_label));
+    assert!(words.contains(&label), "no {label:?} in {words:?}");
+
+    // The More menu has each of the four.
+    let menu = app.run("more-menu", "more-menu")?;
+    for entry in [
+        table.menu_reload,
+        table.menu_find_next,
+        table.menu_find_previous,
+        table.menu_goto,
+        table.menu_match_case,
+    ] {
+        let wanted = format!("\"label\":\"{}\"", shown(entry));
+        assert!(menu.contains(&wanted), "no {wanted} in {menu}");
+    }
+    app.finish()?;
+    let _ = std::fs::remove_dir_all(&config);
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs an X display; CI runs it with fonts-noto-cjk in its own job"]
 fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
@@ -887,13 +963,15 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
         app.until("the panel", |line| flag(line, "panel_visible"))?;
         let panel = app.run("label-widths", "label-widths")?;
         app.finish()?;
-        // The window's minimum width is printed for the record: the
-        // toolbar shows every button, as the Windows toolbar does from its
-        // wide layout up, so the window may open wider than its default.
+        // The window's minimum width, printed for the record: the toolbar
+        // leaves four controls to the More menu, so the window fits
+        // NARROWEST_WINDOW in every language, with the panel open too.
         for (state, report) in [("welcome", &welcome), ("panel", &panel)] {
-            println!(
-                "{choice} {state}: minimum width {} px",
-                count(report, "minimum_width")
+            let minimum = count(report, "minimum_width");
+            println!("{choice} {state}: minimum width {minimum} px");
+            assert!(
+                fits_the_narrowest_window(minimum),
+                "{choice} {state}: minimum width {minimum} px is over {NARROWEST_WINDOW} px"
             );
         }
         assert_eq!(

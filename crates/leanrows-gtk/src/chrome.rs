@@ -439,7 +439,10 @@ impl FindControls {
     }
 
     /// Adds the controls in the Windows toolbar's order: the box, Match
-    /// case, previous and next, then Reload and Go to row.
+    /// case, previous and next, then Reload and Go to row. All but the box
+    /// start hidden, as the Windows toolbar's default layout hides the
+    /// arrows, Reload and Go to row: each is in the More menu, and the
+    /// window's minimum width stays at 960 px or less in every language.
     fn append_to(&self, toolbar: &gtk4::Box) {
         toolbar.append(&self.find);
         toolbar.append(&self.match_case);
@@ -449,11 +452,15 @@ impl FindControls {
         toolbar.append(&steps);
         toolbar.append(&self.reload);
         toolbar.append(&self.goto);
+        self.match_case.set_visible(false);
+        steps.set_visible(false);
+        self.reload.set_visible(false);
+        self.goto.set_visible(false);
     }
 }
 
-/// The Go to row box: a popover under the toolbar's Go to row button with
-/// the Windows dialog's words. It is built on the first Ctrl+G.
+/// The Go to row box: a popover under the toolbar's More button with the
+/// Windows dialog's words. It is built on the first Ctrl+G.
 pub struct GotoBox {
     pub popover: gtk4::Popover,
     pub entry: gtk4::Entry,
@@ -462,9 +469,11 @@ pub struct GotoBox {
 }
 
 impl GotoBox {
-    /// Builds the box under `button`.
+    /// Builds the box in `toolbar`. [`GotoBox::popup_under`] points it at
+    /// a button there: a `GtkMenuButton` places only its own menu, so the
+    /// box cannot be More's child.
     #[must_use]
-    pub fn new(button: &gtk4::Button) -> Self {
+    pub fn new(toolbar: &gtk4::Box) -> Self {
         let text = strings();
         let entry = gtk4::Entry::builder()
             .input_purpose(gtk4::InputPurpose::Digits)
@@ -490,13 +499,38 @@ impl GotoBox {
         content.append(&go);
         let popover = gtk4::Popover::builder().child(&content).build();
         popover.update_property(&[gtk4::accessible::Property::Label(text.goto_title)]);
-        popover.set_parent(button);
+        popover.set_parent(toolbar);
         Self {
             popover,
             entry,
             error,
             go,
         }
+    }
+
+    /// Shows the box pointing at `button`, a widget in the toolbar.
+    pub fn popup_under(&self, button: &impl IsA<gtk4::Widget>) {
+        if let Some(bounds) = self
+            .popover
+            .parent()
+            .and_then(|toolbar| button.compute_bounds(&toolbar))
+        {
+            self.popover
+                .set_pointing_to(Some(&pointing_rectangle(&bounds)));
+        }
+        self.popover.popup();
+    }
+
+    /// Whether the box shows, pointing at `button`.
+    #[must_use]
+    pub fn points_at(&self, button: &impl IsA<gtk4::Widget>) -> bool {
+        let pointing = self.popover.pointing_to();
+        self.popover.is_mapped()
+            && self
+                .popover
+                .parent()
+                .and_then(|toolbar| button.compute_bounds(&toolbar))
+                .is_some_and(|bounds| pointing == (true, pointing_rectangle(&bounds)))
     }
 
     /// Writes the box's words in the language shown now.
@@ -526,6 +560,18 @@ impl GotoBox {
         });
         self.entry.update_state(&[state]);
     }
+}
+
+/// `bounds`, a widget's allocation in whole pixels, as a popover's
+/// pointing rectangle.
+#[allow(clippy::cast_possible_truncation)]
+fn pointing_rectangle(bounds: &gtk4::graphene::Rect) -> gtk4::gdk::Rectangle {
+    gtk4::gdk::Rectangle::new(
+        bounds.x() as i32,
+        bounds.y() as i32,
+        bounds.width() as i32,
+        bounds.height() as i32,
+    )
 }
 
 /// A toolbar button that shows a bundled icon, with its words as the

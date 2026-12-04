@@ -431,6 +431,9 @@ fn go_to_row_selects_an_indexed_row_and_explains_the_rest() -> Result<(), String
     ] {
         let refused = app.run(&format!("goto {typed}"), "goto")?;
         assert!(flag(&refused, "goto_open"), "{typed}: {refused}");
+        // The box shows, pointing at More: the toolbar's Go to row button
+        // is left to the More menu at the narrow stage.
+        assert_eq!(text(&refused, "goto_anchor"), "more", "{typed}: {refused}");
         assert_eq!(text(&refused, "goto_error"), message, "{typed}");
         assert_eq!(count(&refused, "active_row"), 1_499, "{typed}");
     }
