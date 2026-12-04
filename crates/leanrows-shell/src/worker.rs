@@ -1948,6 +1948,13 @@ fn open_active_marker_if_idle(path: &Path) -> io::Result<ActiveMarkerState> {
     match open_active_marker_exclusive(path) {
         Ok(handle) => Ok(ActiveMarkerState::Idle(handle)),
         Err(error) if is_windows_sharing_violation(&error) => Ok(ActiveMarkerState::Live),
+        // Windows answers "Access is denied" for a marker whose delete is
+        // pending (its worker is removing it without the startup lock) and
+        // for one it may not write. Both count as live: the marker is left
+        // alone and recovery waits for a later start.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Ok(ActiveMarkerState::Live)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ActiveMarkerState::Vanished),
         Err(error) => Err(error),
     }
@@ -2057,6 +2064,10 @@ fn remove_owned_active_marker(directory: &Path, path: &Path) -> io::Result<()> {
         // startup lock, so it can win the race against stale-marker cleanup.
         // The marker is gone either way.
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        // On Windows the same race can find its delete still pending, and
+        // the removal is refused with "Access is denied". It is going too.
+        #[cfg(windows)]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         result => result,
     }
 }
@@ -4350,6 +4361,115 @@ mod tests {
         );
         drop(worker);
         fs::remove_file(&symlink_marker)?;
+        Ok(())
+    }
+
+    /// Makes `marker` a file whose delete is pending, as another worker's
+    /// marker is while that worker removes it. The returned handle keeps it
+    /// listed; Windows deletes it when the handle closes.
+    #[cfg(windows)]
+    fn marker_with_a_pending_delete(marker: &Path) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const DELETE: u32 = 0x0001_0000;
+        const SHARE_READ_WRITE_DELETE: u32 = 0x0000_0007;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+        let deleting = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(marker)?;
+        let still_open = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .open(marker)?;
+        // Closing the delete-on-close handle while another handle is open
+        // leaves the file listed with its delete pending, and Windows then
+        // refuses to open it.
+        drop(deleting);
+        let refused = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .open(marker)
+            .err();
+        assert_eq!(
+            refused.as_ref().map(io::Error::kind),
+            Some(io::ErrorKind::PermissionDenied),
+            "{refused:?}"
+        );
+        Ok(still_open)
+    }
+
+    /// Another worker that shuts down removes its own marker without the
+    /// startup lock. While its delete is pending, Windows refuses to open
+    /// the file with "Access is denied" (os error 5). A starting worker that
+    /// lists the marker in that moment must count it as live, not fail.
+    #[cfg(windows)]
+    #[test]
+    fn windows_marker_with_a_pending_delete_counts_as_live()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let marker = scratch.path().join(super::fresh_query_active_marker_name());
+        let still_open = marker_with_a_pending_delete(&marker)?;
+
+        assert!(super::retire_stale_active_markers(scratch.path())?);
+
+        drop(still_open);
+        assert!(!marker.exists());
+        assert!(!super::retire_stale_active_markers(scratch.path())?);
+        Ok(())
+    }
+
+    /// A starting worker can find a marker idle just before its own worker,
+    /// shutting down, starts deleting it. Its removal is then refused while
+    /// that delete is pending. The marker is going either way, so the
+    /// removal counts as done.
+    #[cfg(windows)]
+    #[test]
+    fn windows_removing_a_marker_whose_delete_is_pending_counts_as_done()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let marker = scratch.path().join(super::fresh_query_active_marker_name());
+        let still_open = marker_with_a_pending_delete(&marker)?;
+
+        super::remove_owned_active_marker(scratch.path(), &marker)?;
+
+        drop(still_open);
+        assert!(!marker.exists());
+        Ok(())
+    }
+
+    /// A marker Windows will not open for writing (here a read-only file)
+    /// is never removed and blocks recovery, as an unsafe marker does.
+    #[cfg(windows)]
+    #[test]
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows test: clears the read-only attribute it set so the file can be removed"
+    )]
+    fn windows_marker_that_cannot_be_opened_for_writing_counts_as_live()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = TempDirectory::new()?;
+        let marker = scratch.path().join(super::fresh_query_active_marker_name());
+        fs::write(&marker, b"")?;
+        let mut permissions = fs::metadata(&marker)?.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&marker, permissions.clone())?;
+
+        let retired = super::retire_stale_active_markers(scratch.path());
+        let kept = marker.exists();
+        permissions.set_readonly(false);
+        fs::set_permissions(&marker, permissions)?;
+        fs::remove_file(&marker)?;
+
+        assert!(retired?);
+        assert!(kept);
         Ok(())
     }
 
