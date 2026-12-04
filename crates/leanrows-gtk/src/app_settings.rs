@@ -71,7 +71,7 @@ impl SettingsState {
 
 /// `$XDG_CONFIG_HOME/leanrows/settings.ini`, or `~/.config/...` when it is
 /// unset, empty or relative, as `GLib` reads it.
-pub(super) fn settings_path() -> PathBuf {
+fn settings_path() -> PathBuf {
     glib::user_config_dir()
         .join(SETTINGS_FOLDER)
         .join(SETTINGS_FILE)

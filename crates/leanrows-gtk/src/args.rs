@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::update_check::{HookError, UpdateHooks};
+use crate::update_check::{HookError, LaunchPlan, UpdateHooks, launch_plan};
 
 /// What a launch does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,6 +53,17 @@ impl Arguments {
             self.mode,
             Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
         ) || self.update.given
+    }
+
+    /// What the update check may do in this launch. The smoke and measure
+    /// launches are smoke tests and never check; every other test mode is
+    /// test mode, which checks only against a test address and keeps its
+    /// values out of the reader's settings.
+    #[must_use]
+    pub fn update_plan(&self) -> LaunchPlan {
+        let smoke_test = matches!(self.mode, Mode::DocumentSmoke | Mode::Measure);
+        let test_mode = !smoke_test && self.mode != Mode::Window;
+        launch_plan(smoke_test, test_mode, &self.update)
     }
 }
 
@@ -236,6 +247,47 @@ mod tests {
         assert!(named.is_ok_and(|parsed| !parsed.update.given
             && parsed.paths == [PathBuf::from("--update-check-now=5")]));
         assert!(parse(&["rows.csv"]).is_ok_and(|parsed| !parsed.update.given));
+    }
+
+    #[test]
+    fn only_a_window_launch_without_hooks_may_ask_github_or_read_the_settings() {
+        use leanrows_shell::update::UpdateValues;
+
+        use crate::update_check::Endpoint;
+
+        let plan = |arguments: &[&str]| parse(arguments).map(|parsed| parsed.update_plan());
+        let window = plan(&["rows.csv"]);
+        assert!(
+            window
+                .as_ref()
+                .is_ok_and(|plan| plan.endpoint == Some(Endpoint::GitHub)
+                    && plan.rules.values == UpdateValues::UserSettings)
+        );
+        for arguments in [
+            &["--document-smoke-test", "rows.csv"][..],
+            &["--measure-test", "rows.csv"][..],
+            &["--handover-test"][..],
+            &["--accessibility-test", "rows.csv"][..],
+            &["--tabs-test"][..],
+        ] {
+            let test = plan(arguments);
+            assert!(
+                test.as_ref().is_ok_and(
+                    |plan| plan.endpoint.is_none() && plan.rules.values == UpdateValues::Memory
+                ),
+                "{arguments:?}: {test:?}"
+            );
+        }
+        // A test address: checked in a test launch, never in a smoke test.
+        let url = "--update-check-url=http://127.0.0.1:9/latest";
+        assert!(plan(&["--tabs-test", url]).is_ok_and(|plan| plan.rules.may_check));
+        assert!(plan(&["--handover-test", url]).is_ok_and(|plan| plan.rules.may_check));
+        for smoke in ["--document-smoke-test", "--measure-test"] {
+            assert!(
+                plan(&[smoke, url, "rows.csv"]).is_ok_and(|plan| !plan.rules.may_check),
+                "{smoke}"
+            );
+        }
     }
 
     #[test]

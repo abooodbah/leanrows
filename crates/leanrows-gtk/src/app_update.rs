@@ -26,12 +26,12 @@ use leanrows_shell::update::{
 };
 
 use super::Shell;
-use crate::args::Mode;
+use crate::args::{Arguments, Mode};
 use crate::settings_panel::SettingsPanel;
 use crate::smoke::escape_json;
 use crate::update_check::{
-    Connection, LaunchPlan, READ_LIMIT, TEST_STORE_FOLDER, UpdateHooks, UpdateValue, answer_body,
-    launch_plan, read_values, request_text, write_value,
+    Connection, LaunchPlan, READ_LIMIT, UpdateHooks, UpdateValue, answer_body, read_values,
+    request_text, store_path, write_value,
 };
 
 /// The most bytes asked for in one read.
@@ -45,16 +45,9 @@ struct FileStore {
 
 impl FileStore {
     fn for_values(values: UpdateValues, hooks: &UpdateHooks) -> Self {
-        let path = match (values, &hooks.store) {
-            (UpdateValues::UserSettings, _) => Some(super::settings::settings_path()),
-            (UpdateValues::TestStore, Some(name)) => Some(
-                glib::user_config_dir()
-                    .join(TEST_STORE_FOLDER)
-                    .join(format!("{name}.ini")),
-            ),
-            (UpdateValues::TestStore | UpdateValues::Memory, _) => None,
-        };
-        Self { path }
+        Self {
+            path: store_path(values, hooks.store.as_deref(), &glib::user_config_dir()),
+        }
     }
 
     /// Writes one value into the file, keeping every other line. A file
@@ -178,15 +171,14 @@ pub(super) struct UpdateState {
 
 impl UpdateState {
     /// The rules of this launch. Nothing is read yet.
-    pub fn new(mode: Mode, hooks: &UpdateHooks) -> Self {
-        let smoke_test = matches!(mode, Mode::DocumentSmoke | Mode::Measure);
-        let test_mode = mode != Mode::Window;
-        let plan = launch_plan(smoke_test, test_mode && !smoke_test, hooks);
+    pub fn new(arguments: &Arguments) -> Self {
+        let plan = arguments.update_plan();
+        let hooks = &arguments.update;
         let store = FileStore::for_values(plan.rules.values, hooks);
         Self {
             plan,
             clock: hooks.now,
-            test_mode,
+            test_mode: arguments.mode != Mode::Window,
             session: RefCell::new(None),
             store: RefCell::new(store),
             decided: Cell::new(false),
@@ -486,7 +478,7 @@ async fn fetch(connection: Connection) -> Option<Vec<u8>> {
         });
     }
     let stream = client
-        .connect_to_host_future(&connection.host, connection.port)
+        .connect_to_uri_future(&connection.uri(), connection.port)
         .await
         .ok()?;
     let request = request_text(&connection).into_bytes();

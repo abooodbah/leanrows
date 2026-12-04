@@ -123,7 +123,7 @@ pub fn run() -> ExitCode {
         painted_since_change: Cell::new(false),
         probe: RefCell::new(Probe::default()),
         settings,
-        update: UpdateState::new(arguments.mode, &arguments.update),
+        update: UpdateState::new(&arguments),
         exit_code: Cell::new(0),
     });
     SHELL.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&shell)));

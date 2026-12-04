@@ -6,11 +6,13 @@
 //! GIO and shows the notice.
 
 use leanrows_shell::update::{
-    self, LaunchRules, LocalEndpoint, StoredValues, Version, parse_test_now_flag,
+    self, LaunchRules, LocalEndpoint, StoredValues, UpdateValues, Version, parse_test_now_flag,
     parse_test_store_flag, parse_test_url_flag, parse_version, rules_for_launch,
 };
 
-use crate::settings_file::{group_value, is_key_file, set_keys};
+use std::path::{Path, PathBuf};
+
+use crate::settings_file::{SETTINGS_FILE, SETTINGS_FOLDER, group_value, is_key_file, set_keys};
 
 /// The group of `settings.ini` that holds the update values, with
 /// `LeanDoc`'s key names: `Check`, `LastCheck` and `Dismissed`.
@@ -123,6 +125,17 @@ pub struct Connection {
     pub host_header: String,
     /// The path asked for.
     pub path: String,
+}
+
+impl Connection {
+    /// The address GIO connects to. Its scheme is what the proxy lookup
+    /// sees: `https` for GitHub, so the desktop's HTTPS proxy applies, and
+    /// `http` for the test server, which never uses a proxy.
+    #[must_use]
+    pub fn uri(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}:{}", self.host, self.port)
+    }
 }
 
 impl Endpoint {
@@ -239,6 +252,20 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// The file that holds the update values under the user's configuration
+/// folder `config`: the reader's own `settings.ini`, the test store
+/// `leanrows-tests/NAME.ini`, or none for values kept in memory.
+#[must_use]
+pub fn store_path(values: UpdateValues, store: Option<&str>, config: &Path) -> Option<PathBuf> {
+    match (values, store) {
+        (UpdateValues::UserSettings, _) => Some(config.join(SETTINGS_FOLDER).join(SETTINGS_FILE)),
+        (UpdateValues::TestStore, Some(name)) => {
+            Some(config.join(TEST_STORE_FOLDER).join(format!("{name}.ini")))
+        }
+        (UpdateValues::TestStore | UpdateValues::Memory, _) => None,
+    }
+}
+
 /// The update values in a settings file, or `None` when it is not a file
 /// `GKeyFile` reads, which reads as off. `Check` is on only when it says
 /// `true`.
@@ -283,11 +310,15 @@ pub fn write_value(existing: &str, value: UpdateValue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use leanrows_shell::update::{LocalEndpoint, StoredValues, UpdateValues, Version};
+
+    use crate::settings_file::is_key_file;
 
     use super::{
         Endpoint, HookError, MAXIMUM_HEADER_BYTES, UpdateHooks, UpdateValue, answer_body,
-        launch_plan, read_values, request_text, write_value,
+        launch_plan, read_values, request_text, store_path, write_value,
     };
 
     fn hooks(arguments: &[&str]) -> Result<UpdateHooks, HookError> {
@@ -386,6 +417,8 @@ mod tests {
             (test.host.as_str(), test.port, test.tls, test.proxy),
             ("127.0.0.1", 8123, false, false)
         );
+        assert_eq!(github.uri(), "https://api.github.com:443");
+        assert_eq!(test.uri(), "http://127.0.0.1:8123");
         assert_eq!(
             request_text(&github),
             "GET /repos/abooodbah/leanrows/releases/latest HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: LeanRows-update-check\r\nAccept: application/vnd.github+json\r\nConnection: close\r\n\r\n"
@@ -558,6 +591,45 @@ mod tests {
         assert_eq!(read_values("Check=true\n[Updates]\nCheck=true\n"), None);
         assert_eq!(read_values("[Updates]\nCheck=true\nnot a key\n"), None);
         assert_eq!(read_values("[Updates\nCheck=true\n"), None);
+        // Only the Updates group's own key counts.
+        assert_eq!(
+            read_values("[Reader]\nCheck=true\nLastCheck=99\n[Updates]\nCheck=false\n"),
+            Some(StoredValues::default())
+        );
+    }
+
+    #[test]
+    fn a_key_file_has_named_groups_and_keys_inside_them() {
+        assert!(is_key_file(""));
+        assert!(is_key_file(
+            "# a comment\n\n[Updates]\n  # indented\nCheck=true\n"
+        ));
+        for broken in [
+            "Check=true\n",
+            "[]\nCheck=true\n",
+            "[Up]dates]\nCheck=true\n",
+            "[Updates]\n=true\n",
+            "[Updates]\nCheck\n",
+        ] {
+            assert!(!is_key_file(broken), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn the_values_live_in_the_settings_file_a_test_store_or_nowhere() {
+        let config = Path::new("/home/reader/.config");
+        assert_eq!(
+            store_path(UpdateValues::UserSettings, None, config),
+            Some(PathBuf::from("/home/reader/.config/leanrows/settings.ini"))
+        );
+        assert_eq!(
+            store_path(UpdateValues::TestStore, Some("qa-1"), config),
+            Some(PathBuf::from(
+                "/home/reader/.config/leanrows-tests/qa-1.ini"
+            ))
+        );
+        assert_eq!(store_path(UpdateValues::Memory, Some("qa-1"), config), None);
+        assert_eq!(store_path(UpdateValues::TestStore, None, config), None);
     }
 
     #[test]

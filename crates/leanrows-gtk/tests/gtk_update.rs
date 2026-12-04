@@ -632,6 +632,22 @@ fn the_check_asks_once_a_day_only_when_on_and_shows_a_newer_release() -> Result<
 
     assert_smoke_and_mistyped_hooks_make_none(&scratch, &server, store)?;
 
+    // A test launch with no hook at all, as the other display tests run,
+    // keeps the values in memory: the reader's own `Check=true` is not
+    // read, and nothing is asked.
+    let mut app = App::start(&scratch.config(), &[], &[])?;
+    let report = app.settled()?;
+    assert!(
+        !flag(&report, "enabled") && !flag(&report, "started"),
+        "{report}"
+    );
+    app.finish()?;
+    assert_eq!(
+        server.count(),
+        2,
+        "a test launch without hooks asks nothing"
+    );
+
     // The reader's own settings are as they were.
     assert_eq!(
         std::fs::read_to_string(scratch.user_settings()).unwrap_or_default(),

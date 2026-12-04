@@ -248,7 +248,10 @@ The GTK window uses the same `Session` and rules
   of the file. A file that is not a key file reads as off and is never
   written over. Nothing is read at launch: the values are read when the
   window's first frame is drawn (the welcome screen, or a file opening), or
-  when the settings panel is first opened.
+  when the settings panel is first opened. So the check is decided at the
+  first frame, which for a launch with a file can come before its first
+  table; Windows waits for the first table, an empty or failed file, or the
+  welcome screen.
 - `--update-check-store=NAME` keeps the values in
   `$XDG_CONFIG_HOME/leanrows-tests/NAME.ini`, never in the reader's own
   folder. The name follows the Windows rule. LeanDoc's Linux hook takes a
@@ -260,9 +263,10 @@ The GTK window uses the same `Session` and rules
   hook runs as its own instance.
 - The request is one HTTP/1.1 GET over GIO's `GSocketClient`, written and
   read in `crates/leanrows-gtk/src/update_check.rs`; no HTTP crate was
-  added. GitHub is asked over TLS with the certificate checked, through the
-  desktop's proxy settings; the test server on 127.0.0.1 over plain HTTP
-  and never through a proxy. TLS needs `glib-networking` at run time.
+  added. GitHub is asked over TLS with the certificate checked, connecting
+  to `https://api.github.com:443` so GIO's proxy lookup sees an HTTPS
+  address; the test server on 127.0.0.1 over plain HTTP and never through a
+  proxy. TLS and the proxy lookup need `glib-networking` at run time.
 - The whole request has one deadline, `update::TIMEOUT_SECONDS` from its
   start; at the deadline it is cancelled. Only a whole `200` answer is used,
   sent with a `Content-Length`, in chunks or until the connection closes; a
