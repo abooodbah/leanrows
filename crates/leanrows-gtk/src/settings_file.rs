@@ -132,8 +132,9 @@ enum Line<'a> {
 }
 
 /// One line as `GKeyFile` reads it: a `[group]`, a `key=value` with the
-/// spaces around both trimmed, or anything else (a comment, a blank line,
-/// a key with a locale such as `Theme[ja]`).
+/// spaces around both trimmed, or anything else (a comment, a blank line).
+/// A key with a locale, such as `Theme[ja]`, is a key of its own, which
+/// is kept and never read as a choice.
 fn entry(line: &str) -> Line<'_> {
     let trimmed = line.trim();
     if trimmed.starts_with('#') || trimmed.is_empty() {
@@ -146,10 +147,8 @@ fn entry(line: &str) -> Line<'_> {
         return Line::Group(name);
     }
     match trimmed.split_once('=') {
-        Some((key, value)) if !key.trim_end().contains('[') => {
-            Line::Key(key.trim_end(), value.trim_start())
-        }
-        _ => Line::Other,
+        Some((key, value)) => Line::Key(key.trim_end(), value.trim_start()),
+        None => Line::Other,
     }
 }
 
