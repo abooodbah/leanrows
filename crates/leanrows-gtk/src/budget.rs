@@ -3,9 +3,9 @@
 //!
 //! A scroll jump is judged in two parts. The drawing work for the frame
 //! that shows the target must fit in one 60 Hz frame, and the target must be
-//! on screen at most one frame late. The wall clock alone is not the gate:
-//! it includes the wait for the next frame of the 60 Hz clock, so a jump
-//! that moves nothing already reads about 16.7 ms.
+//! on screen within the backend's limit. The wall clock alone is not the
+//! gate: it includes the wait for the next frame of the 60 Hz clock, so a
+//! jump that moves nothing already reads about 16.7 ms.
 
 /// PSS after first paint and `trim_heap`, and again after the jumps and
 /// back at the top, with the Cairo renderer on X11.
@@ -62,6 +62,15 @@ impl DisplayBackend {
         }
     }
 
+    /// The limit from a jump's request until its target is on screen.
+    #[must_use]
+    pub const fn on_screen_budget_micros(self) -> u64 {
+        match self {
+            Self::X11 => X11_ON_SCREEN_BUDGET_MICROS,
+            Self::Wayland => WAYLAND_ON_SCREEN_BUDGET_MICROS,
+        }
+    }
+
     /// Whether the trim after the jumps must give back
     /// [`MIN_TRIM_RELEASE_BYTES`]. On Wayland it is printed but not gated:
     /// on the 10M-row fixture mutter 46.2 gave back 0.07 MiB and kwin
@@ -77,9 +86,17 @@ impl DisplayBackend {
 /// frame. Kept in microseconds so the boundary is an exact integer.
 pub const FRAME_WORK_BUDGET_MICROS: u64 = 16_600;
 
-/// From the jump request until the target is on screen: at most one frame
-/// late on a 60 Hz clock, that is two frame periods.
-pub const ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
+/// From the jump request until the target is on screen under Wayland: at
+/// most one frame late on a 60 Hz clock, that is two frame periods.
+pub const WAYLAND_ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
+
+/// The same under Xvfb. The time is counted in whole frames of the 60 Hz
+/// clock, and a jump that shows its target in the second frame reads from
+/// about 30 to 35 ms there, so 33.3 ms failed jumps that were on time. 41.6
+/// ms is two and a half frame periods: a jump shown in the second frame
+/// passes, and one that needs a third frame, three periods or about 50 ms,
+/// fails.
+pub const X11_ON_SCREEN_BUDGET_MICROS: u64 = 41_600;
 
 /// The least PSS a `trim_heap` call must give back, in the median run, for
 /// the measurement to count as taken after a trim. Each PSS reading is
@@ -128,11 +145,11 @@ pub fn frame_work_within_budget(runs_micros: &[u64]) -> bool {
     median(runs_micros).is_some_and(|value| value <= FRAME_WORK_BUDGET_MICROS)
 }
 
-/// Whether the median time until the target is on screen is at most one
-/// frame late.
+/// Whether the median time until the target is on screen is within
+/// `limit` microseconds, the backend's [`DisplayBackend::on_screen_budget_micros`].
 #[must_use]
-pub fn on_screen_within_budget(runs_micros: &[u64]) -> bool {
-    median(runs_micros).is_some_and(|value| value <= ON_SCREEN_BUDGET_MICROS)
+pub fn on_screen_within_budget(runs_micros: &[u64], limit: u64) -> bool {
+    median(runs_micros).is_some_and(|value| value <= limit)
 }
 
 #[cfg(test)]

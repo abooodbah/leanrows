@@ -14,10 +14,10 @@
 //!
 //! A scroll jump (to the last row, then to the last column) passes when the
 //! drawing work for the frame that shows the target fits in one 60 Hz frame
-//! and the target is on screen at most one frame late. The wall-clock time
-//! is printed for every run but is not gated on its own: it includes the
-//! wait for the next frame of the 60 Hz clock, so a jump that moves nothing
-//! already reads about 16.7 ms.
+//! and the target is on screen within the backend's limit: 41.6 ms on X11,
+//! 33.3 ms under Wayland. The wall-clock time is printed for every run but
+//! is not gated on its own: it includes the wait for the next frame of the
+//! 60 Hz clock, so a jump that moves nothing already reads about 16.7 ms.
 //!
 //! These need a display and the fixtures in `LEANROWS_GTK_FIXTURES`, so
 //! they are ignored in the ordinary test run. CI runs them under
@@ -30,8 +30,8 @@ mod display;
 use std::path::{Path, PathBuf};
 
 use leanrows_gtk::budget::{
-    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
-    RUNS_PER_FIXTURE, frame_work_within_budget, median, on_screen_within_budget, pss_within_budget,
+    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, RUNS_PER_FIXTURE,
+    frame_work_within_budget, median, on_screen_within_budget, pss_within_budget,
     trim_released_memory,
 };
 use leanrows_gtk::icons::{SCALES, TITLE_BAR_ICONS, bundled_uri};
@@ -304,7 +304,7 @@ fn print_runs(name: &str, rows: u64, columns: u64, runs: &[Measurement], display
         "budget: PSS {} or less; drawing work {} or less; on screen within {}",
         mib(display.backend.pss_budget_bytes()),
         ms(FRAME_WORK_BUDGET_MICROS),
-        ms(ON_SCREEN_BUDGET_MICROS)
+        ms(display.backend.on_screen_budget_micros())
     );
 }
 
@@ -322,6 +322,7 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, disp
     let pss_back = collect(|m| m.pss_after_scroll_back);
 
     let limit = display.backend.pss_budget_bytes();
+    let on_screen_limit = display.backend.on_screen_budget_micros();
 
     assert!(
         runs.iter()
@@ -395,16 +396,16 @@ fn assert_budget(name: &str, runs: &[Measurement], column_jump_moves: bool, disp
         "{name}: median drawing work for the row jump's frame is over one frame"
     );
     assert!(
-        on_screen_within_budget(&row_jump),
-        "{name}: median row jump is on screen more than one frame late"
+        on_screen_within_budget(&row_jump, on_screen_limit),
+        "{name}: median row jump is on screen after {on_screen_limit} us"
     );
     assert!(
         frame_work_within_budget(&column_paint),
         "{name}: median drawing work for the column jump's frame is over one frame"
     );
     assert!(
-        on_screen_within_budget(&column_jump),
-        "{name}: median column jump is on screen more than one frame late"
+        on_screen_within_budget(&column_jump, on_screen_limit),
+        "{name}: median column jump is on screen after {on_screen_limit} us"
     );
 }
 

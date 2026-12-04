@@ -3,7 +3,9 @@
 //! `--measure-test` on the two large generated fixtures. It prints a table
 //! of both builds' medians and ranges, writes it to the run summary, and
 //! fails when this build's medians miss the budget in
-//! `leanrows_gtk::budget`. The base is reported, never gated.
+//! `leanrows_gtk::budget`, or when its drawing work is more than 15% and
+//! 1.0 ms over the base's (`leanrows_gtk::benchmark::regression_failures`).
+//! The base itself is never gated.
 //!
 //! Each fixture gets one unmeasured launch of each build first, so neither
 //! build reads it cold; then the builds take turns, the base first in odd
@@ -25,7 +27,9 @@ use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use leanrows_gtk::benchmark::{Builds, FixtureRuns, Sample, budget_failures, table};
+use leanrows_gtk::benchmark::{
+    Builds, FixtureRuns, Sample, budget_failures, regression_failures, table,
+};
 use leanrows_gtk::budget::{DisplayBackend, RUNS_PER_FIXTURE};
 
 fn variable(name: &str) -> Result<String, String> {
@@ -218,12 +222,19 @@ fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String>
     let failures: Vec<String> = fixture_runs
         .iter()
         .flat_map(|fixture| {
-            budget_failures(
+            let mut failures = budget_failures(
                 fixture.label,
                 fixture.head,
                 fixture.column_jump_moves,
                 backend,
-            )
+            );
+            failures.extend(regression_failures(
+                fixture.label,
+                &base_name,
+                fixture.base,
+                fixture.head,
+            ));
+            failures
         })
         .collect();
     assert!(

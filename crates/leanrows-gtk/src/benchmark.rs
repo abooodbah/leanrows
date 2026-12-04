@@ -1,7 +1,8 @@
 //! The Linux benchmark: main and a branch built and measured on one runner
 //! by `--measure-test`, the table the job prints, and the gate the branch's
 //! medians must pass. The gate is the budget in [`crate::budget`], the same
-//! rule `tests/gtk_budget.rs` applies.
+//! rule `tests/gtk_budget.rs` applies, and a comparison of the drawing work
+//! with the base's: [`regression_failures`].
 //!
 //! A reading is `None` when a build does not report it, such as a base that
 //! predates a new field: the table shows `n/a`, and a branch reading that is
@@ -10,9 +11,17 @@
 use std::fmt::Write as _;
 
 use crate::budget::{
-    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
-    frame_work_within_budget, on_screen_within_budget, pss_within_budget, trim_released_memory,
+    DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, frame_work_within_budget,
+    median, on_screen_within_budget, pss_within_budget, trim_released_memory,
 };
+
+/// The branch's median drawing work for a jump's frame fails when it is
+/// more than this many percent over the base's median...
+pub const DRAWING_REGRESSION_PERCENT: u64 = 15;
+
+/// ... and also more than this many microseconds over it. Both must be
+/// passed, so a small reading's run-to-run spread does not fail it.
+pub const DRAWING_REGRESSION_MICROS: u64 = 1_000;
 
 /// One `--measure-test` launch, as the benchmark reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +94,8 @@ pub fn budget_failures(
         return failures;
     }
     let limit = backend.pss_budget_bytes();
+    let on_screen_limit = backend.on_screen_budget_micros();
+    let on_screen = |values: &[u64]| on_screen_within_budget(values, on_screen_limit);
     let mut check =
         |name: &str, field: fn(&Sample) -> Option<u64>, passes: &dyn Fn(&[u64]) -> bool| {
             match all_readings(head, field) {
@@ -110,11 +121,7 @@ pub fn budget_failures(
         |s| s.row_jump_paint_us,
         &frame_work_within_budget,
     );
-    check(
-        "row jump until on screen",
-        |s| s.row_jump_us,
-        &on_screen_within_budget,
-    );
+    check("row jump until on screen", |s| s.row_jump_us, &on_screen);
     check(
         "drawing work for the column jump's frame",
         |s| s.column_jump_paint_us,
@@ -123,7 +130,7 @@ pub fn budget_failures(
     check(
         "column jump until on screen",
         |s| s.column_jump_us,
-        &on_screen_within_budget,
+        &on_screen,
     );
 
     // The PSS readings count only when the trims gave memory back.
@@ -159,6 +166,50 @@ pub fn budget_failures(
         failures.push(format!(
             "{label}: the column jump should scroll: {column_jump_moves}"
         ));
+    }
+    failures
+}
+
+/// One reading of a run.
+type Reading = fn(&Sample) -> Option<u64>;
+
+/// Why the branch's drawing work on one fixture fails next to the base's,
+/// one line per jump; empty when it passes. A jump's median fails when it
+/// is more than [`DRAWING_REGRESSION_PERCENT`] and more than
+/// [`DRAWING_REGRESSION_MICROS`] over the base's median. A base run
+/// without the reading leaves that jump uncompared; a branch run without
+/// it already fails [`budget_failures`].
+#[must_use]
+pub fn regression_failures(
+    label: &str,
+    base_name: &str,
+    base: &[Sample],
+    head: &[Sample],
+) -> Vec<String> {
+    let jumps: [(&str, Reading); 2] = [
+        ("row", |s| s.row_jump_paint_us),
+        ("column", |s| s.column_jump_paint_us),
+    ];
+    let mut failures = Vec::new();
+    for (jump, field) in jumps {
+        let medians = (
+            all_readings(base, field).and_then(|values| median(&values)),
+            all_readings(head, field).and_then(|values| median(&values)),
+        );
+        let (Some(before), Some(after)) = medians else {
+            continue;
+        };
+        let over = after.saturating_sub(before);
+        if over > DRAWING_REGRESSION_MICROS
+            && after.saturating_mul(100) > before.saturating_mul(100 + DRAWING_REGRESSION_PERCENT)
+        {
+            failures.push(format!(
+                "{label}: median drawing work for the {jump} jump's frame is {}, more than {DRAWING_REGRESSION_PERCENT}% and {} over {base_name}'s {}",
+                ms(after),
+                ms(DRAWING_REGRESSION_MICROS),
+                ms(before)
+            ));
+        }
     }
     failures
 }
@@ -228,8 +279,13 @@ pub fn table(builds: &Builds<'_>, fixtures: &[FixtureRuns<'_>], backend: Display
         grouped(builds.head_binary_bytes)
     );
     let pss_budget = format!("{} or less", mib(backend.pss_budget_bytes()));
-    let frame_budget = format!("{} or less", ms(FRAME_WORK_BUDGET_MICROS));
-    let screen_budget = format!("{} or less", ms(ON_SCREEN_BUDGET_MICROS));
+    let frame_budget = format!(
+        "{} or less, and not more than {DRAWING_REGRESSION_PERCENT}% and {} over {}",
+        ms(FRAME_WORK_BUDGET_MICROS),
+        ms(DRAWING_REGRESSION_MICROS),
+        builds.base_name
+    );
+    let screen_budget = format!("{} or less", ms(backend.on_screen_budget_micros()));
     let rows: [Row<'_>; 7] = [
         ("first rows shown, from `main`", |s| s.first_rows_us, ms, ""),
         (
