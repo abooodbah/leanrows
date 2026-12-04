@@ -66,7 +66,6 @@ install -m 644 "$root/packaging/linux/$app_id.mime.xml" "$share/mime/packages/$a
 install -m 644 "$root/branding/leanrows-icon.svg" "$share/icons/hicolor/scalable/apps/$app_id.svg"
 install -m 644 "$root/branding/leanrows-icon.png" "$share/icons/hicolor/512x512/apps/$app_id.png"
 install -m 644 "$root/LICENSE" "$share/doc/leanrows/copyright"
-chmod 644 "$share/metainfo/$app_id.metainfo.xml"
 
 # dpkg-shlibdeps reads the package's name from a debian/control; it gets a
 # minimal one in the scratch directory.

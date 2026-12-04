@@ -69,6 +69,14 @@ jobs:
       - name: Build the Debian package
         run: bash scripts/package-linux.sh target/release/leanrows-gtk "$LEANROWS_VERSION" deb
 
+      # A second build, later and under a stricter umask, gives the same bytes.
+      - name: The same sources give the same package
+        run: |
+          (umask 077 && bash scripts/package-linux.sh target/release/leanrows-gtk "$LEANROWS_VERSION" "$RUNNER_TEMP/again")
+          name="LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb"
+          cmp "deb/$name" "$RUNNER_TEMP/again/$name"
+          cmp "deb/$name.sha256" "$RUNNER_TEMP/again/$name.sha256"
+
       - name: The package script refuses another version and an undated one
         run: |
           if bash scripts/package-linux.sh target/release/leanrows-gtk 0.0.1 "$RUNNER_TEMP/refused" 2> "$RUNNER_TEMP/refused.txt"; then
