@@ -716,6 +716,13 @@ fn high_contrast_stands_a_saved_theme_down() -> Result<(), String> {
         "{report}"
     );
     assert_eq!(text(&report, "theme"), "dusk", "{report}");
+    // The theme button says high contrast stands the theme down, and whose
+    // setting that is.
+    assert_eq!(
+        text(&report, "theme_tooltip"),
+        "Theme: Dusk (desktop high contrast) (Ctrl+Shift+T)",
+        "{report}"
+    );
     assert_eq!(saved(&config), written);
     let _ = std::fs::remove_dir_all(&config);
     Ok(())

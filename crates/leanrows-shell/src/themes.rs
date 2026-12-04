@@ -369,13 +369,16 @@ mod tests {
             "System (Light)"
         );
         assert_eq!(theme_display_name(ThemeMode::Dusk, Dusk), "Dusk");
+        // Under high contrast the name says whose setting it is: Windows on
+        // Windows, the desktop elsewhere.
+        let setting = if cfg!(windows) { "Windows" } else { "desktop" };
         assert_eq!(
             theme_display_name(ThemeMode::System, HighContrast),
-            "System (Windows high contrast)"
+            format!("System ({setting} high contrast)")
         );
         assert_eq!(
             theme_display_name(ThemeMode::Dim, HighContrast),
-            "Dim (Windows high contrast)"
+            format!("Dim ({setting} high contrast)")
         );
         assert_eq!(
             theme_tooltip(ThemeMode::System, Dark),
