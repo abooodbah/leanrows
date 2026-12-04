@@ -2,15 +2,16 @@ name: Linux package
 
 # Also on pushes to linux/* branches: workflow_dispatch reaches only
 # workflows that exist on the default branch, and this one is new there.
+# A v* tag does not start it: windows.yml calls it in the release run, so
+# the release publishes the package that run built and checked.
 on:
   push:
     branches:
       - main
       - "linux/**"
-    tags:
-      - "v*"
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

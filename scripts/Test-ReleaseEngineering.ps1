@@ -1061,13 +1061,40 @@ function Test-ReleaseArtifactSet {
         [string]$Version
     )
 
-    # Not written yet: the old release job's count of one ZIP and one checksum.
-    $files = @(Get-ChildItem -LiteralPath $Directory -File)
-    $zip = @($files | Where-Object Extension -eq '.zip')
-    $checksum = @($files | Where-Object Extension -eq '.sha256')
-    if ($files.Count -ne 2 -or $zip.Count -ne 1 -or $checksum.Count -ne 1) {
-        throw "Expected exactly one ZIP and one SHA-256 file ($Version)."
+    $root = [System.IO.Path]::GetFullPath($Directory)
+    $names = @(Get-ChildItem -LiteralPath $root -File | ForEach-Object { $_.Name })
+    $windowsNames = @(
+        "LeanRows-v$Version-windows-x64.zip",
+        "LeanRows-v$Version-windows-x64-unsigned.zip"
+    )
+    $windowsZip = @($names | Where-Object { $windowsNames -ccontains $_ })
+    Assert-True -Condition ($windowsZip.Count -eq 1) `
+        -Message "The release needs one Windows ZIP, $($windowsNames -join ' or '); found $($windowsZip.Count)."
+    $windowsBase = $windowsZip[0].Substring(0, $windowsZip[0].Length - '.zip'.Length)
+
+    # Each package and the checksum file that names it.
+    $packages = [ordered]@{
+        $windowsZip[0] = "$windowsBase.sha256"
+        "LeanRows-v$Version-linux-x86_64-preview.deb" = "LeanRows-v$Version-linux-x86_64-preview.deb.sha256"
     }
+    foreach ($package in $packages.GetEnumerator()) {
+        Assert-True -Condition ($names -ccontains $package.Key) `
+            -Message "The release is missing $($package.Key)."
+        Assert-True -Condition ($names -ccontains $package.Value) `
+            -Message "The release is missing $($package.Value)."
+        $line = [System.IO.File]::ReadAllText((Join-Path $root $package.Value)).Trim()
+        $match = [regex]::Match($line, '^(?<hash>[0-9a-f]{64})  (?<file>[^\\/\r\n]+)$')
+        Assert-True -Condition ($match.Success -and $match.Groups['file'].Value -ceq $package.Key) `
+            -Message "$($package.Value) does not name $($package.Key)."
+        $actualHash = (Get-FileHash -LiteralPath (Join-Path $root $package.Key) -Algorithm SHA256).Hash
+        Assert-True -Condition ($actualHash -eq $match.Groups['hash'].Value) `
+            -Message "$($package.Key) does not match $($package.Value)."
+    }
+
+    $expected = @($packages.Keys) + @($packages.Values)
+    $extra = @($names | Where-Object { $expected -cnotcontains $_ } | Sort-Object)
+    Assert-True -Condition ($extra.Count -eq 0) `
+        -Message "The release holds files it does not publish: $($extra -join ', ')."
 }
 
 # The set check on folders built here: the right set passes, and each

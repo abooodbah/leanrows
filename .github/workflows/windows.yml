@@ -216,10 +216,50 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Debian package for the release, built and checked by linux.yml in
+  # this run, so the release job can require it.
+  linux-packages:
+    name: Linux packages
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/linux.yml
+
+  # The whole set the release publishes, checked before anything is
+  # attested or published, with read access only.
+  release-artifacts:
+    name: Check the release artifact set
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [quality-and-package, linux-packages]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out the release checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the Windows package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: leanrows-windows-x64
+          path: artifacts
+
+      - name: Download the Debian package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: leanrows-linux-deb
+          path: artifacts
+
+      - name: Require the exact release artifact set
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath ./artifacts -File | Format-Table Name, Length
+          ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts
+
   github-release:
     name: Publish tagged GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: quality-and-package
+    needs: release-artifacts
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:
@@ -233,28 +273,30 @@ jobs:
       - name: Check out the tagged release notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download the verified package
+      - name: Download the verified Windows package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: leanrows-windows-x64
           path: artifacts
 
+      - name: Download the verified Debian package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: leanrows-linux-deb
+          path: artifacts
+
       - name: Require the exact release artifact set
         shell: pwsh
-        run: |
-          $files = @(Get-ChildItem -LiteralPath ./artifacts -File)
-          $zip = @($files | Where-Object Extension -eq '.zip')
-          $checksum = @($files | Where-Object Extension -eq '.sha256')
-          if ($files.Count -ne 2 -or $zip.Count -ne 1 -or $checksum.Count -ne 1) {
-            throw 'Expected exactly one ZIP and one SHA-256 file.'
-          }
+        run: ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts
 
-      # Records that this exact ZIP was built by this workflow from this tag,
-      # so a download can be checked with `gh attestation verify`.
-      - name: Attest build provenance of the release package
+      # Records that these exact packages were built by this workflow from
+      # this tag, so a download can be checked with `gh attestation verify`.
+      - name: Attest build provenance of the release packages
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: artifacts/*.zip
+          subject-path: |
+            artifacts/*.zip
+            artifacts/*.deb
 
       - name: Publish the existing v* tag
         shell: pwsh
@@ -263,6 +305,7 @@ jobs:
         run: |
           gh release create '${{ github.ref_name }}' `
             ./artifacts/*.zip `
+            ./artifacts/*.deb `
             ./artifacts/*.sha256 `
             --verify-tag `
             --title "LeanRows ${{ github.ref_name }}" `
