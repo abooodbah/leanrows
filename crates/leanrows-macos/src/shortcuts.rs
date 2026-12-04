@@ -44,6 +44,10 @@ pub enum Command {
     CloseTab,
     ChangeTheme,
     Settings,
+    /// Find compares letters exactly; a menu item with no key.
+    MatchCase,
+    /// Shows every hidden column; a menu item with no key.
+    ShowAllColumns,
 }
 
 /// The key equivalent a menu item carries: the character `AppKit` matches
@@ -55,12 +59,18 @@ pub struct MenuKey {
     pub modifiers: Modifiers,
 }
 
+/// One string of a language's table.
+pub type Text = fn(&Strings) -> &'static str;
+
 /// One macOS key for a shared row.
 #[derive(Clone, Copy, Debug)]
 pub struct MacKey {
     /// The keys as the list shows them, or `None` for the shared row's own
     /// words: a gesture, or a key named the same on a Mac (Page Up, Esc).
     name: Option<&'static str>,
+    /// Words from the shell's tables in place of the shared ones: the name
+    /// of a macOS menu that does what a Windows menu does.
+    text: Option<Text>,
     /// The menu item the key triggers, if it is a menu command.
     menu: Option<MenuKey>,
 }
@@ -76,12 +86,22 @@ pub struct MacKeys {
 
 const SAME: MacKey = MacKey {
     name: None,
+    text: None,
     menu: None,
 };
 
 const fn named(name: &'static str) -> MacKey {
     MacKey {
         name: Some(name),
+        text: None,
+        menu: None,
+    }
+}
+
+const fn worded(text: Text) -> MacKey {
+    MacKey {
+        name: None,
+        text: Some(text),
         menu: None,
     }
 }
@@ -94,6 +114,7 @@ const fn menu(
 ) -> MacKey {
     MacKey {
         name: Some(name),
+        text: None,
         menu: Some(MenuKey {
             command,
             key,
@@ -177,10 +198,11 @@ pub const MAC_KEYS: [MacKeys; SHARED.len()] = [
     row("Click a column header", &[SAME]),
     row("Right-click a column header", &[SAME]),
     row("Click Row", &[SAME]),
-    // There is no More menu, and no column hiding yet.
+    // There is no More menu: the header and its menu sort, and the
+    // Columns menu hides and shows columns.
     row("More menu", &[]),
-    row("Right-click a column header", &[]),
-    row("More menu", &[]),
+    row("Right-click a column header", &[SAME]),
+    row("More menu", &[worded(|s| s.group_columns)]),
     row(
         "Ctrl+Tab",
         &[menu("⌃Tab", Command::NextTab, TAB_KEY, Modifiers::Control)],
@@ -252,9 +274,11 @@ impl Shortcut {
 
     #[must_use]
     pub fn keys(&self, strings: &Strings) -> &'static str {
-        self.key
-            .name
-            .unwrap_or_else(|| SHARED[self.shared].keys(strings))
+        match (self.key.name, self.key.text) {
+            (Some(name), _) => name,
+            (None, Some(text)) => text(strings),
+            (None, None) => SHARED[self.shared].keys(strings),
+        }
     }
 
     #[must_use]
@@ -368,7 +392,7 @@ mod tests {
     fn the_list_reads_in_all_three_languages() {
         for language in Language::ALL {
             let strings = strings_for(language);
-            assert_eq!(groups(strings).len(), 7, "{language:?}");
+            assert_eq!(groups(strings).len(), 8, "{language:?}");
             for entry in SHORTCUTS.iter() {
                 assert!(!entry.keys(strings).is_empty());
                 assert!(!entry.action(strings).is_empty());

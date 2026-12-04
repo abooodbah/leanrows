@@ -13,7 +13,6 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use leanrows_core::SortRequest;
 use leanrows_shell::ImmutableRowCache;
 use leanrows_shell::zoom::DEFAULT_ZOOM;
 use objc2::rc::Retained;
@@ -29,7 +28,10 @@ use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, column_title, f64_to_u64};
+use leanrows_shell::columns::ColumnView;
+use leanrows_shell::localization::english;
+
+use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, f64_to_u64};
 use crate::row_names::row_name;
 use crate::text::CellFont;
 use leanrows_shell::themes::{LIGHT, Rgb, ThemeColors};
@@ -63,8 +65,9 @@ pub struct GridState {
     /// A scroll moved to rows that were not cached: the last frame stays on
     /// screen until they are, or until [`ROWS_WAIT`] has passed.
     waiting_since: Option<Instant>,
-    /// The committed sort, for the header arrow.
-    sort: Option<SortRequest>,
+    /// The file's columns as the grid shows them: hidden columns, titles
+    /// and the sort arrow, by the shared rule.
+    view: ColumnView,
     /// The display row a find, go-to or click landed on, drawn highlighted.
     active_row: Option<u64>,
     palette: &'static ThemeColors,
@@ -236,7 +239,7 @@ impl GridView {
                 font,
                 scroller: None,
                 waiting_since: None,
-                sort: None,
+                view: ColumnView::EMPTY,
                 active_row: None,
                 palette: &LIGHT,
                 zoom: DEFAULT_ZOOM,
@@ -338,8 +341,8 @@ impl GridView {
         scroller.setDoubleValue(state.top / max_top);
     }
 
-    /// The file has `rows` rows and `data_columns` data columns so far.
-    pub fn set_shape(&self, rows: u64, data_columns: usize) {
+    /// The file has `rows` rows so far, shown through `view`.
+    pub fn set_view(&self, rows: u64, view: ColumnView) {
         let (_, body_height) = self.body_size();
         {
             let mut state = self.ivars().state.borrow_mut();
@@ -347,7 +350,9 @@ impl GridView {
                 .font
                 .as_ref()
                 .map_or((10.0, 3.0), |font| (font.ascent(), font.descent()));
-            state.geometry = Geometry::new(rows, data_columns, ascent, descent);
+            let shown = view.grid_columns().saturating_sub(1);
+            state.view = view;
+            state.geometry = Geometry::new(rows, shown, ascent, descent);
             state.top = state.geometry.clamp_top(state.top, body_height);
         }
         self.update_scroller();
@@ -381,8 +386,9 @@ impl GridView {
         }
     }
 
-    pub fn set_sort(&self, sort: Option<SortRequest>) {
-        self.ivars().state.borrow_mut().sort = sort;
+    /// Draws the header arrow for `sort`, the committed sort.
+    pub fn set_sort(&self, sort: Option<leanrows_core::SortRequest>) {
+        self.ivars().state.borrow_mut().view.sorted = sort;
         self.redraw_unless_waiting();
     }
 
@@ -411,15 +417,15 @@ impl GridView {
     /// Sets the zoom in percent: the cell font, and with it the row height.
     pub fn set_zoom(&self, zoom: u32) {
         let font = CellFont::system(FONT_SIZE * f64::from(zoom) / f64::from(DEFAULT_ZOOM));
-        let (rows, columns) = {
+        let (rows, view) = {
             let mut state = self.ivars().state.borrow_mut();
             if font.is_some() {
                 state.font = font;
                 state.zoom = zoom;
             }
-            (state.geometry.rows(), state.geometry.data_columns())
+            (state.geometry.rows(), state.view)
         };
-        self.set_shape(rows, columns);
+        self.set_view(rows, view);
         self.layout_scroller();
         self.setNeedsDisplay(true);
     }
@@ -500,18 +506,26 @@ impl GridView {
         NSArray::from_retained_slice(&elements)
     }
 
-    /// The tab-separated text of display row `row`, Row column first, as the
-    /// Windows app copies a row. `None` if the row is not cached.
-    #[must_use]
-    pub fn row_text(&self, row: u64) -> Option<String> {
+    /// The tab-separated text of display row `row`: the Row column, then
+    /// each shown column, as the Windows app copies a row.
+    ///
+    /// # Errors
+    ///
+    /// The message, in English, when the row is not cached or a shown
+    /// column is still loading.
+    pub fn row_text(&self, row: u64) -> Result<String, &'static str> {
         let state = self.ivars().state.borrow();
         if !state.cache.contains_row(row) {
-            return None;
+            return Err(english().copy_not_cached);
         }
-        let cells: Vec<&str> = (0..=state.geometry.data_columns())
-            .map(|column| state.cache.cell_utf8(row, column).unwrap_or_default())
-            .collect();
-        Some(cells.join("\t"))
+        let mut cells = Vec::new();
+        for file_column in state.view.shown() {
+            if file_column != 0 && state.cache.skipped().contains(file_column) {
+                return Err(english().copy_column_loading);
+            }
+            cells.push(state.cache.cell_utf8(row, file_column).unwrap_or_default());
+        }
+        Ok(cells.join("\t"))
     }
 
     /// A click in the header sorts by its column, or opens the sort menu for
@@ -536,11 +550,13 @@ impl GridView {
                     let row = rows.first + f64_to_u64(offset.floor());
                     (point.y >= row_height && row <= rows.last).then_some(row)
                 });
-            (
-                state.geometry.column_at(point.x, state.left),
-                in_header,
-                row,
-            )
+            // The click names the file column under it: hidden columns move
+            // the others left.
+            let column = state
+                .geometry
+                .column_at(point.x, state.left)
+                .and_then(|native| state.view.file_column(native));
+            (column, in_header, row)
         };
         if let Some(window) = self.window() {
             window.makeFirstResponder(Some(self));
@@ -641,7 +657,16 @@ impl GridView {
     #[must_use]
     pub fn cell_text(&self, row: u64, column: usize) -> Option<String> {
         let state = self.ivars().state.borrow();
-        state.cache.cell_utf8(row, column).map(str::to_owned)
+        state
+            .view
+            .cell_text(&state.cache, row, column)
+            .map(str::to_owned)
+    }
+
+    /// The title grid column `column` shows. Used by `--feature-test`.
+    #[must_use]
+    pub fn header_title(&self, column: usize) -> Option<String> {
+        self.ivars().state.borrow().view.title(column)
     }
 
     /// The middle of the header cell of grid column `column`, in window
@@ -866,10 +891,7 @@ impl GridView {
                 draw_clipped(
                     &context,
                     font,
-                    &match crate::sorting::header_arrow(state.sort, column) {
-                        Some(arrow) => format!("{} {arrow}", column_title(column)),
-                        None => column_title(column),
-                    },
+                    &state.view.header(column),
                     x,
                     0.0,
                     width,
@@ -902,7 +924,7 @@ impl GridView {
                     let Some((x, width)) = column_x(column) else {
                         continue;
                     };
-                    let Some(text) = state.cache.cell_utf8(row, column) else {
+                    let Some(text) = state.view.cell_text(&state.cache, row, column) else {
                         continue;
                     };
                     fill(

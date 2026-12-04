@@ -35,7 +35,7 @@ use crate::features::Walk;
 use crate::grid_view::{FrameRecord, GridView, elapsed_us};
 use crate::measure::Measurement;
 use crate::memory::{phys_footprint, trim_heap};
-use crate::menus::{TAB_TAG_BASE, add_item, command_for_tag};
+use crate::menus::{HIDE_TAG_BASE, TAB_TAG_BASE, add_item, command_for_tag};
 use crate::prefs::{Prefs, store, system_language_tag};
 use crate::settings_window::SettingsWindow;
 use crate::shortcuts::Command;
@@ -81,6 +81,9 @@ pub(crate) struct App {
     /// Where the settings are saved; `None` in the test modes.
     store: Option<Retained<NSUserDefaults>>,
     pub(crate) settings: Option<SettingsWindow>,
+    /// Match case in the Find menu, for every window, as the Windows
+    /// window's one Find box has one setting. Not saved, as on Windows.
+    pub(crate) match_case: bool,
 }
 
 /// Sort menu commands, in the order the Windows header menu lists them.
@@ -90,6 +93,9 @@ const SORT_NUMBERS_ASCENDING: isize = 2;
 const SORT_NUMBERS_DESCENDING: isize = 3;
 const SORT_SOURCE_ORDER: isize = 4;
 const SORT_CANCEL: isize = 5;
+/// The header menu's column commands, after the sort ones, as on Windows.
+pub(crate) const COLUMN_HIDE: isize = 6;
+pub(crate) const COLUMN_SHOW_ALL: isize = 7;
 const SORT_COMMANDS: isize = 8;
 
 #[allow(unsafe_code)]
@@ -97,7 +103,8 @@ mod delegate {
     use super::{AnyObject, MainThreadMarker, Retained, msg_send};
     use objc2::{MainThreadOnly, define_class};
     use objc2_app_kit::{
-        NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSWindowDelegate,
+        NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSMenu, NSMenuDelegate,
+        NSWindowDelegate,
     };
     use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
@@ -134,6 +141,16 @@ mod delegate {
             ) -> NSApplicationTerminateReply {
                 super::shut_down();
                 NSApplicationTerminateReply::TerminateNow
+            }
+        }
+
+        // SAFETY: each method's signature is the protocol's.
+        unsafe impl NSMenuDelegate for Delegate {
+            /// The Hide column submenu lists the key window's shown columns
+            /// each time it opens.
+            #[unsafe(method(menuNeedsUpdate:))]
+            fn menu_needs_update(&self, menu: &NSMenu) {
+                super::fill_hide_menu(menu);
             }
         }
 
@@ -238,7 +255,7 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
         Prefs::load,
     );
     set_current(prefs.language.resolve(&system_language_tag()));
-    crate::menus::install(mtm, &delegate, prefs.theme);
+    crate::menus::install(mtm, &delegate, prefs.theme, false);
 
     APP.with(|cell| {
         *cell.borrow_mut() = Some(App {
@@ -256,6 +273,7 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
             prefs,
             store,
             settings: None,
+            match_case: false,
         });
     });
 
@@ -379,13 +397,47 @@ fn find_from_field() {
     let previous = MainThreadMarker::new()
         .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
         .is_some_and(|event| event.modifierFlags().contains(NSEventModifierFlags::Shift));
-    with_key_doc(|doc| {
-        doc.find(if previous {
-            QueryDirection::Previous
-        } else {
-            QueryDirection::Next
-        });
+    find_in_key_doc(if previous {
+        QueryDirection::Previous
+    } else {
+        QueryDirection::Next
     });
+}
+
+/// Finds in the key window's file with the Match case setting.
+fn find_in_key_doc(direction: QueryDirection) {
+    let case_sensitive = with_app(|app| app.match_case).unwrap_or_default();
+    with_key_doc(|doc| doc.find(direction, case_sensitive));
+}
+
+/// Fills the Hide column submenu with the key window's shown columns; the
+/// last shown one cannot be hidden, as on Windows.
+fn fill_hide_menu(menu: &NSMenu) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    menu.removeAllItems();
+    let Some(target) = with_app(|app| app.delegate.clone()) else {
+        return;
+    };
+    let target: &AnyObject = &target;
+    let mut view = None;
+    with_key_doc(|doc| view = Some(doc.column_view()));
+    let Some(view) = view else {
+        return;
+    };
+    for (column, title) in view.hide_entries() {
+        let item = add_item(
+            mtm,
+            menu,
+            &title,
+            Some(sel!(menuCommand:)),
+            "",
+            Some(target),
+        );
+        item.setTag(HIDE_TAG_BASE + isize::try_from(column).unwrap_or(0));
+        item.setEnabled(view.can_hide(column));
+    }
 }
 
 fn drain_doc(id: u32) {
@@ -428,8 +480,9 @@ pub fn header_clicked(doc: u32, column: usize) {
     }
 }
 
-/// The sort menu for grid column `column`, as the Windows header menu.
-pub fn header_menu(_doc: u32, column: usize, event: &NSEvent, view: &GridView) {
+/// The header menu for file column `column`, as on Windows: the sorts,
+/// then Hide column and Show all columns.
+pub fn header_menu(doc: u32, column: usize, event: &NSEvent, view: &GridView) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -451,14 +504,38 @@ pub fn header_menu(_doc: u32, column: usize, event: &NSEvent, view: &GridView) {
         let item = add_item(mtm, &menu, title, Some(sel!(sortMenu:)), "", Some(target));
         item.setTag(base + command);
     }
+    menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+    let can_hide = with_doc(doc, |doc| doc.column_view().can_hide(column))
+        .flatten()
+        .unwrap_or_default();
+    menu.setAutoenablesItems(false);
+    for (title, command) in [
+        (text.menu_hide_column, COLUMN_HIDE),
+        (text.menu_show_all_columns, COLUMN_SHOW_ALL),
+    ] {
+        let item = add_item(mtm, &menu, title, Some(sel!(sortMenu:)), "", Some(target));
+        item.setTag(base + command);
+        item.setEnabled(command != COLUMN_HIDE || can_hide);
+    }
     let view: &NSView = view;
     NSMenu::popUpContextMenu_withEvent_forView(&menu, event, view);
+}
+
+/// Runs header menu command `command` for file column `column`, as a
+/// choice in that column's header menu does.
+pub(crate) fn header_menu_command(column: usize, command: isize) {
+    sort_command(isize::try_from(column).unwrap_or(0) * SORT_COMMANDS + command);
 }
 
 fn sort_command(tag: isize) {
     let column = usize::try_from(tag / SORT_COMMANDS).unwrap_or(0);
     let command = tag % SORT_COMMANDS;
     with_key_doc(|doc| {
+        match command {
+            COLUMN_HIDE => return doc.hide_column(column),
+            COLUMN_SHOW_ALL => return doc.show_all_columns(),
+            _ => {}
+        }
         let Some(column) = column.checked_sub(1) else {
             return;
         };
@@ -504,7 +581,10 @@ fn selected_index(sender: Option<&AnyObject>) -> Option<usize> {
 
 /// Runs the menu item or button with `tag`.
 pub(crate) fn run_tag(tag: isize) {
-    if (TAB_TAG_BASE + 1..=TAB_TAG_BASE + 8).contains(&tag) {
+    if tag > HIDE_TAG_BASE {
+        let column = usize::try_from(tag - HIDE_TAG_BASE).unwrap_or(0);
+        with_key_doc(|doc| doc.hide_column(column));
+    } else if (TAB_TAG_BASE + 1..=TAB_TAG_BASE + 8).contains(&tag) {
         select_tab(usize::try_from(tag - TAB_TAG_BASE - 1).unwrap_or(0));
     } else if let Some(command) = command_for_tag(tag) {
         run_command(command);
@@ -524,8 +604,15 @@ pub(crate) fn run_command(command: Command) {
         Command::Find => with_key_doc(|doc| {
             doc.window.makeFirstResponder(Some(&doc.find));
         }),
-        Command::FindNext => with_key_doc(|doc| doc.find(QueryDirection::Next)),
-        Command::FindPrevious => with_key_doc(|doc| doc.find(QueryDirection::Previous)),
+        Command::FindNext => find_in_key_doc(QueryDirection::Next),
+        Command::FindPrevious => find_in_key_doc(QueryDirection::Previous),
+        Command::MatchCase => {
+            let _ = with_app(|app| {
+                app.match_case = !app.match_case;
+                crate::menus::install(app.mtm, &app.delegate, app.prefs.theme, app.match_case);
+            });
+        }
+        Command::ShowAllColumns => with_key_doc(Doc::show_all_columns),
         Command::ZoomIn => change_zoom(1),
         Command::ZoomOut => change_zoom(-1),
         Command::ActualSize => change_zoom(0),
@@ -758,7 +845,7 @@ impl App {
             settings.set_theme(theme);
         }
         // The Window menu's theme item names the theme.
-        crate::menus::install(self.mtm, &self.delegate, theme);
+        crate::menus::install(self.mtm, &self.delegate, theme, self.match_case);
     }
 
     pub(crate) fn set_zoom(&mut self, zoom: u32) {
@@ -781,7 +868,7 @@ impl App {
         self.prefs.language = language;
         self.save_prefs();
         set_current(language.resolve(&system_language_tag()));
-        crate::menus::install(self.mtm, &self.delegate, self.prefs.theme);
+        crate::menus::install(self.mtm, &self.delegate, self.prefs.theme, self.match_case);
         for doc in &self.docs {
             doc.relabel();
         }

@@ -10,7 +10,10 @@ use leanrows_shell::localization::{fill, strings};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadOnly, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu,
+    NSMenuItem,
+};
 use objc2_foundation::{MainThreadMarker, NSString};
 
 use crate::shortcuts::{Command, MenuKey, Modifiers, menu_keys};
@@ -18,6 +21,9 @@ use leanrows_shell::themes::ThemeMode;
 
 /// Tags of the hidden Cmd+1 to Cmd+8 items: `TAB_TAG_BASE + n` selects tab n.
 pub const TAB_TAG_BASE: isize = 100;
+/// Tags of the Hide column submenu's items: `HIDE_TAG_BASE + n` hides data
+/// column n.
+pub const HIDE_TAG_BASE: isize = 1_000;
 
 /// The command a menu item with `tag` runs.
 #[must_use]
@@ -25,7 +31,7 @@ pub fn command_for_tag(tag: isize) -> Option<Command> {
     COMMANDS.get(usize::try_from(tag).ok()?).copied()
 }
 
-const COMMANDS: [Command; 16] = [
+const COMMANDS: [Command; 18] = [
     Command::Open,
     Command::Reload,
     Command::CopyRows,
@@ -42,6 +48,8 @@ const COMMANDS: [Command; 16] = [
     Command::CloseTab,
     Command::ChangeTheme,
     Command::Settings,
+    Command::MatchCase,
+    Command::ShowAllColumns,
 ];
 
 /// The tag of the menu item that runs `command`.
@@ -67,6 +75,7 @@ enum Group {
     File,
     Rows,
     Find,
+    Columns,
     Window,
 }
 
@@ -79,7 +88,10 @@ const fn group_of(command: Command) -> Group {
         | Command::ZoomIn
         | Command::ZoomOut
         | Command::ActualSize => Group::Rows,
-        Command::Find | Command::FindNext | Command::FindPrevious => Group::Find,
+        Command::Find | Command::FindNext | Command::FindPrevious | Command::MatchCase => {
+            Group::Find
+        }
+        Command::ShowAllColumns => Group::Columns,
         Command::NextTab | Command::PreviousTab | Command::LastTab | Command::ChangeTheme => {
             Group::Window
         }
@@ -105,6 +117,8 @@ fn title_of(command: Command, theme: ThemeMode) -> String {
         Command::CloseTab => plain(text.menu_close_tab),
         Command::ChangeTheme => fill(text.menu_theme, &[("theme", &theme.label())]),
         Command::Settings => plain(text.menu_settings),
+        Command::MatchCase => plain(text.menu_match_case),
+        Command::ShowAllColumns => plain(text.menu_show_all_columns),
     }
 }
 
@@ -124,20 +138,23 @@ const fn flags(modifiers: Modifiers) -> NSEventModifierFlags {
 }
 
 /// Builds the menu bar and puts it in place. `target` receives
-/// `menuCommand:` with each item's tag.
-pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode) {
+/// `menuCommand:` with each item's tag, and fills the Hide column submenu
+/// when it opens (`menuNeedsUpdate:`). `match_case` checks Match case.
+pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, match_case: bool) {
     let text = strings();
     let bar = NSMenu::new(mtm);
     let app_menu = submenu(mtm, &bar, "LeanRows");
     let file = submenu(mtm, &bar, text.group_file);
     let rows = submenu(mtm, &bar, text.group_rows);
     let find = submenu(mtm, &bar, text.group_find);
+    let columns = submenu(mtm, &bar, text.group_columns);
     let window = submenu(mtm, &bar, text.group_window);
     let menu_for = |group: Group| match group {
         Group::App => &app_menu,
         Group::File => &file,
         Group::Rows => &rows,
         Group::Find => &find,
+        Group::Columns => &columns,
         Group::Window => &window,
     };
 
@@ -162,6 +179,8 @@ pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode) {
             item.setAllowsKeyEquivalentWhenHidden(true);
         }
     }
+
+    add_case_and_column_items(mtm, target, theme, match_case, &find, &columns);
 
     // Cmd+1 to Cmd+8 select a tab by its place, as Ctrl+1 to Ctrl+8 on
     // Windows; the settings window lists them as one row.
@@ -200,6 +219,68 @@ pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode) {
     let application = NSApplication::sharedApplication(mtm);
     application.setWindowsMenu(Some(&window));
     application.setMainMenu(Some(&bar));
+}
+
+/// Match case at the end of the Find menu, and the Columns menu: Hide
+/// column, which lists the shown columns when it opens, and Show all
+/// columns.
+fn add_case_and_column_items(
+    mtm: MainThreadMarker,
+    target: &AnyObject,
+    theme: ThemeMode,
+    match_case: bool,
+    find: &NSMenu,
+    columns: &NSMenu,
+) {
+    let text = strings();
+    // Match case, as on Windows and GTK: a check mark, no key.
+    find.addItem(&NSMenuItem::separatorItem(mtm));
+    let case = add_item(
+        mtm,
+        find,
+        &title_of(Command::MatchCase, theme),
+        Some(sel!(menuCommand:)),
+        "",
+        Some(target),
+    );
+    case.setTag(tag_of(Command::MatchCase));
+    case.setState(if match_case {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
+
+    // Columns: Hide column lists the shown columns when it opens; Show all
+    // columns brings back every hidden one.
+    let hide = add_item(
+        mtm,
+        columns,
+        &plain(text.menu_hide_column_submenu),
+        None,
+        "",
+        None,
+    );
+    let hide_menu = NSMenu::initWithTitle(
+        NSMenu::alloc(mtm),
+        &NSString::from_str(&plain(text.menu_hide_column_submenu)),
+    );
+    hide_menu.setAutoenablesItems(false);
+    // SAFETY: the delegate is the app delegate, which lives as long as the
+    // app and answers `menuNeedsUpdate:`.
+    #[allow(unsafe_code)]
+    unsafe {
+        let () = objc2::msg_send![&hide_menu, setDelegate: target];
+    }
+    hide.setSubmenu(Some(&hide_menu));
+    let show = add_item(
+        mtm,
+        columns,
+        &title_of(Command::ShowAllColumns, theme),
+        Some(sel!(menuCommand:)),
+        "",
+        Some(target),
+    );
+    show.setTag(tag_of(Command::ShowAllColumns));
 }
 
 fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
