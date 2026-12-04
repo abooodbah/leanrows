@@ -24,7 +24,7 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use leanrows_shell::localization::english;
+use leanrows_shell::localization::{Language, english, strings_for};
 
 /// The longest one command may take to answer.
 const STEP_TIMEOUT: Duration = Duration::from_mins(1);
@@ -54,6 +54,9 @@ enum Answer {
     /// A 200 header with no length, then one byte a second until the
     /// window gives up.
     Drip,
+    /// A 200 header with no length, then 2 MiB at once, and then the
+    /// connection stays open for a minute.
+    Flood,
 }
 
 /// A fake GitHub on 127.0.0.1 that records every request.
@@ -153,6 +156,11 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Vec<Request>>, answers: &Mutex<Answ
                     break;
                 }
             }
+        }
+        Answer::Flood => {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
+            let _ = stream.write_all(&vec![b' '; 2 * 1024 * 1024]);
+            std::thread::sleep(Duration::from_mins(1));
         }
     }
 }
@@ -632,6 +640,22 @@ fn the_check_asks_once_a_day_only_when_on_and_shows_a_newer_release() -> Result<
     Ok(())
 }
 
+/// The notice's words follow a language switch from the panel, and back.
+fn assert_the_notice_follows_the_language(app: &mut App, newer: &str) -> Result<(), String> {
+    for (choice, language) in [("ja", Language::Japanese), ("en", Language::English)] {
+        app.run(&format!("choose language {choice}"), "choose")?;
+        let report = app.update()?;
+        assert_eq!(
+            text(&report, "notice_text"),
+            strings_for(language)
+                .update_available
+                .replace("{version}", newer),
+            "{choice}: {report}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
 fn the_tick_box_turns_the_check_on_and_off_and_drops_a_late_answer() -> Result<(), String> {
@@ -671,6 +695,7 @@ fn the_tick_box_turns_the_check_on_and_off_and_drops_a_late_answer() -> Result<(
     );
     assert_eq!(updates_value(&saved, "LastCheck"), Some(START.to_string()));
     assert!(saved.starts_with("[Other]\nKeep=1\n# kept\n"), "{saved}");
+    assert_the_notice_follows_the_language(&mut app, &newer)?;
 
     // Unticking hides the notice and forgets the version found.
     let report = app.run("update-click check", "update-click")?;
@@ -686,7 +711,9 @@ fn the_tick_box_turns_the_check_on_and_off_and_drops_a_late_answer() -> Result<(
 
     // A check turned off while its answer is on the way keeps nothing,
     // even when turned on again before the answer arrives.
-    scratch.set_store(store, "[Updates]\nCheck=true\n")?;
+    // The stored line is written with spaces, which a save would rewrite:
+    // opening the panel sets the tick box without saving anything.
+    scratch.set_store(store, "[Updates]\nCheck = true\n")?;
     server.answer_with(Answer::Drip);
     let mut app = App::start(
         &scratch.config(),
@@ -695,6 +722,8 @@ fn the_tick_box_turns_the_check_on_and_off_and_drops_a_late_answer() -> Result<(
     )?;
     app.until("the check to start", |report| flag(report, "started"))?;
     app.run("click settings", "click")?;
+    let saved = scratch.read_store(store);
+    assert!(saved.contains("\nCheck = true\n"), "{saved}");
     app.run("update-click check", "update-click")?;
     app.run("update-click check", "update-click")?;
     let started = Instant::now();
@@ -776,5 +805,89 @@ fn answers_that_are_not_a_newer_release_show_nothing() -> Result<(), String> {
             "{name}: one request, no redirect followed"
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn the_first_save_makes_the_store_folder_for_the_user_only() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_, newer) = versions();
+    let scratch = Scratch::new("folder")?;
+    let server = FakeGitHub::start()?;
+    server.answer_with(ok(&release(&newer)));
+    let store = "qa-folder";
+    let folder = scratch.config().join("leanrows-tests");
+    let mut app = App::start(&scratch.config(), &hooks(&server, START, store), &[])?;
+    let report = app.settled()?;
+    assert!(!flag(&report, "started"), "{report}");
+    assert!(!folder.exists(), "reading the values made no folder");
+    app.run("click settings", "click")?;
+    app.run("update-click check", "update-click")?;
+    let report = app.settled()?;
+    assert!(flag(&report, "answered"), "{report}");
+    assert_eq!(
+        updates_value(&scratch.read_store(store), "Check").as_deref(),
+        Some("true")
+    );
+    let mode = std::fs::metadata(&folder)
+        .map_err(|error| error.to_string())?
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    app.finish()
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn an_answer_that_does_not_end_is_dropped_at_the_read_limit() -> Result<(), String> {
+    let scratch = Scratch::new("flood")?;
+    let server = FakeGitHub::start()?;
+    server.answer_with(Answer::Flood);
+    let store = "qa-flood";
+    scratch.set_store(store, "[Updates]\nCheck=true\n")?;
+    let mut app = App::start(&scratch.config(), &hooks(&server, START, store), &[])?;
+    let started = Instant::now();
+    let report = app.settled()?;
+    assert!(
+        flag(&report, "started") && !flag(&report, "answered"),
+        "{report}"
+    );
+    assert_eq!(text(&report, "notice"), "", "{report}");
+    // Well before the 30 s deadline: reading stopped at the limit.
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    app.finish()
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn a_store_that_is_not_a_key_file_reads_as_off_and_is_never_written() -> Result<(), String> {
+    let (_, newer) = versions();
+    let scratch = Scratch::new("broken")?;
+    let server = FakeGitHub::start()?;
+    server.answer_with(ok(&release(&newer)));
+    let store = "qa-broken";
+    let broken = "Check=true
+this is not a key file
+";
+    scratch.set_store(store, broken)?;
+    let mut app = App::start(&scratch.config(), &hooks(&server, START, store), &[])?;
+    let report = app.settled()?;
+    assert!(
+        !flag(&report, "enabled") && !flag(&report, "started"),
+        "{report}"
+    );
+    app.run("click settings", "click")?;
+    // The tick cannot be saved, so the box shows the stored choice: off.
+    let report = app.run("update-click check", "update-click")?;
+    assert_eq!(text(&report, "check_box"), "off", "{report}");
+    assert!(!flag(&report, "started"), "{report}");
+    assert_eq!(scratch.read_store(store), broken);
+    app.finish()?;
+    assert_eq!(server.count(), 0);
     Ok(())
 }
