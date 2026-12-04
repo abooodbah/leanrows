@@ -29,13 +29,13 @@ use leanrows_shell::sorting::next_header_sort;
 use leanrows_shell::worker::{QueryDirection, Worker, WorkerEvent, WorkerResult, WorkerSortState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadOnly, sel};
+use objc2::{ClassType, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSPasteboard, NSPasteboardTypeString,
-    NSSearchField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSSearchField, NSText, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
     NSWindowTabbingMode,
 };
-use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::grid_view::GridView;
 use crate::status_words::{self, failed};
@@ -532,6 +532,26 @@ impl Doc {
         if let Some(choices) = sheet_choices(sheets, forward) {
             self.reopen(choices);
         }
+    }
+
+    /// Whether Next and Previous sheet would open another sheet: the file
+    /// is a workbook with more than one shown sheet, by the shared rule
+    /// that [`Doc::switch_sheet`] follows.
+    #[must_use]
+    pub fn can_switch_sheet(&self) -> bool {
+        self.latest
+            .as_ref()
+            .and_then(|event| event.sheets.as_deref())
+            .is_some_and(|sheets| sheets.adjacent(true).is_some())
+    }
+
+    /// Whether a text field of this window, Find or Go to row, has the
+    /// keyboard: its field editor is the first responder.
+    #[must_use]
+    pub fn text_field_has_keyboard(&self) -> bool {
+        self.window
+            .firstResponder()
+            .is_some_and(|responder| responder.isKindOfClass(NSText::class()))
     }
 
     /// The separator, encoding and sheets of the file as the worker last

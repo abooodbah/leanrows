@@ -663,6 +663,13 @@ impl GridView {
             .map(str::to_owned)
     }
 
+    /// How far the columns are scrolled to the left, in points. Used by
+    /// `--feature-test`.
+    #[must_use]
+    pub fn columns_offset(&self) -> f64 {
+        self.ivars().state.borrow().left
+    }
+
     /// The title grid column `column` shows. Used by `--feature-test`.
     #[must_use]
     pub fn header_title(&self, column: usize) -> Option<String> {
@@ -797,6 +804,7 @@ impl GridView {
         let command = event
             .modifierFlags()
             .contains(NSEventModifierFlags::Command);
+        let option = event.modifierFlags().contains(NSEventModifierFlags::Option);
         let (_, body_height) = self.body_size();
         let page = self
             .ivars()
@@ -815,6 +823,10 @@ impl GridView {
             PAGE_DOWN => self.scroll_rows(page),
             HOME => self.scroll_to_row(0),
             END => self.scroll_to_row(u64::MAX),
+            // ⌥← and ⌥→ are the sheet keys; they reach the rows when the
+            // menu bar's Previous and Next sheet are off.
+            LEFT if option => crate::app::sheet_key(false),
+            RIGHT if option => crate::app::sheet_key(true),
             LEFT => self.scroll_columns(-crate::geometry::DATA_COLUMN_WIDTH),
             RIGHT => self.scroll_columns(crate::geometry::DATA_COLUMN_WIDTH),
             _ => return false,

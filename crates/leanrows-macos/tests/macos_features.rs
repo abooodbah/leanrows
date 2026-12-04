@@ -4,6 +4,9 @@
 //! `.github/scripts/write_gtk_fixtures.py` writes: the cell in row `r` and
 //! field `c` (both from 0) is `r{r}_c{c}`. The walk:
 //!
+//! 0. presses Option-Right on that file, which has one sheet: nothing
+//!    opens, the columns stay where they are, and the File menu's Next
+//!    sheet is off; a plain Right arrow scrolls the columns;
 //! 1. presses Cmd+F, types `r500000_c7` and Return: the grid marks row
 //!    500000;
 //! 2. clicks the header of the first field: as text, ascending, the first row
@@ -161,7 +164,7 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     // The macOS list has 36 rows (`shortcuts::SHORTCUTS`): the shared rows
     // the app offers, once for each macOS key. The number is written out so
     // that a row added or dropped shows here.
-    check("settings_rows", "36")?;
+    check("settings_rows", "38")?;
     let japanese =
         leanrows_shell::localization::strings_for(leanrows_shell::localization::Language::Japanese);
     check("file_menu_title", japanese.group_file)?;
@@ -185,8 +188,23 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("choices_kept_on_reload", "true")?;
     // Next sheet moves the workbook from its first shown sheet to the
     // second.
+    // Option-Right and Option-Left open the next and previous sheet from
+    // the rows, as the File menu's items, whose key equivalents they are.
+    // On a file with one sheet they open nothing and the columns stay,
+    // though a plain Right arrow sent the same way scrolls them. In the
+    // find field the items are off, no menu item takes the key, so the
+    // field gets it, and no sheet opens.
+    check("one_sheet_key_kept", "true")?;
+    check("next_sheet_on_one_sheet", "false")?;
+    check("right_arrow_scrolled", "true")?;
+    check("sheet_menu_keys", "F703+524288 F702+524288")?;
+    check("next_sheet_on_workbook", "true")?;
     check("sheet_before_next", "1")?;
     check("sheet_after_next", "2")?;
+    check("sheet_after_previous", "1")?;
+    check("next_sheet_on_in_find", "false")?;
+    check("menu_took_key_in_find", "false")?;
+    check("sheet_kept_in_find", "1")?;
     if output.status.success() {
         Ok(())
     } else {
