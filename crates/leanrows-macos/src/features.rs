@@ -67,6 +67,8 @@ pub struct Walk {
     started: Option<Instant>,
     /// Cmd+F put the keyboard in the find field.
     pub find_focused: Option<bool>,
+    /// The status strip once the first file is indexed.
+    pub status_after_load: Option<String>,
     /// The display row the find landed on.
     pub find_row: Option<u64>,
     pub find_us: Option<u64>,
@@ -131,6 +133,7 @@ impl Walk {
         format!(
             concat!(
                 "{{\"schema\":\"leanrows.macos-features\",",
+                "\"status_after_load\":{},",
                 "\"find_focused\":{},\"find_row\":{},\"find_us\":{},",
                 "\"ascending_first\":{},\"descending_first\":{},",
                 "\"go_to_row_number\":{},",
@@ -140,6 +143,7 @@ impl Walk {
                 "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
                 "\"error\":{}}}"
             ),
+            json_text(self.status_after_load.as_deref()),
             json_number(self.find_focused),
             json_number(self.find_row),
             json_number(self.find_us),
@@ -171,6 +175,7 @@ impl App {
         };
         match self.walk.stage {
             Stage::Loading if doc.scan_complete && doc.rows > 0 => {
+                self.walk.status_after_load = Some(doc.status_text());
                 self.begin(Stage::Finding);
                 later(find_by_keyboard);
             }
@@ -494,6 +499,7 @@ mod tests {
             walk.to_json(),
             concat!(
                 "{\"schema\":\"leanrows.macos-features\",",
+                "\"status_after_load\":null,",
                 "\"find_focused\":null,\"find_row\":500000,\"find_us\":null,",
                 "\"ascending_first\":\"r0_c1\",\"descending_first\":null,",
                 "\"go_to_row_number\":null,",

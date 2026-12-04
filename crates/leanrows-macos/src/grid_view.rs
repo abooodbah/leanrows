@@ -32,7 +32,7 @@ use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSS
 use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, column_title, f64_to_u64};
 use crate::row_names::row_name;
 use crate::text::CellFont;
-use crate::theme::{EffectiveTheme, Palette, Rgb};
+use leanrows_shell::themes::{LIGHT, Rgb, ThemeColors};
 
 /// The size of the grid's text at 100% zoom, in points.
 const FONT_SIZE: f64 = 13.0;
@@ -67,7 +67,7 @@ pub struct GridState {
     sort: Option<SortRequest>,
     /// The display row a find, go-to or click landed on, drawn highlighted.
     active_row: Option<u64>,
-    palette: Palette,
+    palette: &'static ThemeColors,
     /// The zoom in percent; the cell font is `FONT_SIZE` scaled by it.
     zoom: u32,
     /// What `VoiceOver` calls the grid: the file's name.
@@ -238,7 +238,7 @@ impl GridView {
                 waiting_since: None,
                 sort: None,
                 active_row: None,
-                palette: Palette::for_theme(EffectiveTheme::Light),
+                palette: &LIGHT,
                 zoom: DEFAULT_ZOOM,
                 label: String::new(),
             }),
@@ -396,8 +396,8 @@ impl GridView {
         }
     }
 
-    /// Draws in `palette`.
-    pub fn set_palette(&self, palette: Palette) {
+    /// Draws in `palette`, one of the shared themes' colours.
+    pub fn set_palette(&self, palette: &'static ThemeColors) {
         self.ivars().state.borrow_mut().palette = palette;
         self.setNeedsDisplay(true);
     }
@@ -619,9 +619,9 @@ impl GridView {
                 unsafe {
                     rep.getPixel_atX_y(std::ptr::NonNull::from(&mut pixel).cast(), x, y);
                 }
-                let distance = pixel[0].abs_diff(usize::from(surface.0))
-                    + pixel[1].abs_diff(usize::from(surface.1))
-                    + pixel[2].abs_diff(usize::from(surface.2));
+                let distance = pixel[0].abs_diff(usize::from(surface.red))
+                    + pixel[1].abs_diff(usize::from(surface.green))
+                    + pixel[2].abs_diff(usize::from(surface.blue));
                 if distance > INK_DISTANCE {
                     dark += 1;
                 }
@@ -968,8 +968,14 @@ fn draw_clipped(
 const INK_DISTANCE: usize = 192;
 
 fn fill(ctx: Option<&CGContext>, colour: Rgb) {
-    let [red, green, blue] = colour.unit();
-    CGContext::set_rgb_fill_color(ctx, red, green, blue, 1.0);
+    let unit = |channel: u8| f64::from(channel) / 255.0;
+    CGContext::set_rgb_fill_color(
+        ctx,
+        unit(colour.red),
+        unit(colour.green),
+        unit(colour.blue),
+        1.0,
+    );
 }
 
 /// The file paths a drag carries, if any.

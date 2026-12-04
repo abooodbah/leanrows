@@ -15,7 +15,7 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2_foundation::{NSBundle, NSLocale, NSString, NSUserDefaults};
 
-use crate::theme::ThemeMode;
+use leanrows_shell::themes::ThemeMode;
 
 /// The bundle identifier, as in the app's `Info.plist`.
 pub const BUNDLE_IDENTIFIER: &str = "io.github.abooodbah.LeanRows";
@@ -58,7 +58,7 @@ impl Prefs {
             .filter(|zoom| *zoom > 0)
             .map_or(DEFAULT_ZOOM, normalize_zoom);
         Self {
-            theme: ThemeMode::parse(&text(THEME_KEY)),
+            theme: ThemeMode::parse(&text(THEME_KEY)).unwrap_or_default(),
             language: LanguageSetting::parse(&text(LANGUAGE_KEY)),
             zoom,
         }
@@ -114,8 +114,8 @@ pub fn system_language_tag() -> String {
 #[cfg(test)]
 mod tests {
     use super::Prefs;
-    use crate::theme::ThemeMode;
     use leanrows_shell::localization::LanguageSetting;
+    use leanrows_shell::themes::ThemeMode;
     use objc2::AnyThread;
     use objc2_foundation::{NSString, NSUserDefaults};
 

@@ -18,7 +18,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize, NSSt
 use crate::menus::plain;
 use crate::prefs::Prefs;
 use crate::shortcuts::{SHORTCUTS, groups};
-use crate::theme::ThemeMode;
+use leanrows_shell::themes::ThemeMode;
 
 const WIDTH: f64 = 520.0;
 const HEIGHT: f64 = 600.0;

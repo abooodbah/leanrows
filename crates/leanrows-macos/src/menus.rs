@@ -14,7 +14,7 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSString};
 
 use crate::shortcuts::{Command, MenuKey, Modifiers, menu_keys};
-use crate::theme::ThemeMode;
+use leanrows_shell::themes::ThemeMode;
 
 /// Tags of the hidden Cmd+1 to Cmd+8 items: `TAB_TAG_BASE + n` selects tab n.
 pub const TAB_TAG_BASE: isize = 100;

@@ -11,13 +11,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatch2::DispatchQueue;
 use leanrows_core::{SortPhase, SortRequest};
+use leanrows_shell::columns::HiddenColumns;
 use leanrows_shell::document_engine::CellEncoding;
-use leanrows_shell::localization::{fill, strings, translate_message};
-use leanrows_shell::platform::portable_platform;
-use leanrows_shell::worker::{
-    QueryDirection, Worker, WorkerEvent, WorkerQueryPhase, WorkerQueryState, WorkerResult,
-    WorkerSortState,
+use leanrows_shell::find::{
+    ActiveFind, MAX_COPY_BYTES, MAX_FIND_UTF16_UNITS, RevealedMatch, find_requested,
+    parse_one_based_row, query_match_to_reveal, query_mode_description,
 };
+use leanrows_shell::localization::{english, fill, strings, translate_message};
+use leanrows_shell::platform::portable_platform;
+use leanrows_shell::sorting::next_header_sort;
+use leanrows_shell::status::worker_status;
+use leanrows_shell::worker::{QueryDirection, Worker, WorkerEvent, WorkerResult, WorkerSortState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, sel};
@@ -64,17 +68,18 @@ pub struct Doc {
     pub scan_complete: bool,
     pub woken: Arc<AtomicBool>,
     pub sort: Option<WorkerSortState>,
-    pub query: Option<WorkerQueryState>,
-    pub query_serial: Option<u64>,
-    /// The text of the running query: the same text moves through its
+    /// The search this window runs: the same text moves through its
     /// matches, a new text starts a new search.
-    pub query_text: Option<String>,
+    pub active_find: Option<ActiveFind>,
+    /// The find match last scrolled to. Every event repeats the current
+    /// match; it is revealed only when it changes, as on Windows.
+    revealed: Option<RevealedMatch>,
+    /// Hidden data columns: none yet on macOS. The status strip names them.
+    pub hidden: HiddenColumns,
+    /// The latest worker event, for the status strip in another language.
+    latest: Option<WorkerEvent>,
     /// The display row the last find or go-to landed on.
     pub active_row: Option<u64>,
-    /// The find match last scrolled to: query serial, hit and display row.
-    /// Every event repeats the current match; it is revealed only when it
-    /// changes, as on Windows.
-    revealed_match: Option<(u64, u64, u64)>,
     pub last_error: Option<String>,
 }
 
@@ -216,11 +221,11 @@ impl Doc {
             scan_complete: false,
             woken: Arc::new(AtomicBool::new(false)),
             sort: None,
-            query: None,
-            query_serial: None,
-            query_text: None,
+            active_find: None,
+            revealed: None,
+            hidden: HiddenColumns::NONE,
+            latest: None,
             active_row: None,
-            revealed_match: None,
             last_error: None,
         }
     }
@@ -254,11 +259,11 @@ impl Doc {
         self.data_columns = 0;
         self.scan_complete = false;
         self.sort = None;
-        self.query = None;
-        self.query_serial = None;
-        self.query_text = None;
+        self.active_find = None;
+        self.revealed = None;
+        self.hidden = HiddenColumns::NONE;
+        self.latest = None;
         self.active_row = None;
-        self.revealed_match = None;
         self.grid.set_shape(0, 0);
         self.grid.set_cache(Arc::default());
         self.grid.set_sort(None);
@@ -277,16 +282,22 @@ impl Doc {
         self.status.setStringValue(&NSString::from_str(text));
     }
 
-    /// Applies one worker event. Stale events are ignored.
-    pub fn apply(&mut self, event: &WorkerEvent) -> EventOutcome {
+    /// Applies one worker event and keeps it as the latest. Stale events
+    /// are ignored.
+    pub fn apply(&mut self, event: WorkerEvent) -> EventOutcome {
         let mut outcome = EventOutcome::default();
         if event.serial != self.serial {
             return outcome;
         }
+        // The status strip says what the Windows and GTK strips say.
+        self.set_status(&worker_status(
+            &event,
+            self.active_find.as_ref(),
+            self.hidden,
+        ));
         if let WorkerResult::Failed { message } = &event.result {
-            let text = translate_message(message);
-            self.set_status(&text);
-            self.last_error = Some(text);
+            self.last_error = Some(translate_message(message));
+            self.latest = Some(event);
             outcome.failed = true;
             return outcome;
         }
@@ -308,46 +319,25 @@ impl Doc {
         if let Some(sort) = &event.sort {
             self.apply_sort(sort.clone());
         }
-        if let Some(query) = &event.query {
-            self.apply_query(query.clone());
-        }
         // A go-to answer is sent once; the current find match is repeated
         // in every event and revealed only when it changes.
         if let Some(rank) = event.reveal_rank {
             self.reveal(rank);
         }
-        if let Some(found) = self.match_to_reveal(event)
-            && self.revealed_match != Some(found)
+        if let Some(found) = query_match_to_reveal(&event, self.active_find.as_ref())
+            && self.revealed != Some(found)
         {
-            self.revealed_match = Some(found);
-            self.reveal(found.2);
+            self.revealed = Some(found);
+            self.reveal(found.absolute_row);
         }
-        if self.sort.is_none() && self.query.is_none() {
-            self.set_status(&self.rows_status());
-        }
+        self.latest = Some(event);
         outcome
     }
 
-    fn rows_status(&self) -> String {
-        let text = fill(strings().status_rows, &[("rows", &self.rows)]);
-        if self.scan_complete {
-            text
-        } else {
-            format!("{text} \u{00B7} {}", strings().phase_indexing)
-        }
-    }
-
-    /// The current find match, if this event shows one for the running
-    /// query, as the Windows app's `query_match_to_reveal`.
-    fn match_to_reveal(&self, event: &WorkerEvent) -> Option<(u64, u64, u64)> {
-        let query = event.query.as_ref()?;
-        if Some(query.query_serial) != self.query_serial
-            || query.phase != WorkerQueryPhase::MatchReady
-        {
-            return None;
-        }
-        let row = event.query_rank.or(query.active_row)?;
-        Some((query.query_serial, query.active_hit_index?, row))
+    /// The status strip's text now.
+    #[must_use]
+    pub fn status_text(&self) -> String {
+        self.status.stringValue().to_string()
     }
 
     fn apply_sort(&mut self, sort: WorkerSortState) {
@@ -356,48 +346,12 @@ impl Doc {
         let previous = self.sort.as_ref().and_then(|sort| sort.committed);
         if sort.phase == SortPhase::Complete && sort.committed != previous {
             self.active_row = None;
-            self.revealed_match = None;
+            self.revealed = None;
             self.grid.set_active_row(None);
             self.grid.scroll_to_row(0);
         }
-        let text = if let Some(error) = &sort.error {
-            translate_message(error)
-        } else {
-            match sort.phase {
-                SortPhase::Complete if sort.committed.is_none() => {
-                    strings().sort_source_order.to_owned()
-                }
-                SortPhase::Complete => strings().sort_ready.to_owned(),
-                SortPhase::Cancelled => strings().sort_cancelled.to_owned(),
-                SortPhase::Extracting => strings().sort_phase_extracting.to_owned(),
-                SortPhase::SortingRuns => strings().sort_phase_sorting_runs.to_owned(),
-                SortPhase::Merging => strings().sort_phase_merging.to_owned(),
-                SortPhase::BuildingInverse => strings().sort_phase_building_inverse.to_owned(),
-            }
-        };
         self.grid.set_sort(sort.committed);
-        self.set_status(&text);
         self.sort = Some(sort);
-    }
-
-    fn apply_query(&mut self, query: WorkerQueryState) {
-        if Some(query.query_serial) != self.query_serial {
-            return;
-        }
-        let text = if query.message.is_empty() {
-            match query.phase {
-                WorkerQueryPhase::Searching => strings().find_phase_searching,
-                WorkerQueryPhase::MatchReady => strings().find_phase_match_ready,
-                WorkerQueryPhase::Complete => strings().find_phase_complete,
-                WorkerQueryPhase::QuotaExceeded => strings().find_phase_quota,
-                WorkerQueryPhase::Failed => strings().find_phase_failed,
-            }
-            .to_owned()
-        } else {
-            translate_message(&query.message)
-        };
-        self.set_status(&text);
-        self.query = Some(query);
     }
 
     /// Shows display row `rank` at the top and marks it.
@@ -440,7 +394,7 @@ impl Doc {
             .sort
             .as_ref()
             .and_then(|sort| sort.request.or(sort.committed));
-        if let Some(request) = crate::sorting::next_header_sort(current, column) {
+        if let Some(request) = next_header_sort(current, column) {
             self.request_sort(Some(request));
         }
     }
@@ -473,13 +427,23 @@ impl Doc {
     /// Copies the active row to the clipboard as tab-separated text.
     pub fn copy_active_row(&self) {
         let Some(row) = self.active_row else {
-            self.set_status(strings().copy_range);
+            self.set_status(&failed(strings().status_copy_failed, &english().copy_range));
             return;
         };
         let Some(text) = self.grid.row_text(row) else {
-            self.set_status(strings().copy_not_cached);
+            self.set_status(&failed(
+                strings().status_copy_failed,
+                &english().copy_not_cached,
+            ));
             return;
         };
+        if text.len() > MAX_COPY_BYTES {
+            self.set_status(&failed(
+                strings().status_copy_failed,
+                &english().copy_too_large,
+            ));
+            return;
+        }
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard.clearContents();
         // SAFETY: an AppKit constant naming plain text.
@@ -508,8 +472,12 @@ impl Doc {
             .setPlaceholderString(Some(&NSString::from_str(strings().find_cue)));
         self.goto
             .setPlaceholderString(Some(&NSString::from_str(&field_cue(strings().goto_label))));
-        if self.sort.is_none() && self.query.is_none() && self.path.is_some() {
-            self.set_status(&self.rows_status());
+        if let Some(event) = &self.latest {
+            self.set_status(&worker_status(
+                event,
+                self.active_find.as_ref(),
+                self.hidden,
+            ));
         }
     }
 
@@ -520,75 +488,111 @@ impl Doc {
     }
 
     /// Starts a new search for the find field's text, or moves to the next
-    /// or previous match of the current one.
+    /// or previous match of the current one, with the shared limits and
+    /// status words.
     pub fn find(&mut self, direction: QueryDirection) {
-        let text = self.find.stringValue().to_string();
-        if text.is_empty() {
-            self.set_status(strings().find_empty);
-            return;
-        }
-        let Some(worker) = &self.worker else {
-            self.set_status(strings().find_no_document);
-            return;
+        let template = match direction {
+            QueryDirection::Next => strings().status_find_next_failed,
+            QueryDirection::Previous => strings().status_find_previous_failed,
         };
-        if self.query_text.as_deref() == Some(text.as_str())
-            && let Some(query_serial) = self.query_serial
-        {
-            if !worker.navigate_query(self.serial, query_serial, direction) {
-                self.set_status(strings().search_navigation_failed);
-            }
-            return;
-        }
-        match worker.start_query(self.serial, text.clone().into_bytes(), false) {
-            Some(serial) => {
-                self.query_serial = Some(serial);
-                self.query_text = Some(text);
-                self.set_status(strings().search_searching);
-            }
-            None => self.set_status(strings().search_could_not_start),
+        match self.start_or_navigate_find(direction) {
+            Ok(status) => self.set_status(&status),
+            Err(error) => self.set_status(&failed(template, &error)),
         }
     }
 
-    /// Goes to the row the go-to field names, counted from 1 as the Row
-    /// column shows. In a sorted view that is the file's row, as on Windows.
-    pub fn go_to(&mut self) {
-        let text = self.goto.stringValue().to_string();
-        let text = text.trim();
-        let message = if text.is_empty() {
-            Some(strings().goto_empty)
-        } else if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-            Some(strings().goto_digits)
-        } else {
-            match text.parse::<u64>() {
-                Ok(0) => Some(strings().goto_zero),
-                Ok(row) if row > self.rows => Some(strings().goto_too_large),
-                Ok(row) => {
-                    let sorted = self
-                        .sort
-                        .as_ref()
-                        .is_some_and(|sort| sort.committed.is_some());
-                    if sorted {
-                        if let Some(worker) = &self.worker
-                            && !worker.request_source_row(self.serial, row - 1)
-                        {
-                            Some(strings().status_goto_failed)
-                        } else {
-                            None
-                        }
-                    } else {
-                        self.reveal(row - 1);
-                        None
-                    }
-                }
-                Err(_) => Some(strings().goto_too_large),
+    fn start_or_navigate_find(&mut self, direction: QueryDirection) -> Result<String, String> {
+        let text = self.find.stringValue().to_string();
+        if text.is_empty() {
+            return Err(english().find_empty.to_owned());
+        }
+        if text.encode_utf16().count() >= MAX_FIND_UTF16_UNITS {
+            return Err(english().find_too_long.to_owned());
+        }
+        let needle = text.into_bytes();
+        let case_sensitive = false;
+        let worker = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| english().find_no_document.to_owned())?;
+        if let Some(active) = self
+            .active_find
+            .as_ref()
+            .filter(|active| active.needle == needle && active.case_sensitive == case_sensitive)
+        {
+            if !worker.navigate_query(self.serial, active.query_serial, direction) {
+                return Err("the query navigation request was rejected".to_owned());
             }
-        };
-        if let Some(message) = message {
-            self.set_status(message);
-        } else {
-            self.window.makeFirstResponder(Some(&self.grid));
+            self.revealed = None;
+            return Ok(find_requested(direction, case_sensitive));
+        }
+        let query_serial = worker
+            .start_query(self.serial, needle.clone(), case_sensitive)
+            .ok_or("the document search request was rejected")?;
+        self.active_find = Some(ActiveFind {
+            query_serial,
+            needle,
+            case_sensitive,
+        });
+        self.revealed = None;
+        Ok(fill(
+            strings().find_started,
+            &[("mode", &query_mode_description(case_sensitive))],
+        ))
+    }
+
+    /// Goes to the row the go-to field names, counted from 1 as the Row
+    /// column shows, by the shared row number rule. In a sorted view that
+    /// is the file's row, as on Windows.
+    pub fn go_to(&mut self) {
+        match self.go_to_row() {
+            Ok(()) => {
+                self.window.makeFirstResponder(Some(&self.grid));
+            }
+            Err(message) => self.set_status(&message),
         }
     }
+
+    fn go_to_row(&mut self) -> Result<(), String> {
+        let text = self.goto.stringValue().to_string();
+        let units: Vec<u16> = text.trim().encode_utf16().collect();
+        let row = parse_one_based_row(&units).map_err(String::from)?;
+        if row >= self.rows {
+            return Err(fill(
+                strings().status_row_not_indexed,
+                &[("row", &row.saturating_add(1)), ("total", &self.rows)],
+            ));
+        }
+        let sorted = self
+            .sort
+            .as_ref()
+            .is_some_and(|sort| sort.committed.is_some());
+        if !sorted {
+            self.reveal(row);
+            return Ok(());
+        }
+        let worker = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| english().find_no_document.to_owned())?;
+        if worker.request_source_row(self.serial, row) {
+            Ok(())
+        } else {
+            Err(failed(
+                strings().status_goto_failed,
+                &"the go-to request was rejected",
+            ))
+        }
+    }
+}
+
+/// A failure template filled with the translated error, as the shared
+/// status strip fills its own.
+fn failed(template: &str, error: &dyn std::fmt::Display) -> String {
+    fill(
+        template,
+        &[("error", &translate_message(&error.to_string()))],
+    )
 }
 
 /// A Windows field label as a placeholder: without the access-key
