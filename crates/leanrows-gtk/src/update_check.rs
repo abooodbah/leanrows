@@ -88,10 +88,9 @@ pub struct LaunchPlan {
 
 /// The plan for a launch. `smoke_test` is a smoke or measure launch, which
 /// never checks; `test_mode` is any other test launch (`--tabs-test` and
-/// the like), which checks only against a test address. GitHub is the
-/// address only for a launch with no test mode and no hook at all, so a
-/// test launch has no way to reach it even if the shared rules allowed a
-/// check.
+/// the like), which checks only against a test address. The shared rules
+/// let a launch check without a test address only when it has no test mode
+/// and no hook at all, so that is the only launch that asks GitHub.
 #[must_use]
 pub fn launch_plan(smoke_test: bool, test_mode: bool, hooks: &UpdateHooks) -> LaunchPlan {
     let rules = rules_for_launch(
@@ -102,7 +101,7 @@ pub fn launch_plan(smoke_test: bool, test_mode: bool, hooks: &UpdateHooks) -> La
     );
     let endpoint = match (&hooks.url, rules.may_check) {
         (Some(url), true) => Some(Endpoint::Local(url.clone())),
-        (None, true) if !smoke_test && !test_mode && !hooks.given => Some(Endpoint::GitHub),
+        (None, true) => Some(Endpoint::GitHub),
         _ => None,
     };
     LaunchPlan { rules, endpoint }

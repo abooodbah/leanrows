@@ -4,9 +4,9 @@
 //! shared `leanrows_shell::update::Session`; the request's bytes, the
 //! answer's reading and the stored values are `update_check`.
 //!
-//! - Nothing is read or sent at launch. The store is read once the first
-//!   table or screen is drawn, and a request starts only when the check is
-//!   on and due.
+//! - Nothing is read or sent at launch. The store is read once the
+//!   window's first frame is drawn (or the settings panel is first built),
+//!   and a request starts only when the check is on and due.
 //! - The request has one deadline, `TIMEOUT_SECONDS` from its start; at the
 //!   deadline it is cancelled.
 //! - In a test mode the release page button reports the address it would
@@ -156,11 +156,11 @@ pub(super) struct UpdateState {
     clock: Option<i64>,
     /// A test mode reports the release page instead of opening it.
     test_mode: bool,
-    /// Made, reading the store, when the first table or screen is drawn
-    /// or the settings panel is first built, whichever comes first.
+    /// Made, reading the store, when the window's first frame is drawn or
+    /// the settings panel is first built, whichever comes first.
     session: RefCell<Option<Session>>,
     store: RefCell<FileStore>,
-    /// The first table or screen was drawn, so the check was decided.
+    /// The first frame was drawn, so the check was decided.
     decided: Cell<bool>,
     /// A request started, and it ended (an answer, an error or the
     /// deadline).
@@ -235,7 +235,7 @@ impl UpdateState {
 }
 
 impl Shell {
-    /// The first table or screen was drawn: read the store and start the
+    /// The window's first frame was drawn: read the store and start the
     /// check if it is on and due. Runs once.
     pub(super) fn update_page_shown(self: &Rc<Self>) {
         let state = &self.update;
@@ -244,7 +244,6 @@ impl Shell {
         }
         let now = state.now();
         let start = state.with_session(|session, store| session.page_shown(now, store));
-        self.sync_update_check();
         if let Some(generation) = start {
             self.start_update_check(generation);
         }
@@ -389,7 +388,7 @@ impl Shell {
                     .notice
                     .borrow()
                     .clone()
-                    .filter(|bar| bar.root.is_visible());
+                    .filter(|bar| bar.root.is_drawable());
                 let panel = self.settings.panel.borrow().clone();
                 match (argument, bar, panel) {
                     ("open", Some(bar), _) => bar.open.emit_clicked(),
@@ -417,10 +416,11 @@ impl Shell {
         let state = &self.update;
         let notice = state.notice();
         let bar = state.notice.borrow().clone();
-        let bar_visible = bar.as_ref().is_some_and(|bar| bar.root.is_visible());
+        // Drawable: shown and placed in the window.
+        let bar_visible = bar.as_ref().is_some_and(|bar| bar.root.is_drawable());
         let button_visible = |pick: fn(&NoticeBar) -> &gtk4::Button| {
             bar.as_ref()
-                .is_some_and(|bar| bar_visible && pick(bar).is_visible())
+                .is_some_and(|bar| bar_visible && pick(bar).is_drawable())
         };
         let panel = self.settings.panel.borrow().clone();
         let check_box = panel.as_ref().map_or("none", |panel| {
@@ -490,14 +490,11 @@ async fn fetch(connection: Connection) -> Option<Vec<u8>> {
         .await
         .ok()?;
     let request = request_text(&connection).into_bytes();
-    match stream
+    stream
         .output_stream()
         .write_all_future(request, glib::Priority::DEFAULT)
         .await
-    {
-        Ok((_, _, None)) => {}
-        _ => return None,
-    }
+        .ok()?;
     let input = stream.input_stream();
     let mut answer = Vec::new();
     loop {

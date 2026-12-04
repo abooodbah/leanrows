@@ -247,8 +247,8 @@ The GTK window uses the same `Session` and rules
   `Dismissed` (a version). Each is written alone, keeping every other line
   of the file. A file that is not a key file reads as off and is never
   written over. Nothing is read at launch: the values are read when the
-  welcome screen or the first rows are drawn, or when the settings panel is
-  first opened.
+  window's first frame is drawn (the welcome screen, or a file opening), or
+  when the settings panel is first opened.
 - `--update-check-store=NAME` keeps the values in
   `$XDG_CONFIG_HOME/leanrows-tests/NAME.ini`, never in the reader's own
   folder. The name follows the Windows rule. LeanDoc's Linux hook takes a

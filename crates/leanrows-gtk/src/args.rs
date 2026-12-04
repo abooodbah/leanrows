@@ -42,6 +42,20 @@ pub struct Arguments {
     pub update: UpdateHooks,
 }
 
+impl Arguments {
+    /// Whether the launch runs as its own instance rather than handing its
+    /// files to a window already open: every test mode but the handover
+    /// test, and any launch with an update check hook, so a hook never
+    /// reaches the reader's window.
+    #[must_use]
+    pub fn runs_alone(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
+        ) || self.update.given
+    }
+}
+
 /// A command line the shell cannot read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsageError;
@@ -222,5 +236,19 @@ mod tests {
         assert!(named.is_ok_and(|parsed| !parsed.update.given
             && parsed.paths == [PathBuf::from("--update-check-now=5")]));
         assert!(parse(&["rows.csv"]).is_ok_and(|parsed| !parsed.update.given));
+    }
+
+    #[test]
+    fn test_modes_and_hooked_launches_run_alone_and_the_handover_test_does_not() {
+        let alone = |arguments: &[&str]| parse(arguments).is_ok_and(|parsed| parsed.runs_alone());
+        assert!(!alone(&[]));
+        assert!(!alone(&["rows.csv"]));
+        assert!(!alone(&["--handover-test"]));
+        assert!(alone(&["--document-smoke-test", "rows.csv"]));
+        assert!(alone(&["--measure-test", "rows.csv"]));
+        assert!(alone(&["--accessibility-test", "rows.csv"]));
+        assert!(alone(&["--tabs-test"]));
+        assert!(alone(&["--update-check-store=qa"]));
+        assert!(alone(&["--update-check-now=5", "rows.csv"]));
     }
 }

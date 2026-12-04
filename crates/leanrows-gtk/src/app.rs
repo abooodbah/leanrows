@@ -94,11 +94,7 @@ pub fn run() -> ExitCode {
     let settings = SettingsState::load();
 
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
-    if matches!(
-        arguments.mode,
-        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
-    ) || arguments.update.given
-    {
+    if arguments.runs_alone() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = gtk4::Application::new(Some(APPLICATION_ID), flags);
@@ -1143,16 +1139,9 @@ impl Shell {
     fn after_paint(self: &Rc<Self>) {
         self.ensure_viewport();
         self.painted_since_change.set(true);
-        // The update check may start once the welcome screen or the first
-        // rows are drawn.
-        let shown = {
-            let tabs = self.tabs.borrow();
-            let active = tabs.active();
-            active.path.is_none() || active.latest.is_some()
-        };
-        if shown {
-            self.update_page_shown();
-        }
+        // The update check may start once the window's first frame is
+        // drawn.
+        self.update_page_shown();
         let Some(grid) = self.grid() else {
             return;
         };
