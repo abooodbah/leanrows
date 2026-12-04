@@ -79,10 +79,6 @@ pub fn budget_failures(
     column_jump_moves: bool,
     backend: DisplayBackend,
 ) -> Vec<String> {
-    let _ = (label, head, column_jump_moves, backend);
-    if true {
-        return Vec::new();
-    }
     let mut failures = Vec::new();
     if head.is_empty() {
         failures.push(format!("{label}: the branch has no runs"));
@@ -217,10 +213,6 @@ type Row<'a> = (
 /// The Markdown table the job prints and writes to the run summary.
 #[must_use]
 pub fn table(builds: &Builds<'_>, fixtures: &[FixtureRuns<'_>], backend: DisplayBackend) -> String {
-    let _ = (builds, fixtures, backend);
-    if true {
-        return String::new();
-    }
     let mut out = String::new();
     let _ = writeln!(out, "| Measure | {} | branch | budget |", builds.base_name);
     out.push_str("| --- | --- | --- | --- |\n");
