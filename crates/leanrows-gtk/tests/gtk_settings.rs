@@ -41,9 +41,10 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A small file to open in the language checks.
 const SMALL_CSV: &str = "name,count\nalpha,1\nbeta,2\n";
 
-/// The settings panel's width, `settings_panel.rs`'s `PANEL_WIDTH`, as the
-/// Windows panel's. Its words wrap to fit it in every language.
-const PANEL_WIDTH: u64 = 320;
+/// The settings panel's width inside its 1 px left border, as GTK reports
+/// it: `settings_panel.rs`'s `PANEL_WIDTH` of 320, as the Windows panel's.
+/// Its words wrap to fit it in every language.
+const PANEL_WIDTH: u64 = 319;
 
 /// A running `--tabs-test` window.
 struct App {
