@@ -642,7 +642,10 @@ fn hidden_columns_keep_their_data_sort_find_and_tab_and_reload_shows_them() -> R
 
     // Reload shows every column and source order again.
     app.header_menu(2, "hide-header-column")?;
-    app.run("key F5", "key")?;
+    // The sort goes the moment Reload is chosen, before the worker answers.
+    let reloading = app.more("reload")?;
+    assert_eq!(text(&reloading, "sort"), "none", "{reloading}");
+    assert!(reloading.contains("\"hidden\":[]"), "{reloading}");
     let reloaded = app.until("the reloaded file", |line| {
         count(line, "rows") == 4 && cell(line, 0, 2) == "first"
     })?;
