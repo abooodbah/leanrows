@@ -104,6 +104,10 @@ impl SettingsPanel {
             .child(&content)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .width_request(PANEL_WIDTH)
+            // The panel keeps its width; its wrapped words ask to expand,
+            // which would otherwise take a share of the window.
+            .hexpand(false)
+            .hexpand_set(true)
             .vexpand(true)
             .build();
         root.add_css_class("lr-settings");
