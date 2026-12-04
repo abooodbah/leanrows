@@ -120,13 +120,21 @@ fn press_alt(
     Ok(())
 }
 
-/// Lets the window run for [`QUIET`], then fails if it opened anything:
-/// the document serial and the shown sheet must be as they were.
-fn nothing_opened(window: HWND, what: &str) -> Result<(), ShellError> {
-    let (serial, position) = {
-        let state = state(window)?;
-        (state.active_serial, sheet_position(state))
-    };
+/// The document serial and the shown sheet now.
+fn snapshot(window: HWND) -> Result<(Option<u64>, Option<usize>), ShellError> {
+    let state = state(window)?;
+    Ok((state.active_serial, sheet_position(state)))
+}
+
+/// Lets the window run for [`QUIET`], then fails if it opened anything
+/// since `before`: the document serial and the shown sheet must be as they
+/// were.
+fn nothing_opened(
+    window: HWND,
+    what: &str,
+    before: (Option<u64>, Option<usize>),
+) -> Result<(), ShellError> {
+    let (serial, position) = before;
     let until = Instant::now() + QUIET;
     wait(window, |_| Instant::now() > until)?;
     let state = state(window)?;
@@ -188,9 +196,10 @@ pub(super) fn run(window: HWND, paths: &[PathBuf], accelerators: HACCEL) -> Resu
     })?;
 
     // In the Find box the keys are the box's, and open nothing.
+    let before = snapshot(window)?;
     press_alt(window, accelerators, Some(find_box), VK_NEXT)?;
     press_alt(window, accelerators, Some(find_box), VK_PRIOR)?;
-    nothing_opened(window, "a sheet key in the Find box")?;
+    nothing_opened(window, "a sheet key in the Find box", before)?;
 
     // A file with one sheet: nothing opens.
     queue_path(window, single.clone())?;
@@ -199,7 +208,8 @@ pub(super) fn run(window: HWND, paths: &[PathBuf], accelerators: HACCEL) -> Resu
             && s.sheets.is_none()
             && s.cache.cell(0, 0).is_some()
     })?;
+    let before = snapshot(window)?;
     press_alt(window, accelerators, Some(list), VK_NEXT)?;
     press_alt(window, accelerators, Some(list), VK_PRIOR)?;
-    nothing_opened(window, "a sheet key on a file with one sheet")
+    nothing_opened(window, "a sheet key on a file with one sheet", before)
 }
