@@ -1,17 +1,18 @@
 //! Every keyboard shortcut and pointer action of the macOS app: the list the
 //! settings window shows, and the key equivalents the menus are built from.
 //!
-//! The words come from the shell's tables (`leanrows_shell::shortcuts`), so
-//! the list reads the same as on Windows in all three languages. The keys
-//! are the macOS ones, written the way macOS menus write them; key names are
-//! the same in every language, as on Windows. Rows the macOS app does not
-//! have yet (hiding columns, the More menu, middle click on a tab) are left
-//! out rather than listed and broken.
+//! The rows, their order and their words are the shared list,
+//! [`leanrows_shell::shortcuts::SHORTCUTS`], which the Windows and GTK apps
+//! show too. What is the macOS app's own is [`MAC_KEYS`]: for each shared
+//! row, the macOS keys that do it, written as macOS menus write them, and the
+//! menu item each key triggers. A shared row with no macOS keys is left out
+//! of the list rather than listed and broken; a row with two (Cmd+R and F5)
+//! is listed once for each.
+
+use std::sync::LazyLock;
 
 use leanrows_shell::localization::Strings;
-
-/// One string of a language's table.
-pub type Text = fn(&Strings) -> &'static str;
+use leanrows_shell::shortcuts::SHORTCUTS as SHARED;
 
 /// The modifier keys of a key equivalent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,65 +55,45 @@ pub struct MenuKey {
     pub modifiers: Modifiers,
 }
 
-/// What a row shows in its key box: key names, or the shell's words for a
-/// gesture.
-#[derive(Clone, Copy)]
-pub enum Keys {
-    Name(&'static str),
-    Text(Text),
+/// One macOS key for a shared row.
+#[derive(Clone, Copy, Debug)]
+pub struct MacKey {
+    /// The keys as the list shows them, or `None` for the shared row's own
+    /// words: a gesture, or a key named the same on a Mac (Page Up, Esc).
+    name: Option<&'static str>,
+    /// The menu item the key triggers, if it is a menu command.
+    menu: Option<MenuKey>,
 }
 
-/// One row of the list.
-#[derive(Clone, Copy)]
-pub struct Shortcut {
-    group: Text,
-    keys: Keys,
-    action: Text,
-    /// The menu item this row's keys trigger, if it is a menu command.
-    pub menu: Option<MenuKey>,
+/// How the macOS app offers one shared row.
+#[derive(Clone, Copy, Debug)]
+pub struct MacKeys {
+    /// The shared row's keys in English, which a test holds against the
+    /// shared list so that a row added or moved there is noticed here.
+    pub windows: &'static str,
+    keys: &'static [MacKey],
 }
 
-impl Shortcut {
-    #[must_use]
-    pub fn group(&self, strings: &Strings) -> &'static str {
-        (self.group)(strings)
-    }
+const SAME: MacKey = MacKey {
+    name: None,
+    menu: None,
+};
 
-    #[must_use]
-    pub fn keys(&self, strings: &Strings) -> &'static str {
-        match self.keys {
-            Keys::Name(name) => name,
-            Keys::Text(text) => text(strings),
-        }
-    }
-
-    #[must_use]
-    pub fn action(&self, strings: &Strings) -> &'static str {
-        (self.action)(strings)
-    }
-}
-
-const fn row(group: Text, keys: Keys, action: Text) -> Shortcut {
-    Shortcut {
-        group,
-        keys,
-        action,
+const fn named(name: &'static str) -> MacKey {
+    MacKey {
+        name: Some(name),
         menu: None,
     }
 }
 
 const fn menu(
-    group: Text,
-    keys: &'static str,
-    action: Text,
+    name: &'static str,
     command: Command,
     key: &'static str,
     modifiers: Modifiers,
-) -> Shortcut {
-    Shortcut {
-        group,
-        keys: Keys::Name(keys),
-        action,
+) -> MacKey {
+    MacKey {
+        name: Some(name),
         menu: Some(MenuKey {
             command,
             key,
@@ -121,244 +102,185 @@ const fn menu(
     }
 }
 
-/// `AppKit`'s characters for the function and arrow keys
-/// (`NSF1FunctionKey` and the rest).
+const fn row(windows: &'static str, keys: &'static [MacKey]) -> MacKeys {
+    MacKeys { windows, keys }
+}
+
+/// `AppKit`'s characters for the function keys (`NSF1FunctionKey` and the
+/// rest).
 pub const F3_KEY: &str = "\u{F706}";
 pub const F5_KEY: &str = "\u{F708}";
 pub const F1_KEY: &str = "\u{F704}";
 const TAB_KEY: &str = "\t";
 
-/// The list in the order the settings window shows it.
-pub const SHORTCUTS: [Shortcut; 33] = [
-    menu(
-        |s| s.group_file,
-        "⌘O",
-        |s| s.action_open_files,
-        Command::Open,
-        "o",
-        Modifiers::Command,
+/// The macOS keys for each shared row, in the shared list's order. Command
+/// takes Ctrl's place; Cmd+L is go to row and Cmd+G the next match, as in
+/// Mac apps; Cmd+, opens the settings as in every Mac app.
+pub const MAC_KEYS: [MacKeys; SHARED.len()] = [
+    row(
+        "Ctrl+O",
+        &[menu("⌘O", Command::Open, "o", Modifiers::Command)],
     ),
-    menu(
-        |s| s.group_file,
-        "⌘R",
-        |s| s.action_reload,
-        Command::Reload,
-        "r",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_file,
+    row(
         "F5",
-        |s| s.action_reload,
-        Command::Reload,
-        F5_KEY,
-        Modifiers::None,
-    ),
-    menu(
-        |s| s.group_rows,
-        "⌘C",
-        |s| s.action_copy_rows,
-        Command::CopyRows,
-        "c",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_rows,
-        "⌘L",
-        |s| s.action_goto,
-        Command::GoTo,
-        "l",
-        Modifiers::Command,
+        &[
+            menu("⌘R", Command::Reload, "r", Modifiers::Command),
+            menu("F5", Command::Reload, F5_KEY, Modifiers::None),
+        ],
     ),
     row(
-        |s| s.group_rows,
-        Keys::Text(|s| s.gesture_arrows),
-        |s| s.action_move_rows,
+        "Ctrl+C",
+        &[menu("⌘C", Command::CopyRows, "c", Modifiers::Command)],
     ),
     row(
-        |s| s.group_rows,
-        Keys::Name("Page Up"),
-        |s| s.action_page_up,
+        "Ctrl+G",
+        &[menu("⌘L", Command::GoTo, "l", Modifiers::Command)],
+    ),
+    row("Arrow keys", &[SAME]),
+    row("Page Up", &[SAME]),
+    row("Page Down", &[SAME]),
+    row(
+        "Ctrl++",
+        &[menu("⌘+", Command::ZoomIn, "=", Modifiers::Command)],
     ),
     row(
-        |s| s.group_rows,
-        Keys::Name("Page Down"),
-        |s| s.action_page_down,
+        "Ctrl+-",
+        &[menu("⌘-", Command::ZoomOut, "-", Modifiers::Command)],
     ),
-    menu(
-        |s| s.group_rows,
-        "⌘+",
-        |s| s.action_zoom_in,
-        Command::ZoomIn,
-        "=",
-        Modifiers::Command,
+    row(
+        "Ctrl+0",
+        &[menu("⌘0", Command::ActualSize, "0", Modifiers::Command)],
     ),
-    menu(
-        |s| s.group_rows,
-        "⌘-",
-        |s| s.action_zoom_out,
-        Command::ZoomOut,
-        "-",
-        Modifiers::Command,
+    // Its words name Ctrl.
+    row("Ctrl+wheel", &[]),
+    row(
+        "Ctrl+F",
+        &[menu("⌘F", Command::Find, "f", Modifiers::Command)],
     ),
-    menu(
-        |s| s.group_rows,
-        "⌘0",
-        |s| s.action_actual_size,
-        Command::ActualSize,
-        "0",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_find,
-        "⌘F",
-        |s| s.action_find,
-        Command::Find,
-        "f",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_find,
-        "⌘G",
-        |s| s.action_next_match,
-        Command::FindNext,
-        "g",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_find,
-        "⇧⌘G",
-        |s| s.action_previous_match,
-        Command::FindPrevious,
-        "g",
-        Modifiers::CommandShift,
-    ),
-    menu(
-        |s| s.group_find,
+    row(
         "F3",
-        |s| s.action_next_match,
-        Command::FindNext,
-        F3_KEY,
-        Modifiers::None,
-    ),
-    menu(
-        |s| s.group_find,
-        "⇧F3",
-        |s| s.action_previous_match,
-        Command::FindPrevious,
-        F3_KEY,
-        Modifiers::Shift,
+        &[
+            menu("⌘G", Command::FindNext, "g", Modifiers::Command),
+            menu("F3", Command::FindNext, F3_KEY, Modifiers::None),
+        ],
     ),
     row(
-        |s| s.group_find_box,
-        Keys::Name("Return"),
-        |s| s.action_next_match,
+        "Shift+F3",
+        &[
+            menu("⇧⌘G", Command::FindPrevious, "g", Modifiers::CommandShift),
+            menu("⇧F3", Command::FindPrevious, F3_KEY, Modifiers::Shift),
+        ],
+    ),
+    row("Enter", &[named("Return")]),
+    row("Shift+Enter", &[named("⇧Return")]),
+    row("Esc", &[SAME]),
+    row("Click a column header", &[SAME]),
+    row("Right-click a column header", &[SAME]),
+    row("Click Row", &[SAME]),
+    // There is no More menu, and no column hiding yet.
+    row("More menu", &[]),
+    row("Right-click a column header", &[]),
+    row("More menu", &[]),
+    row(
+        "Ctrl+Tab",
+        &[menu("⌃Tab", Command::NextTab, TAB_KEY, Modifiers::Control)],
     ),
     row(
-        |s| s.group_find_box,
-        Keys::Name("⇧Return"),
-        |s| s.action_previous_match,
+        "Ctrl+Shift+Tab",
+        &[menu(
+            "⌃⇧Tab",
+            Command::PreviousTab,
+            TAB_KEY,
+            Modifiers::ControlShift,
+        )],
+    ),
+    // The native tab bar has its own keys and pointer actions.
+    row("Ctrl+Page Down", &[]),
+    row("Ctrl+Page Up", &[]),
+    row("Ctrl+1 to Ctrl+8", &[named("⌘1 … ⌘8")]),
+    row(
+        "Ctrl+9",
+        &[menu("⌘9", Command::LastTab, "9", Modifiers::Command)],
     ),
     row(
-        |s| s.group_find_box,
-        Keys::Name("Esc"),
-        |s| s.action_back_to_rows,
+        "Ctrl+W",
+        &[menu("⌘W", Command::CloseTab, "w", Modifiers::Command)],
+    ),
+    row("Ctrl+F4", &[]),
+    row("Middle click", &[]),
+    row("Left or right arrow", &[]),
+    row(
+        "Ctrl+Shift+T",
+        &[menu(
+            "⇧⌘T",
+            Command::ChangeTheme,
+            "t",
+            Modifiers::CommandShift,
+        )],
     ),
     row(
-        |s| s.group_sorting,
-        Keys::Text(|s| s.gesture_click_header),
-        |s| s.action_sort_header,
+        "Ctrl+/",
+        &[menu("⌘,", Command::Settings, ",", Modifiers::Command)],
     ),
     row(
-        |s| s.group_sorting,
-        Keys::Text(|s| s.gesture_right_click_header),
-        |s| s.action_sort_text_numbers,
-    ),
-    row(
-        |s| s.group_sorting,
-        Keys::Text(|s| s.gesture_click_row),
-        |s| s.action_restore_order,
-    ),
-    menu(
-        |s| s.group_tabs,
-        "⌃Tab",
-        |s| s.action_next_tab,
-        Command::NextTab,
-        TAB_KEY,
-        Modifiers::Control,
-    ),
-    menu(
-        |s| s.group_tabs,
-        "⌃⇧Tab",
-        |s| s.action_previous_tab,
-        Command::PreviousTab,
-        TAB_KEY,
-        Modifiers::ControlShift,
-    ),
-    row(
-        |s| s.group_tabs,
-        Keys::Name("⌘1 … ⌘8"),
-        |s| s.action_tab_by_position,
-    ),
-    menu(
-        |s| s.group_tabs,
-        "⌘9",
-        |s| s.action_last_tab,
-        Command::LastTab,
-        "9",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_tabs,
-        "⌘W",
-        |s| s.action_close_tab,
-        Command::CloseTab,
-        "w",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_window,
-        "⇧⌘T",
-        |s| s.action_change_theme,
-        Command::ChangeTheme,
-        "t",
-        Modifiers::CommandShift,
-    ),
-    menu(
-        |s| s.group_window,
-        "⌘,",
-        |s| s.action_settings,
-        Command::Settings,
-        ",",
-        Modifiers::Command,
-    ),
-    menu(
-        |s| s.group_window,
         "F1",
-        |s| s.action_settings,
-        Command::Settings,
-        F1_KEY,
-        Modifiers::None,
+        &[menu("F1", Command::Settings, F1_KEY, Modifiers::None)],
     ),
-    row(
-        |s| s.group_window,
-        Keys::Name("Esc"),
-        |s| s.action_close_settings,
-    ),
-    row(
-        |s| s.group_window,
-        Keys::Name("Tab"),
-        |s| s.action_next_control,
-    ),
-    row(
-        |s| s.group_window,
-        Keys::Text(|s| s.gesture_drop_files),
-        |s| s.action_open_dropped,
-    ),
+    row("Esc", &[SAME]),
+    row("Tab", &[SAME]),
+    row("Shift+Tab", &[named("⇧Tab")]),
+    // The settings window chooses the theme with a pop-up.
+    row("Up or down arrow", &[]),
+    row("Drop files", &[SAME]),
 ];
 
-/// The first key equivalent of each command, in list order: the one its
-/// menu item shows. Further keys for the same command are hidden items.
+/// One row of the macOS list: a shared row and one of its macOS keys.
+#[derive(Clone, Copy, Debug)]
+pub struct Shortcut {
+    /// The shared row's place in [`SHARED`].
+    shared: usize,
+    key: MacKey,
+    /// The menu item this row's keys trigger, if it is a menu command.
+    pub menu: Option<MenuKey>,
+}
+
+impl Shortcut {
+    #[must_use]
+    pub fn group(&self, strings: &Strings) -> &'static str {
+        SHARED[self.shared].group(strings)
+    }
+
+    #[must_use]
+    pub fn keys(&self, strings: &Strings) -> &'static str {
+        self.key
+            .name
+            .unwrap_or_else(|| SHARED[self.shared].keys(strings))
+    }
+
+    #[must_use]
+    pub fn action(&self, strings: &Strings) -> &'static str {
+        SHARED[self.shared].action(strings)
+    }
+}
+
+/// The list in the order the settings window shows it.
+pub static SHORTCUTS: LazyLock<Vec<Shortcut>> = LazyLock::new(|| {
+    MAC_KEYS
+        .iter()
+        .enumerate()
+        .flat_map(|(shared, mac)| {
+            mac.keys.iter().map(move |key| Shortcut {
+                shared,
+                key: *key,
+                menu: key.menu,
+            })
+        })
+        .collect()
+});
+
+/// Each menu key in list order, and whether it is the first key of its
+/// command: the one its menu item shows. Further keys for the same command
+/// are hidden items.
 #[must_use]
 pub fn menu_keys() -> Vec<(MenuKey, bool)> {
     let mut seen: Vec<Command> = Vec::new();
@@ -379,7 +301,7 @@ pub fn menu_keys() -> Vec<(MenuKey, bool)> {
 #[must_use]
 pub fn groups(strings: &Strings) -> Vec<&'static str> {
     let mut groups: Vec<&'static str> = Vec::new();
-    for entry in SHORTCUTS {
+    for entry in SHORTCUTS.iter() {
         let group = entry.group(strings);
         if !groups.contains(&group) {
             groups.push(group);
@@ -390,28 +312,23 @@ pub fn groups(strings: &Strings) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Modifiers, SHORTCUTS, groups, menu_keys};
+    use super::{Command, MAC_KEYS, Modifiers, SHARED, SHORTCUTS, groups, menu_keys};
     use leanrows_shell::localization::{Language, english, strings_for};
     use std::collections::BTreeSet;
 
     #[test]
-    fn every_row_uses_the_windows_words_for_its_group_and_action() {
-        let windows: BTreeSet<(&str, &str)> = leanrows_shell::shortcuts::SHORTCUTS
-            .iter()
-            .map(|entry| (entry.group(english()), entry.action(english())))
-            .collect();
-        for entry in SHORTCUTS {
-            let pair = (entry.group(english()), entry.action(english()));
-            assert!(windows.contains(&pair), "{pair:?} is not a Windows row");
+    fn the_table_lines_up_with_the_shared_list() {
+        for (index, (mac, shared)) in MAC_KEYS.iter().zip(SHARED.iter()).enumerate() {
+            assert_eq!(mac.windows, shared.keys(english()), "shared row {index}");
         }
     }
 
     #[test]
     fn no_key_name_is_a_windows_one() {
-        for entry in SHORTCUTS {
+        for entry in SHORTCUTS.iter() {
             let keys = entry.keys(english());
             for windows in ["Ctrl", "Alt", "Enter", "Middle"] {
-                assert!(!keys.contains(windows) || keys == "Ctrl+wheel", "{keys}");
+                assert!(!keys.contains(windows), "{keys}");
             }
         }
     }
@@ -452,7 +369,7 @@ mod tests {
         for language in Language::ALL {
             let strings = strings_for(language);
             assert_eq!(groups(strings).len(), 7, "{language:?}");
-            for entry in SHORTCUTS {
+            for entry in SHORTCUTS.iter() {
                 assert!(!entry.keys(strings).is_empty());
                 assert!(!entry.action(strings).is_empty());
             }

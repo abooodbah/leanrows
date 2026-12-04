@@ -135,9 +135,10 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     check("zoom_after", "110")?;
     check("rows_grew", "true")?;
     check("theme_after", "dark")?;
-    // The macOS list has 33 rows (`shortcuts::SHORTCUTS`); the number is
-    // written out so this file builds before that list exists.
-    check("settings_rows", "33")?;
+    // The macOS list has 34 rows (`shortcuts::SHORTCUTS`): the shared rows
+    // the app offers, once for each macOS key. The number is written out so
+    // that a row added or dropped shows here.
+    check("settings_rows", "34")?;
     let japanese =
         leanrows_shell::localization::strings_for(leanrows_shell::localization::Language::Japanese);
     check("file_menu_title", japanese.group_file)?;
