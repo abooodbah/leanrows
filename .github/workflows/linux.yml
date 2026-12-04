@@ -159,9 +159,11 @@ jobs:
           cp crates/leanrows-gtk/Cargo.toml "$copy/crates/leanrows-gtk/"
           sed -i 's/^runtime_sha256=.*/runtime_sha256="0000000000000000000000000000000000000000000000000000000000000000"/' \
             "$copy/scripts/package-appimage.sh"
+          # A copy of the tools, since the script deletes a file it refuses.
+          cp -r "$RUNNER_TEMP/appimage-tools" "$RUNNER_TEMP/pinned-tools"
           if bash "$copy/scripts/package-appimage.sh" \
               "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/refused-appimage" \
-              "$RUNNER_TEMP/appimage-tools" 2> "$RUNNER_TEMP/pinned.txt"; then
+              "$RUNNER_TEMP/pinned-tools" 2> "$RUNNER_TEMP/pinned.txt"; then
             echo "the script used a runtime whose digest is not the pinned one" >&2
             exit 1
           fi
