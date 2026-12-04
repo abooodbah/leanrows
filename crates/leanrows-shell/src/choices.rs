@@ -99,12 +99,14 @@ pub fn encoding_status_prefix(encoding: Option<DocumentEncoding>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        encoding_kept_on_reload, encoding_status_prefix, separator_kept_on_reload,
-        separator_status_prefix,
+        encoding_choices, encoding_kept_on_reload, encoding_status_prefix, reload_choices,
+        separator_choices, separator_kept_on_reload, separator_status_prefix, sheet_choices,
     };
     use crate::document_engine::{
-        DocumentEncoding, DocumentSeparator, EncodingOrigin, SeparatorOrigin,
+        DocumentEncoding, DocumentSeparator, EncodingOrigin, OpenChoices, SeparatorOrigin,
+        SheetChoice,
     };
+    use crate::worker::WorkerSheets;
     use leanrows_core::{Separator, TextEncoding};
 
     #[test]
@@ -152,6 +154,99 @@ mod tests {
             None
         );
         assert_eq!(encoding_kept_on_reload(None), None);
+    }
+
+    fn sheets(current: usize, indexes: &[usize]) -> WorkerSheets {
+        WorkerSheets {
+            choices: indexes
+                .iter()
+                .map(|index| SheetChoice {
+                    index: *index,
+                    name: format!("Sheet {index}"),
+                })
+                .collect(),
+            current,
+        }
+    }
+
+    #[test]
+    fn reopening_keeps_only_the_readers_choices() {
+        let chosen = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Chosen,
+            extension_default: Separator::Comma,
+        });
+        let detected = Some(DocumentSeparator {
+            separator: Separator::Semicolon,
+            origin: SeparatorOrigin::Sample,
+            extension_default: Separator::Comma,
+        });
+        let western = Some(DocumentEncoding {
+            encoding: TextEncoding::Windows1252,
+            origin: EncodingOrigin::Chosen,
+        });
+        let book = sheets(3, &[1, 3, 4]);
+        // Reload keeps the sheet and what the reader chose.
+        assert_eq!(
+            reload_choices(Some(&book), chosen, western),
+            OpenChoices {
+                sheet: Some(3),
+                separator: Some(Separator::Semicolon),
+                encoding: Some(TextEncoding::Windows1252),
+            }
+        );
+        assert_eq!(reload_choices(None, detected, None), OpenChoices::default());
+        // A separator: a new one keeps the chosen encoding; the same one
+        // and a file without a separator open nothing.
+        assert_eq!(
+            separator_choices(detected, western, Separator::Pipe),
+            Some(OpenChoices {
+                separator: Some(Separator::Pipe),
+                encoding: Some(TextEncoding::Windows1252),
+                sheet: None,
+            })
+        );
+        assert_eq!(
+            separator_choices(detected, western, Separator::Semicolon),
+            None
+        );
+        assert_eq!(separator_choices(None, western, Separator::Pipe), None);
+        // An encoding keeps the chosen separator, not a detected one.
+        assert_eq!(
+            encoding_choices(chosen, western, TextEncoding::Utf8),
+            Some(OpenChoices {
+                encoding: Some(TextEncoding::Utf8),
+                separator: Some(Separator::Semicolon),
+                sheet: None,
+            })
+        );
+        assert_eq!(
+            encoding_choices(detected, western, TextEncoding::Utf8),
+            Some(OpenChoices {
+                encoding: Some(TextEncoding::Utf8),
+                ..OpenChoices::default()
+            })
+        );
+        assert_eq!(
+            encoding_choices(chosen, western, TextEncoding::Windows1252),
+            None
+        );
+        assert_eq!(encoding_choices(chosen, None, TextEncoding::Utf8), None);
+        // Sheets wrap and need two.
+        assert_eq!(
+            sheet_choices(Some(&book), true).and_then(|choices| choices.sheet),
+            Some(4)
+        );
+        assert_eq!(
+            sheet_choices(Some(&sheets(4, &[1, 3, 4])), true).and_then(|choices| choices.sheet),
+            Some(1)
+        );
+        assert_eq!(
+            sheet_choices(Some(&sheets(1, &[1, 3, 4])), false).and_then(|choices| choices.sheet),
+            Some(4)
+        );
+        assert_eq!(sheet_choices(Some(&sheets(1, &[1])), true), None);
+        assert_eq!(sheet_choices(None, true), None);
     }
 
     #[test]
