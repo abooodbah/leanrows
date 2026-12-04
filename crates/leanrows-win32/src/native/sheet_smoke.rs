@@ -3,20 +3,70 @@
 //! window that has the keyboard, routed by the message loop's own
 //! [`route_message`] through the accelerator table the executable embeds.
 //! The first file is a workbook with several shown sheets, the second a
-//! file with one.
+//! file with one. The More menu, opened as its button opens it, must show
+//! the keys beside Next and Previous sheet.
 use super::sort_smoke::wait;
 #[allow(
     clippy::wildcard_imports,
     reason = "native workflow smoke deliberately uses the actual shell functions"
 )]
 use super::*;
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardState, SetKeyboardState, VIRTUAL_KEY, VK_MENU,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    EndMenu, FindWindowW, GetMenuStringW, MF_BYCOMMAND, MN_GETHMENU,
+};
 
 /// How long the window gets to act on a key that should do nothing.
 const QUIET: Duration = Duration::from_millis(500);
+
+const MENU_TIMER_ID: usize = 0x4c52_5348;
+
+thread_local! {
+    /// Next and Previous sheet as the open More menu shows them, read by
+    /// its timer.
+    static SHEET_ENTRIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Reads Next and Previous sheet from the popup menu this thread shows,
+/// then closes the menu, so no command is chosen.
+unsafe extern "system" fn read_more_menu(_: HWND, _: u32, _: usize, _: u32) {
+    // SAFETY: "#32768" is the class of the popup menu window this thread
+    // tracks; no window name is given.
+    let found = unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) };
+    if let Ok(menu_window) = found {
+        // SAFETY: MN_GETHMENU asks the menu window for its menu, with no
+        // pointers.
+        let menu =
+            HMENU(unsafe { SendMessageW(menu_window, MN_GETHMENU, None, None) }.0 as *mut c_void);
+        let entries = [ID_SHEET_NEXT, ID_SHEET_PREVIOUS].map(|id| {
+            let mut text = [0_u16; 128];
+            // SAFETY: The buffer is writable and its length bounds the copy.
+            let length =
+                unsafe { GetMenuStringW(menu, u32::from(id), Some(&mut text), MF_BYCOMMAND) };
+            String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
+        });
+        SHEET_ENTRIES.with(|slot| *slot.borrow_mut() = entries.to_vec());
+    }
+    // SAFETY: Ends the menu this thread is tracking, if any.
+    let _ = unsafe { EndMenu() };
+}
+
+/// Opens the More menu as its button does and returns Next and Previous
+/// sheet as it shows them: the words, a tab, then the keys.
+fn more_menu_sheet_entries(window: HWND) -> Result<Vec<String>, ShellError> {
+    SHEET_ENTRIES.with(|slot| slot.borrow_mut().clear());
+    // SAFETY: The timer belongs to this window and is killed below.
+    unsafe { SetTimer(Some(window), MENU_TIMER_ID, 200, Some(read_more_menu)) };
+    let shown = show_overflow_menu(window);
+    // SAFETY: As above.
+    let _ = unsafe { KillTimer(Some(window), MENU_TIMER_ID) };
+    shown?;
+    Ok(SHEET_ENTRIES.with(|slot| slot.borrow().clone()))
+}
 
 fn state(window: HWND) -> Result<&'static WindowState, ShellError> {
     let pointer = state_pointer_for(window);
@@ -108,6 +158,19 @@ pub(super) fn run(window: HWND, paths: &[PathBuf], accelerators: HACCEL) -> Resu
         let state = state(window)?;
         (state.list, state.chrome.search_edit)
     };
+
+    // The More menu shows the keys beside Next and Previous sheet.
+    let text = strings();
+    let wanted = vec![
+        [text.menu_next_sheet, "\t", SHEET_NEXT_KEYS].concat(),
+        [text.menu_previous_sheet, "\t", SHEET_PREVIOUS_KEYS].concat(),
+    ];
+    let shown = more_menu_sheet_entries(window)?;
+    if shown != wanted {
+        return Err(ShellError::new(format!(
+            "the More menu shows {shown:?}, not {wanted:?}"
+        )));
+    }
 
     // From the rows: the next shown sheet twice, wherever the keyboard is
     // after the first one opened, then back.
