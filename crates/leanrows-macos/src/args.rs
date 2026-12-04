@@ -80,7 +80,7 @@ where
     let wanted = match mode {
         Mode::Normal => None,
         Mode::Measure | Mode::Hold(_) => Some(1),
-        Mode::Feature => Some(2),
+        Mode::Feature => Some(3),
     };
     if wanted.is_some_and(|count| paths.len() != count) {
         return Err(USAGE);
@@ -125,12 +125,12 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_test_takes_two_files() {
+    fn the_feature_test_takes_three_files() {
         assert_eq!(
-            args(&["--feature-test", "a.csv", "b.csv"]).map(|a| a.mode),
+            args(&["--feature-test", "a.csv", "b.csv", "c.xlsx"]).map(|a| a.mode),
             Ok(Mode::Feature)
         );
-        assert_eq!(args(&["--feature-test", "a.csv"]), Err(USAGE));
+        assert_eq!(args(&["--feature-test", "a.csv", "b.csv"]), Err(USAGE));
     }
 
     #[test]
