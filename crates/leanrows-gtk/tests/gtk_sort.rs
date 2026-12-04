@@ -764,3 +764,113 @@ fn separator_encoding_and_sheet_entries_open_the_file_again_with_the_choice() ->
     app.finish()?;
     scratch.check_left_clean(&[(&choices, CHOICES_CSV.as_bytes())])
 }
+
+/// Runs xdotool, which types on the X display as a keyboard would.
+fn xdotool(arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("timeout")
+        .arg("10")
+        .arg("xdotool")
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("cannot run xdotool: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "xdotool {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Alt+Page Down and Alt+Page Up, typed on the display, open the next and
+/// previous shown sheet of a workbook while the rows have the keyboard, as
+/// the More menu's entries do. In the Find box they are the box's keys and
+/// open nothing; on a file with one sheet they do nothing, and the rows do
+/// not take them as Page Down and Page Up.
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn alt_page_down_and_up_switch_sheets_from_the_rows_only() -> Result<(), String> {
+    let scratch = Scratch::new("sheet-keys")?;
+    let choices = scratch.write("choices.csv", CHOICES_CSV.as_bytes())?;
+    let book = display::committed_fixture("xlsx/openpyxl-features.xlsx");
+    let mut app = App::start(&scratch.cache())?;
+    let first = app.open(&book)?;
+    assert!(
+        text(&first, "status").starts_with("Sheet 1 of 3: Types | "),
+        "{first}"
+    );
+    let menu = app.run("more-menu", "more-menu")?;
+    for (label, keys) in [
+        ("Next sheet", "<Alt>Page_Down"),
+        ("Previous sheet", "<Alt>Page_Up"),
+    ] {
+        let item = menu_item(&menu, label).ok_or(format!("no {label}"))?;
+        assert_eq!(
+            display::string(&format!("{{{item}}}"), "accel"),
+            Some(keys),
+            "{item}"
+        );
+    }
+    let window = xdotool(&["search", "--sync", "--name", " - LeanRows"])?;
+    let window = window.lines().next().unwrap_or_default().to_owned();
+    xdotool(&["windowfocus", "--sync", &window])?;
+    let press = |keys: &str| xdotool(&["key", "--clearmodifiers", keys]);
+    // Esc closes the menu; Ctrl+F and Esc give the rows the keyboard.
+    press("Escape")?;
+    press("ctrl+f")?;
+    app.until("Ctrl+F", |line| text(line, "focus") == "find")?;
+    press("Escape")?;
+    app.until("the rows have the keyboard", |line| {
+        text(line, "focus") == "grid"
+    })?;
+
+    // From the rows: the next sheet, then back.
+    press("alt+Page_Down")?;
+    let second = app.until("the second sheet", |line| count(line, "sheet") == 1)?;
+    assert!(
+        text(&second, "status").starts_with("Sheet 2 of 3: "),
+        "{second}"
+    );
+    press("alt+Page_Up")?;
+    let back = app.until("the first sheet again", |line| {
+        count(line, "sheet") == 0 && cell(line, 0, 1) == "kind"
+    })?;
+    let row = count(&back, "active_row");
+
+    // In the Find box the keys open nothing.
+    press("ctrl+f")?;
+    app.until("Ctrl+F", |line| text(line, "focus") == "find")?;
+    press("alt+Page_Down")?;
+    press("alt+Page_Up")?;
+    press("alt+Page_Down")?;
+    app.run("wait", "wait")?;
+    let kept = app.report()?;
+    assert_eq!(count(&kept, "sheet"), 0, "{kept}");
+    assert_eq!(text(&kept, "focus"), "find", "{kept}");
+    assert_eq!(count(&kept, "rows"), count(&back, "rows"), "{kept}");
+    assert_eq!(cell(&kept, 0, 1), "kind", "{kept}");
+    press("Escape")?;
+    app.until("Esc", |line| text(line, "focus") == "grid")?;
+    assert_eq!(count(&app.report()?, "active_row"), row);
+
+    // A file with one sheet: nothing opens and the rows do not move.
+    let single = app.open(&choices)?;
+    assert_eq!(count(&single, "sheet"), u64::MAX, "{single}");
+    app.until("the rows have the keyboard", |line| {
+        text(line, "focus") == "grid"
+    })?;
+    let before = app.report()?;
+    press("alt+Page_Down")?;
+    press("alt+Page_Up")?;
+    press("alt+Page_Down")?;
+    app.run("wait", "wait")?;
+    let after = app.report()?;
+    for key in ["status", "focus"] {
+        assert_eq!(text(&after, key), text(&before, key), "{key}: {after}");
+    }
+    for key in ["rows", "active_row", "sheet"] {
+        assert_eq!(count(&after, key), count(&before, key), "{key}: {after}");
+    }
+    app.finish()?;
+    scratch.check_left_clean(&[(&choices, CHOICES_CSV.as_bytes())])
+}

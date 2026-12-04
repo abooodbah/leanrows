@@ -141,6 +141,8 @@ mod tests {
             Command::PreviousTab => text.action_previous_tab,
             Command::Tab(9) => text.action_last_tab,
             Command::Tab(_) => text.action_tab_by_position,
+            Command::NextSheet => text.action_next_sheet,
+            Command::PreviousSheet => text.action_previous_sheet,
             Command::Find => text.action_find,
             Command::FindNext => text.action_next_match,
             Command::FindPrevious => text.action_previous_match,

@@ -8749,3 +8749,53 @@ mod tests {
         assert!(!document_event_is_usable(&event));
     }
 }
+
+#[cfg(test)]
+mod sheet_key_tests {
+    use leanrows_shell::localization::english;
+    use leanrows_shell::shortcuts::SHORTCUTS;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_NEXT, VK_PRIOR};
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN, WM_SYSKEYDOWN};
+
+    use super::{SHEET_NEXT_KEYS, SHEET_PREVIOUS_KEYS, is_sheet_key};
+
+    fn key(message: u32, key: u16, alt: bool) -> MSG {
+        let data = if alt { 1 | (1 << 29) } else { 1 };
+        MSG {
+            message,
+            wParam: WPARAM(usize::from(key)),
+            lParam: LPARAM(data),
+            ..MSG::default()
+        }
+    }
+
+    #[test]
+    fn only_alt_page_down_and_alt_page_up_are_sheet_keys() {
+        assert!(is_sheet_key(&key(WM_SYSKEYDOWN, VK_NEXT.0, true)));
+        assert!(is_sheet_key(&key(WM_SYSKEYDOWN, VK_PRIOR.0, true)));
+        // Page Down alone moves the rows; Ctrl+Page Down is a key-down
+        // without Alt and switches tabs.
+        assert!(!is_sheet_key(&key(WM_KEYDOWN, VK_NEXT.0, false)));
+        assert!(!is_sheet_key(&key(WM_KEYDOWN, VK_PRIOR.0, false)));
+        // A system key-down without Alt comes from F10's menu mode.
+        assert!(!is_sheet_key(&key(WM_SYSKEYDOWN, VK_NEXT.0, false)));
+        assert!(!is_sheet_key(&key(WM_SYSKEYDOWN, VK_DOWN.0, true)));
+    }
+
+    #[test]
+    fn the_more_menu_shows_the_keys_the_shortcut_list_names() {
+        let text = english();
+        let action = |keys: &str| {
+            SHORTCUTS
+                .iter()
+                .find(|row| row.keys(text) == keys)
+                .map(|row| row.action(text))
+        };
+        assert_eq!(action(SHEET_NEXT_KEYS), Some(text.action_next_sheet));
+        assert_eq!(
+            action(SHEET_PREVIOUS_KEYS),
+            Some(text.action_previous_sheet)
+        );
+    }
+}

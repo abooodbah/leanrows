@@ -235,6 +235,25 @@ fn print_usage_and_exit(automation: bool) -> ! {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn sheet_smoke_takes_a_workbook_and_one_other_file() {
+        let parsed = parse(&["--sheet-smoke", "book.xlsx", "rows.csv"]);
+        assert_eq!(
+            parsed.as_ref().map(|parsed| parsed.sheet_smoke_test),
+            Ok(true)
+        );
+        assert_eq!(
+            parsed.map(|parsed| parsed.paths),
+            Ok(vec![PathBuf::from("book.xlsx"), PathBuf::from("rows.csv")])
+        );
+        assert!(parse(&["--sheet-smoke", "book.xlsx"]).is_err());
+        assert!(parse(&["--sheet-smoke", "a.xlsx", "b.csv", "c.csv"]).is_err());
+        assert_eq!(
+            parse(&["--sheet-smoke", "--sort-smoke", "a.xlsx", "b.csv"]),
+            Err(UsageError { automation: true })
+        );
+    }
+
+    #[test]
     fn sort_smoke_accepts_one_real_fixture() {
         assert!(parse(&["--sort-smoke", "rows.csv"]).is_ok());
         assert!(parse(&["--sort-smoke"]).is_err());
