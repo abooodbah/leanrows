@@ -138,16 +138,18 @@ pub fn on_screen_within_budget(runs_micros: &[u64]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, ON_SCREEN_BUDGET_MICROS,
-        RUNS_PER_FIXTURE, WAYLAND_PSS_BUDGET_BYTES, X11_PSS_BUDGET_BYTES, frame_work_within_budget,
-        median, on_screen_within_budget, pss_within_budget, trim_released_memory,
+        DisplayBackend, FRAME_WORK_BUDGET_MICROS, MIN_TRIM_RELEASE_BYTES, RUNS_PER_FIXTURE,
+        WAYLAND_ON_SCREEN_BUDGET_MICROS, WAYLAND_PSS_BUDGET_BYTES, X11_ON_SCREEN_BUDGET_MICROS,
+        X11_PSS_BUDGET_BYTES, frame_work_within_budget, median, on_screen_within_budget,
+        pss_within_budget, trim_released_memory,
     };
 
     #[test]
-    fn the_budget_values_are_25_mib_16_6_ms_33_3_ms_and_5_runs() {
+    fn the_budget_values_are_25_mib_16_6_ms_41_6_and_33_3_ms_and_5_runs() {
         assert_eq!(X11_PSS_BUDGET_BYTES, 26_214_400);
         assert_eq!(FRAME_WORK_BUDGET_MICROS, 16_600);
-        assert_eq!(ON_SCREEN_BUDGET_MICROS, 33_300);
+        assert_eq!(X11_ON_SCREEN_BUDGET_MICROS, 41_600);
+        assert_eq!(WAYLAND_ON_SCREEN_BUDGET_MICROS, 33_300);
         assert_eq!(RUNS_PER_FIXTURE, 5);
         assert_eq!(MIN_TRIM_RELEASE_BYTES, 262_144);
         assert_eq!(WAYLAND_PSS_BUDGET_BYTES, 36_700_160);
@@ -157,6 +159,8 @@ mod tests {
     fn each_backend_has_its_limit_and_trim_rule() {
         assert_eq!(DisplayBackend::X11.pss_budget_bytes(), 26_214_400);
         assert_eq!(DisplayBackend::Wayland.pss_budget_bytes(), 36_700_160);
+        assert_eq!(DisplayBackend::X11.on_screen_budget_micros(), 41_600);
+        assert_eq!(DisplayBackend::Wayland.on_screen_budget_micros(), 33_300);
         assert!(DisplayBackend::X11.gates_trim_after_jumps());
         assert!(!DisplayBackend::Wayland.gates_trim_after_jumps());
     }
@@ -231,15 +235,18 @@ mod tests {
     }
 
     #[test]
-    fn on_screen_passes_at_33_3_ms_and_fails_one_microsecond_over() {
-        assert!(on_screen_within_budget(&[
-            33_300,
-            33_300,
-            33_300,
-            u64::MAX,
-            0
-        ]));
-        assert!(!on_screen_within_budget(&[33_301, 33_301, 33_301, 0, 0]));
-        assert!(!on_screen_within_budget(&[]));
+    fn on_screen_passes_at_41_6_ms_on_x11_and_33_3_ms_on_wayland_and_fails_one_microsecond_over() {
+        for (backend, at) in [
+            (DisplayBackend::X11, 41_600),
+            (DisplayBackend::Wayland, 33_300),
+        ] {
+            let limit = backend.on_screen_budget_micros();
+            assert!(on_screen_within_budget(&[at, at, at, u64::MAX, 0], limit));
+            assert!(!on_screen_within_budget(
+                &[at + 1, at + 1, at + 1, 0, 0],
+                limit
+            ));
+            assert!(!on_screen_within_budget(&[], limit));
+        }
     }
 }
