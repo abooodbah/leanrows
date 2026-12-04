@@ -37,6 +37,7 @@ struct Run {
     row_jump_on_screen_us: u64,
     row_jump_frames: u64,
     body_ink_samples: u64,
+    nudge_requests: u64,
 }
 
 /// The unsigned number after `"key":` in a one-line JSON object, or `None`
@@ -95,6 +96,7 @@ fn measure_once(path: &PathBuf) -> Result<Run, String> {
         row_jump_on_screen_us: need("row_jump_on_screen_us")?,
         row_jump_frames: need("row_jump_frames")?,
         body_ink_samples: need("body_ink_samples")?,
+        nudge_requests: need("nudge_requests")?,
     })
 }
 
@@ -122,8 +124,9 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
     println!("{name}: {rows} rows, {columns} data columns, {RUNS} runs on this runner");
     for (index, run) in runs.iter().enumerate() {
         println!(
-            "  run {}: window {}, first rows {}, index {}, footprint {} / {} / {}, \
-             row jump draw {} on screen {} in {} frames, {} dark samples",
+            "  run {}: window {}, first rows {}, index {}, footprint after first rows {}, \
+             after the index and a trim {}, back at the top {}, row jump draw {} on screen {} \
+             in {} frames, {} dark samples, {} row request(s) for one stop",
             index + 1,
             ms(run.window_visible_us),
             ms(run.first_rows_us),
@@ -135,6 +138,7 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
             ms(run.row_jump_on_screen_us),
             run.row_jump_frames,
             run.body_ink_samples,
+            run.nudge_requests,
         );
     }
     let draw = median_of(&runs, |run| run.row_jump_draw_us);
@@ -160,6 +164,15 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
         }
         if run.body_ink_samples == 0 {
             return Err(format!("{name}: the body was drawn with no cell text"));
+        }
+        // A jump to rows that are not cached, then three quarter-row scrolls
+        // in the same turn, before the worker can answer: the rows on screen
+        // stay the same, so the grid asks for them once.
+        if run.nudge_requests != 1 {
+            return Err(format!(
+                "{name}: the grid asked {} times for the rows of one stop",
+                run.nudge_requests
+            ));
         }
         if run.first_rows_us >= run.scan_complete_us {
             return Err(format!(
