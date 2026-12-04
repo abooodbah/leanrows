@@ -92,7 +92,7 @@ const SORT_TEXT_DESCENDING: isize = 1;
 const SORT_NUMBERS_ASCENDING: isize = 2;
 const SORT_NUMBERS_DESCENDING: isize = 3;
 const SORT_SOURCE_ORDER: isize = 4;
-const SORT_CANCEL: isize = 5;
+pub(crate) const SORT_CANCEL: isize = 5;
 /// The header menu's column commands, after the sort ones, as on Windows.
 pub(crate) const COLUMN_HIDE: isize = 6;
 pub(crate) const COLUMN_SHOW_ALL: isize = 7;

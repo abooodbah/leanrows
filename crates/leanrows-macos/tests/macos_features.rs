@@ -153,6 +153,9 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     // moves into its place, and Show all columns puts it back.
     check("header_after_hide", "Column 2")?;
     check("header_after_show", "Column 1")?;
+    // While the first field is hidden, a click on grid column 1 sorts the
+    // second field, the one its header names.
+    check("sort_column_after_hidden_click", "2")?;
     // With Match case on, R500000_C7 matches nothing: every cell is lower
     // case.
     check("match_case_hits", "0")?;

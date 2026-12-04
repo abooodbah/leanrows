@@ -108,6 +108,9 @@ pub struct Walk {
     /// showing every column again.
     pub header_after_hide: Option<String>,
     pub header_after_show: Option<String>,
+    /// The file column a click on grid column 1 sorts while the first
+    /// field is hidden, counted from 1.
+    pub sort_column_after_hidden_click: Option<usize>,
     /// Matches of a search with Match case on.
     pub match_case_hits: Option<u64>,
     pub find_cue: Option<String>,
@@ -156,6 +159,7 @@ impl Walk {
                 "\"surface_after_theme\":{},",
                 "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
                 "\"row_header\":{},\"header_after_hide\":{},\"header_after_show\":{},",
+                "\"sort_column_after_hidden_click\":{},",
                 "\"match_case_hits\":{},",
                 "\"error\":{}}}"
             ),
@@ -180,6 +184,7 @@ impl Walk {
             json_text(self.row_header.as_deref()),
             json_text(self.header_after_hide.as_deref()),
             json_text(self.header_after_show.as_deref()),
+            json_number(self.sort_column_after_hidden_click),
             json_number(self.match_case_hits),
             json_text(self.error.as_deref()),
         )
@@ -510,10 +515,24 @@ fn hide_and_show_then_match_case() {
     };
     crate::app::header_menu_command(1, crate::app::COLUMN_HIDE);
     let hidden = controls.grid.header_title(1);
+    // A click on grid column 1 now sorts the second field; the sort is
+    // cancelled at once.
+    click_header(1);
+    let sorted = with_app(|app| {
+        app.docs.first().and_then(|doc| {
+            doc.sort
+                .as_ref()
+                .and_then(|sort| sort.request)
+                .map(|request| request.column + 1)
+        })
+    })
+    .flatten();
+    crate::app::header_menu_command(2, crate::app::SORT_CANCEL);
     crate::app::header_menu_command(1, crate::app::COLUMN_SHOW_ALL);
     let shown = controls.grid.header_title(1);
     let _ = with_app(|app| {
         app.walk.header_after_hide = hidden;
+        app.walk.sort_column_after_hidden_click = sorted;
         app.walk.header_after_show = shown;
     });
     crate::app::run_command(Command::MatchCase);
@@ -561,6 +580,7 @@ mod tests {
                 "\"surface_after_theme\":null,",
                 "\"settings_rows\":null,\"file_menu_title\":null,\"find_cue\":null,",
                 "\"row_header\":null,\"header_after_hide\":null,\"header_after_show\":null,",
+                "\"sort_column_after_hidden_click\":null,",
                 "\"match_case_hits\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )
