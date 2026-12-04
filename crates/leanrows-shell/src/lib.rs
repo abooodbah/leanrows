@@ -19,6 +19,7 @@ pub mod sort_coordinator;
 pub mod sorting;
 pub mod status;
 pub mod tabs;
+pub mod themes;
 pub mod update;
 pub mod worker;
 pub mod zoom;

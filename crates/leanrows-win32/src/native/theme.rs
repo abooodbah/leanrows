@@ -37,81 +37,48 @@ use crate::localization::fill;
 const BASE_DPI: u32 = 96;
 const REGISTRY_THEME_BUFFER_UNITS: usize = 16;
 
-/// User-selected preference persisted under `HKCU\\Software\\LeanRows`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum ThemeMode {
-    #[default]
-    System,
-    Light,
-    Dark,
-    /// A softer dark theme with cool greys, from `LeanMark`.
-    Dim,
-    /// A softer dark theme with warm browns, from `LeanMark`.
-    Dusk,
+/// The theme choice, shared with the GTK window. Saved here as `Theme`
+/// under `HKCU\\Software\\LeanRows`.
+pub(super) use leanrows_shell::themes::ThemeMode;
+
+/// What the Windows window adds to a theme choice: where it is saved, and
+/// its dot in this window's colour type.
+pub(super) trait ThemeModeExt: Sized {
+    /// Missing, malformed, or inaccessible state fails safely to System.
+    fn load() -> Self;
+    /// Returns false on a non-fatal registry failure; it never panics.
+    fn save(self) -> bool;
+    /// The colour of this theme's dot on the theme button.
+    fn swatch(self) -> Swatch;
+    /// The saved name as a `REG_SZ` payload: UTF-16LE with its NUL.
+    fn registry_data(self) -> Vec<u8>;
 }
 
-impl ThemeMode {
-    /// Every theme in the theme button's order, as in `LeanMark`.
-    pub(super) const ALL: [Self; 5] =
-        [Self::System, Self::Light, Self::Dark, Self::Dim, Self::Dusk];
-
-    #[must_use]
-    pub(super) const fn next(self) -> Self {
-        match self {
-            Self::System => Self::Light,
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Dim,
-            Self::Dim => Self::Dusk,
-            Self::Dusk => Self::System,
-        }
-    }
-
-    #[must_use]
-    pub(super) fn label(self) -> &'static str {
-        let strings = crate::localization::strings();
-        match self {
-            Self::System => strings.theme_system,
-            Self::Light => strings.theme_light,
-            Self::Dark => strings.theme_dark,
-            Self::Dim => strings.theme_dim,
-            Self::Dusk => strings.theme_dusk,
-        }
-    }
-
-    /// Missing, malformed, or inaccessible state fails safely to System.
-    #[must_use]
-    pub(super) fn load() -> Self {
+impl ThemeModeExt for ThemeMode {
+    fn load() -> Self {
         load_theme_mode().unwrap_or_default()
     }
 
-    /// Returns false on a non-fatal registry failure; it never panics.
-    pub(super) fn save(self) -> bool {
+    fn save(self) -> bool {
         save_theme_mode(self)
     }
 
-    /// The colour of this theme's dot on the theme button.
-    #[must_use]
-    pub(super) const fn swatch(self) -> Swatch {
-        match self {
-            Self::System => Swatch::Split {
-                left: UiColor::rgb(0xff, 0xff, 0xff),
-                right: UiColor::rgb(0x00, 0x00, 0x00),
+    fn swatch(self) -> Swatch {
+        match self.swatch_colors() {
+            leanrows_shell::themes::Swatch::Solid(color) => Swatch::Solid(UiColor::from_rgb(color)),
+            leanrows_shell::themes::Swatch::Split { left, right } => Swatch::Split {
+                left: UiColor::from_rgb(left),
+                right: UiColor::from_rgb(right),
             },
-            Self::Light => Swatch::Solid(UiColor::rgb(0xff, 0xff, 0xff)),
-            Self::Dark => Swatch::Solid(UiColor::rgb(0x00, 0x00, 0x00)),
-            Self::Dim => Swatch::Solid(UiColor::rgb(0x7f, 0x8a, 0x99)),
-            Self::Dusk => Swatch::Solid(UiColor::rgb(0xc9, 0x8f, 0x4f)),
         }
     }
 
-    const fn registry_data(self) -> &'static [u8] {
-        match self {
-            Self::System => b"s\0y\0s\0t\0e\0m\0\0\0",
-            Self::Light => b"l\0i\0g\0h\0t\0\0\0",
-            Self::Dark => b"d\0a\0r\0k\0\0\0",
-            Self::Dim => b"d\0i\0m\0\0\0",
-            Self::Dusk => b"d\0u\0s\0k\0\0\0",
-        }
+    fn registry_data(self) -> Vec<u8> {
+        self.name()
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect()
     }
 }
 
@@ -129,10 +96,9 @@ pub(super) enum Swatch {
 }
 
 /// The ring around every dot, the same grey in every theme.
-pub(super) const SWATCH_RING: UiColor = UiColor::rgb(0x8c, 0x8c, 0x8c);
+pub(super) const SWATCH_RING: UiColor = UiColor::from_rgb(leanrows_shell::themes::SWATCH_RING);
 
-/// The theme shortcut, as the tooltip and the shortcut list show it.
-pub(super) const THEME_SHORTCUT: &str = "Ctrl+Shift+T";
+pub(super) use leanrows_shell::themes::THEME_SHORTCUT;
 
 /// "Dusk", or "System (Dark)", so the name never depends on colour alone.
 /// Under Windows high contrast every theme shows system colours, so the name
@@ -226,6 +192,10 @@ impl UiColor {
         Self { red, green, blue }
     }
 
+    const fn from_rgb(color: leanrows_shell::themes::Rgb) -> Self {
+        Self::rgb(color.red, color.green, color.blue)
+    }
+
     #[must_use]
     pub(super) fn colorref(self) -> COLORREF {
         COLORREF(u32::from(self.red) | (u32::from(self.green) << 8) | (u32::from(self.blue) << 16))
@@ -262,6 +232,28 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    /// A branded theme's colours, shared with the GTK window.
+    const fn from_colors(colors: &leanrows_shell::themes::ThemeColors) -> Self {
+        Self {
+            canvas: UiColor::from_rgb(colors.canvas),
+            surface: UiColor::from_rgb(colors.surface),
+            surface_muted: UiColor::from_rgb(colors.surface_muted),
+            border: UiColor::from_rgb(colors.border),
+            text_primary: UiColor::from_rgb(colors.text_primary),
+            text_secondary: UiColor::from_rgb(colors.text_secondary),
+            text_disabled: UiColor::from_rgb(colors.text_disabled),
+            accent: UiColor::from_rgb(colors.accent),
+            accent_text: UiColor::from_rgb(colors.accent_text),
+            focus: UiColor::from_rgb(colors.focus),
+            selection: UiColor::from_rgb(colors.selection),
+            selection_text: UiColor::from_rgb(colors.selection_text),
+            find: UiColor::from_rgb(colors.find),
+            find_current: UiColor::from_rgb(colors.find_current),
+            warning_surface: UiColor::from_rgb(colors.warning_surface),
+            danger_surface: UiColor::from_rgb(colors.danger_surface),
+        }
+    }
+
     #[must_use]
     pub(super) fn for_theme(theme: EffectiveTheme) -> Self {
         match theme {
@@ -654,93 +646,19 @@ fn query_high_contrast() -> WindowsResult<bool> {
 }
 
 fn light_palette() -> Palette {
-    Palette {
-        canvas: UiColor::rgb(0xfa, 0xf9, 0xf7),
-        surface: UiColor::rgb(0xff, 0xff, 0xff),
-        surface_muted: UiColor::rgb(0xf4, 0xf2, 0xee),
-        border: UiColor::rgb(0xe8, 0xe4, 0xdc),
-        text_primary: UiColor::rgb(0x1a, 0x19, 0x17),
-        text_secondary: UiColor::rgb(0x5a, 0x55, 0x4c),
-        text_disabled: UiColor::rgb(0xa7, 0xa1, 0x95),
-        accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
-        accent_text: UiColor::rgb(0xff, 0xff, 0xff),
-        focus: UiColor::rgb(0x3b, 0x82, 0xf6),
-        selection: UiColor::rgb(0xcb, 0xdc, 0xff),
-        selection_text: UiColor::rgb(0x1a, 0x19, 0x17),
-        find: UiColor::rgb(0xf8, 0xd6, 0x6d),
-        find_current: UiColor::rgb(0xef, 0x9f, 0x27),
-        warning_surface: UiColor::rgb(0xff, 0xfb, 0xeb),
-        danger_surface: UiColor::rgb(0xfe, 0xf2, 0xf2),
-    }
+    Palette::from_colors(&leanrows_shell::themes::LIGHT)
 }
 
 fn dark_palette() -> Palette {
-    Palette {
-        canvas: UiColor::rgb(0x0e, 0x0d, 0x0b),
-        surface: UiColor::rgb(0x1a, 0x19, 0x17),
-        surface_muted: UiColor::rgb(0x2b, 0x29, 0x24),
-        border: UiColor::rgb(0x2b, 0x29, 0x24),
-        text_primary: UiColor::rgb(0xfa, 0xf9, 0xf7),
-        text_secondary: UiColor::rgb(0xd5, 0xcf, 0xc3),
-        text_disabled: UiColor::rgb(0x71, 0x6b, 0x5f),
-        accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
-        accent_text: UiColor::rgb(0xff, 0xff, 0xff),
-        // LeanMark's ring is --accent-400 in Dark as in Light.
-        focus: UiColor::rgb(0x3b, 0x82, 0xf6),
-        selection: UiColor::rgb(0x23, 0x46, 0x8c),
-        selection_text: UiColor::rgb(0xfa, 0xf9, 0xf7),
-        find: UiColor::rgb(0x73, 0x5d, 0x1e),
-        find_current: UiColor::rgb(0xb4, 0x53, 0x09),
-        warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
-        danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
-    }
+    Palette::from_colors(&leanrows_shell::themes::DARK)
 }
 
-/// `LeanMark` 0.6.0 `:root[data-theme="dim"]`. Text is near 10:1 against the
-/// page, softer than Dark. `LeanMark` has no warning or danger surfaces, so
-/// these keep Dark's.
 fn dim_palette() -> Palette {
-    Palette {
-        canvas: UiColor::rgb(0x1e, 0x20, 0x23),
-        surface: UiColor::rgb(0x25, 0x28, 0x2c),
-        surface_muted: UiColor::rgb(0x2d, 0x30, 0x35),
-        border: UiColor::rgb(0x39, 0x3d, 0x43),
-        text_primary: UiColor::rgb(0xc8, 0xcc, 0xd2),
-        text_secondary: UiColor::rgb(0x9e, 0xa4, 0xac),
-        text_disabled: UiColor::rgb(0x6c, 0x72, 0x7a),
-        accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
-        accent_text: UiColor::rgb(0xff, 0xff, 0xff),
-        focus: UiColor::rgb(0x6c, 0x9b, 0xe0),
-        selection: UiColor::rgb(0x34, 0x48, 0x6a),
-        selection_text: UiColor::rgb(0xc8, 0xcc, 0xd2),
-        find: UiColor::rgb(0x5c, 0x4d, 0x1f),
-        find_current: UiColor::rgb(0x7a, 0x53, 0x17),
-        warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
-        danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
-    }
+    Palette::from_colors(&leanrows_shell::themes::DIM)
 }
 
-/// `LeanMark` 0.6.0 `:root[data-theme="dusk"]`, the warm soft dark theme.
-/// Warning and danger surfaces keep Dark's, as in Dim.
 fn dusk_palette() -> Palette {
-    Palette {
-        canvas: UiColor::rgb(0x22, 0x1e, 0x19),
-        surface: UiColor::rgb(0x29, 0x24, 0x1e),
-        surface_muted: UiColor::rgb(0x32, 0x2c, 0x25),
-        border: UiColor::rgb(0x3f, 0x38, 0x30),
-        text_primary: UiColor::rgb(0xd4, 0xc8, 0xb4),
-        text_secondary: UiColor::rgb(0xa9, 0x9c, 0x87),
-        text_disabled: UiColor::rgb(0x77, 0x6c, 0x5c),
-        accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
-        accent_text: UiColor::rgb(0xff, 0xff, 0xff),
-        focus: UiColor::rgb(0xc9, 0x9a, 0x62),
-        selection: UiColor::rgb(0x4d, 0x3f, 0x2c),
-        selection_text: UiColor::rgb(0xd4, 0xc8, 0xb4),
-        find: UiColor::rgb(0x6a, 0x54, 0x20),
-        find_current: UiColor::rgb(0x82, 0x56, 0x1c),
-        warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
-        danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
-    }
+    Palette::from_colors(&leanrows_shell::themes::DUSK)
 }
 
 fn high_contrast_palette() -> Palette {
@@ -863,27 +781,9 @@ fn parse_theme_mode(value: &[u16]) -> Option<ThemeMode> {
         .iter()
         .position(|unit| *unit == 0)
         .unwrap_or(value.len());
-    let value = &value[..end];
-    if matches_ascii(value, b"system") {
-        Some(ThemeMode::System)
-    } else if matches_ascii(value, b"light") {
-        Some(ThemeMode::Light)
-    } else if matches_ascii(value, b"dark") {
-        Some(ThemeMode::Dark)
-    } else if matches_ascii(value, b"dim") {
-        Some(ThemeMode::Dim)
-    } else if matches_ascii(value, b"dusk") {
-        Some(ThemeMode::Dusk)
-    } else {
-        None
-    }
-}
-
-fn matches_ascii(value: &[u16], expected: &[u8]) -> bool {
-    value.len() == expected.len()
-        && value.iter().zip(expected).all(|(left, right)| {
-            u8::try_from(*left).is_ok_and(|left| left.eq_ignore_ascii_case(right))
-        })
+    String::from_utf16(&value[..end])
+        .ok()
+        .and_then(|name| ThemeMode::parse(&name))
 }
 
 /// The saved interface language choice, `Language` beside `Theme`. A
@@ -1031,7 +931,7 @@ fn save_theme_mode(mode: ThemeMode) -> bool {
     // UTF-16LE including NUL; every supported Windows target is little-endian.
     let data = mode.registry_data();
     // SAFETY: key is live and data is a complete bounded REG_SZ payload.
-    (unsafe { RegSetValueExW(key.0, w!("Theme"), None, REG_SZ, Some(data)) }) == ERROR_SUCCESS
+    (unsafe { RegSetValueExW(key.0, w!("Theme"), None, REG_SZ, Some(&data)) }) == ERROR_SUCCESS
 }
 
 fn apply_window_chrome(window: HWND, theme: EffectiveTheme) -> DwmChromeResult {
@@ -1121,7 +1021,7 @@ impl Drop for OwnedRegistryKey {
 #[cfg(test)]
 mod tests {
     use super::{
-        EffectiveTheme, Palette, SWATCH_RING, Swatch, ThemeMode, UiColor, UiMetrics,
+        EffectiveTheme, Palette, SWATCH_RING, Swatch, ThemeMode, ThemeModeExt, UiColor, UiMetrics,
         fallback_logfont, grid_definitions, parse_apps_use_light_theme, parse_theme_mode,
         select_effective_theme, theme_accessible_name, theme_display_name, theme_tooltip,
         wordmark_colors,
