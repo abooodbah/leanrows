@@ -4,7 +4,11 @@ param(
     [string]$ArtifactDirectory,
 
     # Check the artifact directory against the signed package contract.
-    [switch]$Signed
+    [switch]$Signed,
+
+    # Check a folder of the Linux packages a tagged release gets, and nothing
+    # else: linux.yml runs this before it attaches them.
+    [string]$ReleaseDirectory
 )
 
 Set-StrictMode -Version 3.0
@@ -768,6 +772,56 @@ function Test-WorkflowContract {
             -Message "Workflow contract missing: $($requirement.Key)"
     }
 
+    # linux.yml builds the Debian package on the tag, checks the files, and
+    # adds them to the release windows.yml publishes, as macos.yml does.
+    $linuxWorkflow = [System.IO.File]::ReadAllText(
+        (Join-Path $repositoryRoot '.github/workflows/linux.yml'))
+    $linuxTriggers = [regex]::Match($linuxWorkflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^\S)').Groups['body'].Value
+    Assert-Matches -Text $linuxTriggers -Pattern '(?m)^    tags:\r?\n      - "v\*"' `
+        -Message 'linux.yml must build v* tags.'
+    $linuxJobs = @{}
+    foreach ($job in [regex]::Matches(
+            $linuxWorkflow,
+            '(?ms)^  (?<name>[a-z][a-z0-9-]*):\r?\n(?<body>.*?)(?=^  [a-z][a-z0-9-]*:\r?\n|\z)')) {
+        $linuxJobs[$job.Groups['name'].Value] = $job.Groups['body'].Value
+    }
+    $tagGate = "if: startsWith(github.ref, 'refs/tags/v')"
+    $releaseSet = 'pwsh -NoProfile -File ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts'
+    foreach ($name in @('release-set', 'github-release')) {
+        Assert-True -Condition $linuxJobs.ContainsKey($name) `
+            -Message "linux.yml is missing the $name job."
+    }
+    foreach ($contract in @(
+        $tagGate,
+        'needs: [deb, deb-lifecycle]',
+        'contents: read',
+        'name: leanrows-linux-deb',
+        $releaseSet
+    )) {
+        Assert-True -Condition $linuxJobs['release-set'].Contains($contract) `
+            -Message "The Linux release set job is missing: $contract"
+    }
+    Assert-True -Condition (-not $linuxJobs['release-set'].Contains('write')) `
+        -Message 'The Linux release set job must not have write permissions.'
+    foreach ($contract in @(
+        $tagGate,
+        'needs: release-set',
+        'contents: write',
+        'id-token: write',
+        'attestations: write',
+        'name: leanrows-linux-deb',
+        'gh release view "${{ github.ref_name }}"',
+        'artifacts/*.deb artifacts/*.deb.sha256'
+    )) {
+        Assert-True -Condition $linuxJobs['github-release'].Contains($contract) `
+            -Message "The Linux release job is missing: $contract"
+    }
+    Assert-Matches -Text $linuxJobs['github-release'] `
+        -Pattern ('(?s)' + [regex]::Escape($releaseSet) +
+            '.*?actions/attest-build-provenance@[0-9a-f]{40}.*?subject-path: artifacts/\*\.deb\s' +
+            '.*?gh release view.*?gh release upload') `
+        -Message 'The Linux release job must check the files, attest the .deb, wait for the release, then upload.'
+
     $shellSmokeStep = [regex]::Match(
         $workflow,
         '(?ms)^[ ]{6}- name: Smoke-test native control creation\r?\n(?<body>.*?)(?=^[ ]{6}- name:|\z)'
@@ -995,6 +1049,125 @@ function Test-ChecksumArtifact {
     $actualHash = (Get-FileHash -LiteralPath $zipFiles[0].FullName -Algorithm SHA256).Hash
     Assert-True -Condition ($actualHash -eq $match.Groups['hash'].Value) `
         -Message 'Portable ZIP does not match its SHA-256 file.'
+}
+
+function Test-LinuxReleaseSet {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Version
+    )
+
+    $root = [System.IO.Path]::GetFullPath($Directory)
+    $names = @(Get-ChildItem -LiteralPath $root -File | ForEach-Object { $_.Name })
+
+    # Each package and the checksum file that names it.
+    $packages = [ordered]@{
+        "LeanRows-v$Version-linux-x86_64-preview.deb" = "LeanRows-v$Version-linux-x86_64-preview.deb.sha256"
+    }
+    foreach ($package in $packages.GetEnumerator()) {
+        Assert-True -Condition ($names -ccontains $package.Key) `
+            -Message "The release is missing $($package.Key)."
+        Assert-True -Condition ($names -ccontains $package.Value) `
+            -Message "The release is missing $($package.Value)."
+        $line = [System.IO.File]::ReadAllText((Join-Path $root $package.Value)).Trim()
+        $match = [regex]::Match($line, '^(?<hash>[0-9a-f]{64})  (?<file>[^\\/\r\n]+)$')
+        Assert-True -Condition ($match.Success -and $match.Groups['file'].Value -ceq $package.Key) `
+            -Message "$($package.Value) does not name $($package.Key)."
+        $actualHash = (Get-FileHash -LiteralPath (Join-Path $root $package.Key) -Algorithm SHA256).Hash
+        Assert-True -Condition ($actualHash -eq $match.Groups['hash'].Value) `
+            -Message "$($package.Key) does not match $($package.Value)."
+    }
+
+    $expected = @($packages.Keys) + @($packages.Values)
+    $extra = @($names | Where-Object { $expected -cnotcontains $_ } | Sort-Object)
+    Assert-True -Condition ($extra.Count -eq 0) `
+        -Message "The release folder holds files linux.yml does not attach: $($extra -join ', ')."
+}
+
+# The Linux set check on folders built here: the right set passes, and each
+# broken set fails with its own message.
+function Test-LinuxReleaseSetCases {
+    $version = [string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1'))
+    $deb = "LeanRows-v$version-linux-x86_64-preview.deb"
+    $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "leanrows-release-set-$([guid]::NewGuid().ToString('N'))"
+
+    function New-ReleaseFolder {
+        param([string]$Name)
+        $folder = Join-Path $temporaryRoot $Name
+        [System.IO.Directory]::CreateDirectory($folder) | Out-Null
+        $path = Join-Path $folder $deb
+        [System.IO.File]::WriteAllText($path, "contents of $deb")
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        [System.IO.File]::WriteAllText((Join-Path $folder "$deb.sha256"), "$hash  $deb`n")
+        return $folder
+    }
+
+    function Get-SetFailure {
+        param([string]$Folder)
+        try {
+            Test-LinuxReleaseSet -Directory $Folder -Version $version
+            return ''
+        }
+        catch {
+            return [string]$_.Exception.Message
+        }
+    }
+
+    try {
+        $failure = Get-SetFailure -Folder (New-ReleaseFolder -Name 'complete')
+        Assert-True -Condition ($failure -eq '') `
+            -Message "Linux release set check refused a complete set: $failure"
+
+        $cases = [ordered]@{
+            'missing .deb' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f $deb) }
+                Expected = "The release is missing $deb."
+            }
+            'missing .deb checksum' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f "$deb.sha256") }
+                Expected = "The release is missing $deb.sha256."
+            }
+            '.deb of another version' = @{
+                Break = {
+                    param($f)
+                    Rename-Item -LiteralPath (Join-Path $f $deb) -NewName 'LeanRows-v0.0.1-linux-x86_64-preview.deb'
+                }
+                Expected = "The release is missing $deb."
+            }
+            '.deb changed after its checksum' = @{
+                Break = { param($f) [System.IO.File]::AppendAllText((Join-Path $f $deb), 'changed') }
+                Expected = "$deb does not match $deb.sha256."
+            }
+            'checksum names another file' = @{
+                Break = {
+                    param($f)
+                    $path = Join-Path $f "$deb.sha256"
+                    $text = [System.IO.File]::ReadAllText($path)
+                    [System.IO.File]::WriteAllText($path, $text.Replace("  $deb", '  leanrows.deb'))
+                }
+                Expected = "$deb.sha256 does not name $deb."
+            }
+            'extra file' = @{
+                Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'qa-receipt.json'), '{}') }
+                Expected = 'The release folder holds files linux.yml does not attach: qa-receipt.json.'
+            }
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $folder = New-ReleaseFolder -Name ($case.Key -replace '[^A-Za-z0-9]', '-')
+            & $case.Value.Break $folder
+            $failure = Get-SetFailure -Folder $folder
+            Assert-True -Condition ($failure.StartsWith($case.Value.Expected)) `
+                -Message "Linux release set case '$($case.Key)' should fail with '$($case.Value.Expected)'; it gave '$failure'."
+        }
+    }
+    finally {
+        if ([System.IO.Directory]::Exists($temporaryRoot)) {
+            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+        }
+    }
 }
 
 function Find-WindowsSdkTool {
@@ -1259,11 +1432,21 @@ function Test-DeterministicPackage {
     }
 }
 
+if (-not [string]::IsNullOrWhiteSpace($ReleaseDirectory)) {
+    # The release job checks the files it attaches; the contract checks
+    # below run in windows.yml.
+    Test-LinuxReleaseSet -Directory $ReleaseDirectory `
+        -Version ([string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1')))
+    Write-Output 'LeanRows Linux release set passed.'
+    return
+}
+
 Test-PowerShellParsing
 Test-InstallerContract
 Test-WindowsSourceContract
 Test-WorkflowContract
 Test-StorePackageContract
+Test-LinuxReleaseSetCases
 
 if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
     Test-WindowsBinaryMetadata -ApplicationBinary $BinaryPath
