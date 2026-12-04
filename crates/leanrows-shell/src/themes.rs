@@ -3,7 +3,7 @@
 //! it saves the choice and how it paints; the colours and names live here so
 //! the two cannot drift.
 
-use crate::localization::strings;
+use crate::localization::{fill, strings};
 
 /// The theme the reader chose. System follows the desktop.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -99,6 +99,93 @@ impl ThemeMode {
 
 /// The theme shortcut, as the tooltip and the shortcut list show it.
 pub const THEME_SHORTCUT: &str = "Ctrl+Shift+T";
+
+/// Palette selected after system preference and high contrast are applied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EffectiveTheme {
+    Light,
+    Dark,
+    Dim,
+    Dusk,
+    HighContrast,
+}
+
+impl EffectiveTheme {
+    /// Dark, Dim and Dusk use a dark title bar and dark native controls.
+    #[must_use]
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::Dim | Self::Dusk)
+    }
+}
+
+/// The theme painted, given the choice, whether high contrast is on and
+/// whether the system asks for dark. A high contrast state that could not be
+/// read counts as on.
+#[must_use]
+pub fn select_effective_theme(
+    preference: ThemeMode,
+    high_contrast: Option<bool>,
+    system_dark: Option<bool>,
+) -> EffectiveTheme {
+    // If the accessibility setting cannot be read, fail closed to the system
+    // color palette rather than risk obscuring a contrast theme.
+    if high_contrast != Some(false) {
+        return EffectiveTheme::HighContrast;
+    }
+    match preference {
+        ThemeMode::Dark => EffectiveTheme::Dark,
+        ThemeMode::Dim => EffectiveTheme::Dim,
+        ThemeMode::Dusk => EffectiveTheme::Dusk,
+        ThemeMode::System if system_dark == Some(true) => EffectiveTheme::Dark,
+        // A missing or unreadable system preference falls back to the
+        // fully supported light palette.
+        ThemeMode::Light | ThemeMode::System => EffectiveTheme::Light,
+    }
+}
+
+/// "Dusk", or "System (Dark)", so the name never depends on colour alone.
+/// Under Windows high contrast every theme shows system colours, so the name
+/// says so; the string names Windows.
+#[must_use]
+pub fn theme_display_name(preference: ThemeMode, effective: EffectiveTheme) -> String {
+    let strings = strings();
+    if effective == EffectiveTheme::HighContrast {
+        return fill(
+            strings.theme_high_contrast,
+            &[("theme", &preference.label())],
+        );
+    }
+    if preference == ThemeMode::System {
+        let shown = if effective.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        return fill(strings.theme_system_resolved, &[("theme", &shown.label())]);
+    }
+    preference.label().to_owned()
+}
+
+/// The theme button's tooltip, as in `LeanMark`.
+#[must_use]
+pub fn theme_tooltip(preference: ThemeMode, effective: EffectiveTheme) -> String {
+    fill(
+        strings().theme_tooltip,
+        &[
+            ("theme", &theme_display_name(preference, effective)),
+            ("keys", &THEME_SHORTCUT),
+        ],
+    )
+}
+
+/// The theme button's accessible name, as `LeanMark`'s `aria-label`.
+#[must_use]
+pub fn theme_accessible_name(preference: ThemeMode, effective: EffectiveTheme) -> String {
+    fill(
+        strings().theme_accessible,
+        &[("theme", &theme_display_name(preference, effective))],
+    )
+}
 
 /// One colour, eight bits a channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -242,7 +329,10 @@ pub const DUSK: ThemeColors = ThemeColors {
 
 #[cfg(test)]
 mod tests {
-    use super::{DARK, DIM, DUSK, LIGHT, Rgb, ThemeMode};
+    use super::{
+        DARK, DIM, DUSK, EffectiveTheme, LIGHT, Rgb, ThemeMode, select_effective_theme,
+        theme_accessible_name, theme_display_name, theme_tooltip,
+    };
 
     #[test]
     fn saved_names_round_trip_and_ignore_ascii_case() {
@@ -268,5 +358,95 @@ mod tests {
     fn colours_write_as_css_hex() {
         assert_eq!(Rgb::new(0x1d, 0x4e, 0xd8).hex(), "#1d4ed8");
         assert_eq!(Rgb::new(0, 0, 0).hex(), "#000000");
+    }
+
+    #[test]
+    fn theme_names_never_depend_on_colour_alone() {
+        use EffectiveTheme::{Dark, Dusk, HighContrast, Light};
+        assert_eq!(theme_display_name(ThemeMode::System, Dark), "System (Dark)");
+        assert_eq!(
+            theme_display_name(ThemeMode::System, Light),
+            "System (Light)"
+        );
+        assert_eq!(theme_display_name(ThemeMode::Dusk, Dusk), "Dusk");
+        assert_eq!(
+            theme_display_name(ThemeMode::System, HighContrast),
+            "System (Windows high contrast)"
+        );
+        assert_eq!(
+            theme_display_name(ThemeMode::Dim, HighContrast),
+            "Dim (Windows high contrast)"
+        );
+        assert_eq!(
+            theme_tooltip(ThemeMode::System, Dark),
+            "Theme: System (Dark) (Ctrl+Shift+T)"
+        );
+        assert_eq!(
+            theme_accessible_name(ThemeMode::Dusk, Dusk),
+            "Theme: Dusk. Activate to change theme."
+        );
+    }
+
+    #[test]
+    fn dim_and_dusk_are_dark_and_apply_as_chosen() {
+        for (mode, effective) in [
+            (ThemeMode::Dim, EffectiveTheme::Dim),
+            (ThemeMode::Dusk, EffectiveTheme::Dusk),
+        ] {
+            assert_eq!(
+                select_effective_theme(mode, Some(false), Some(false)),
+                effective
+            );
+            assert_eq!(
+                select_effective_theme(mode, Some(false), Some(true)),
+                effective
+            );
+            assert!(effective.is_dark());
+        }
+        assert!(EffectiveTheme::Dark.is_dark());
+        assert!(!EffectiveTheme::Light.is_dark());
+        assert!(!EffectiveTheme::HighContrast.is_dark());
+    }
+
+    #[test]
+    fn high_contrast_overrides_every_preference_and_unknown_state() {
+        for preference in ThemeMode::ALL {
+            assert_eq!(
+                select_effective_theme(preference, Some(true), Some(false)),
+                EffectiveTheme::HighContrast
+            );
+            assert_eq!(
+                select_effective_theme(preference, None, Some(true)),
+                EffectiveTheme::HighContrast
+            );
+        }
+    }
+
+    #[test]
+    fn system_mode_follows_system_and_falls_back_safely_to_light() {
+        assert_eq!(
+            select_effective_theme(ThemeMode::System, Some(false), Some(true)),
+            EffectiveTheme::Dark
+        );
+        assert_eq!(
+            select_effective_theme(ThemeMode::System, Some(false), Some(false)),
+            EffectiveTheme::Light
+        );
+        assert_eq!(
+            select_effective_theme(ThemeMode::System, Some(false), None),
+            EffectiveTheme::Light
+        );
+    }
+
+    #[test]
+    fn explicit_theme_overrides_the_system_app_preference() {
+        assert_eq!(
+            select_effective_theme(ThemeMode::Light, Some(false), Some(true)),
+            EffectiveTheme::Light
+        );
+        assert_eq!(
+            select_effective_theme(ThemeMode::Dark, Some(false), Some(false)),
+            EffectiveTheme::Dark
+        );
     }
 }

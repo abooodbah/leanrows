@@ -32,7 +32,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Result as WindowsResult, w};
 
 use crate::ShellError;
-use crate::localization::fill;
 
 const BASE_DPI: u32 = 96;
 const REGISTRY_THEME_BUFFER_UNITS: usize = 16;
@@ -98,51 +97,8 @@ pub(super) enum Swatch {
 /// The ring around every dot, the same grey in every theme.
 pub(super) const SWATCH_RING: UiColor = UiColor::from_rgb(leanrows_shell::themes::SWATCH_RING);
 
-pub(super) use leanrows_shell::themes::THEME_SHORTCUT;
-
-/// "Dusk", or "System (Dark)", so the name never depends on colour alone.
-/// Under Windows high contrast every theme shows system colours, so the name
-/// says so.
-#[must_use]
-pub(super) fn theme_display_name(preference: ThemeMode, effective: EffectiveTheme) -> String {
-    let strings = crate::localization::strings();
-    if effective == EffectiveTheme::HighContrast {
-        return fill(
-            strings.theme_high_contrast,
-            &[("theme", &preference.label())],
-        );
-    }
-    if preference == ThemeMode::System {
-        let shown = if effective.is_dark() {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        return fill(strings.theme_system_resolved, &[("theme", &shown.label())]);
-    }
-    preference.label().to_owned()
-}
-
-/// The theme button's tooltip, as in `LeanMark`.
-#[must_use]
-pub(super) fn theme_tooltip(preference: ThemeMode, effective: EffectiveTheme) -> String {
-    fill(
-        crate::localization::strings().theme_tooltip,
-        &[
-            ("theme", &theme_display_name(preference, effective)),
-            ("keys", &THEME_SHORTCUT),
-        ],
-    )
-}
-
-/// The theme button's accessible name, as `LeanMark`'s `aria-label`.
-#[must_use]
-pub(super) fn theme_accessible_name(preference: ThemeMode, effective: EffectiveTheme) -> String {
-    fill(
-        crate::localization::strings().theme_accessible,
-        &[("theme", &theme_display_name(preference, effective))],
-    )
-}
+use leanrows_shell::themes::select_effective_theme;
+pub(super) use leanrows_shell::themes::{EffectiveTheme, theme_accessible_name, theme_tooltip};
 
 /// `LeanMark`'s `.wordmark` square: its fill and its letters' colour. Under
 /// high contrast it is the surface with primary text and a border.
@@ -159,24 +115,6 @@ pub(super) fn wordmark_colors(effective: EffectiveTheme, palette: Palette) -> (U
         ),
         EffectiveTheme::Dim | EffectiveTheme::Dusk => (palette.text_primary, palette.canvas),
         EffectiveTheme::HighContrast => (palette.surface, palette.text_primary),
-    }
-}
-
-/// Palette selected after system preference and high contrast are applied.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum EffectiveTheme {
-    Light,
-    Dark,
-    Dim,
-    Dusk,
-    HighContrast,
-}
-
-impl EffectiveTheme {
-    /// Dark, Dim and Dusk use a dark title bar and dark native controls.
-    #[must_use]
-    pub(super) const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark | Self::Dim | Self::Dusk)
     }
 }
 
@@ -571,27 +509,6 @@ fn effective_theme(preference: ThemeMode) -> EffectiveTheme {
         query_high_contrast().ok(),
         query_system_uses_dark_apps(),
     )
-}
-
-fn select_effective_theme(
-    preference: ThemeMode,
-    high_contrast: Option<bool>,
-    system_dark: Option<bool>,
-) -> EffectiveTheme {
-    // If the accessibility setting cannot be read, fail closed to the system
-    // color palette rather than risk obscuring a contrast theme.
-    if high_contrast != Some(false) {
-        return EffectiveTheme::HighContrast;
-    }
-    match preference {
-        ThemeMode::Dark => EffectiveTheme::Dark,
-        ThemeMode::Dim => EffectiveTheme::Dim,
-        ThemeMode::Dusk => EffectiveTheme::Dusk,
-        ThemeMode::System if system_dark == Some(true) => EffectiveTheme::Dark,
-        // A missing or malformed Windows preference safely falls back to the
-        // fully supported light palette.
-        ThemeMode::Light | ThemeMode::System => EffectiveTheme::Light,
-    }
 }
 
 fn query_system_uses_dark_apps() -> Option<bool> {
@@ -1023,7 +940,6 @@ mod tests {
     use super::{
         EffectiveTheme, Palette, SWATCH_RING, Swatch, ThemeMode, ThemeModeExt, UiColor, UiMetrics,
         fallback_logfont, grid_definitions, parse_apps_use_light_theme, parse_theme_mode,
-        select_effective_theme, theme_accessible_name, theme_display_name, theme_tooltip,
         wordmark_colors,
     };
 
@@ -1143,33 +1059,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_names_never_depend_on_colour_alone() {
-        use EffectiveTheme::{Dark, Dusk, HighContrast, Light};
-        assert_eq!(theme_display_name(ThemeMode::System, Dark), "System (Dark)");
-        assert_eq!(
-            theme_display_name(ThemeMode::System, Light),
-            "System (Light)"
-        );
-        assert_eq!(theme_display_name(ThemeMode::Dusk, Dusk), "Dusk");
-        assert_eq!(
-            theme_display_name(ThemeMode::System, HighContrast),
-            "System (Windows high contrast)"
-        );
-        assert_eq!(
-            theme_display_name(ThemeMode::Dim, HighContrast),
-            "Dim (Windows high contrast)"
-        );
-        assert_eq!(
-            theme_tooltip(ThemeMode::System, Dark),
-            "Theme: System (Dark) (Ctrl+Shift+T)"
-        );
-        assert_eq!(
-            theme_accessible_name(ThemeMode::Dusk, Dusk),
-            "Theme: Dusk. Activate to change theme."
-        );
-    }
-
-    #[test]
     fn wordmark_follows_leanmarks_colours() {
         // .wordmark: neutral-900 on white in Light, neutral-50 with
         // neutral-950 text in Dark, and text-primary with canvas text in
@@ -1209,27 +1098,6 @@ mod tests {
     }
 
     #[test]
-    fn dim_and_dusk_are_dark_and_apply_as_chosen() {
-        for (mode, effective) in [
-            (ThemeMode::Dim, EffectiveTheme::Dim),
-            (ThemeMode::Dusk, EffectiveTheme::Dusk),
-        ] {
-            assert_eq!(
-                select_effective_theme(mode, Some(false), Some(false)),
-                effective
-            );
-            assert_eq!(
-                select_effective_theme(mode, Some(false), Some(true)),
-                effective
-            );
-            assert!(effective.is_dark());
-        }
-        assert!(EffectiveTheme::Dark.is_dark());
-        assert!(!EffectiveTheme::Light.is_dark());
-        assert!(!EffectiveTheme::HighContrast.is_dark());
-    }
-
-    #[test]
     fn registry_parser_is_bounded_case_insensitive_and_fail_closed() {
         let system: Vec<u16> = "SyStEm\0".encode_utf16().collect();
         let light: Vec<u16> = "LIGHT\0".encode_utf16().collect();
@@ -1252,52 +1120,100 @@ mod tests {
     }
 
     #[test]
-    fn high_contrast_overrides_every_preference_and_unknown_state() {
-        for preference in ThemeMode::ALL {
-            assert_eq!(
-                select_effective_theme(preference, Some(true), Some(false)),
-                EffectiveTheme::HighContrast
-            );
-            assert_eq!(
-                select_effective_theme(preference, None, Some(true)),
-                EffectiveTheme::HighContrast
-            );
-        }
-    }
-
-    #[test]
-    fn system_mode_follows_windows_and_falls_back_safely_to_light() {
-        assert_eq!(
-            select_effective_theme(ThemeMode::System, Some(false), Some(true)),
-            EffectiveTheme::Dark
-        );
-        assert_eq!(
-            select_effective_theme(ThemeMode::System, Some(false), Some(false)),
-            EffectiveTheme::Light
-        );
-        assert_eq!(
-            select_effective_theme(ThemeMode::System, Some(false), None),
-            EffectiveTheme::Light
-        );
-    }
-
-    #[test]
-    fn explicit_theme_overrides_the_windows_app_preference() {
-        assert_eq!(
-            select_effective_theme(ThemeMode::Light, Some(false), Some(true)),
-            EffectiveTheme::Light
-        );
-        assert_eq!(
-            select_effective_theme(ThemeMode::Dark, Some(false), Some(false)),
-            EffectiveTheme::Dark
-        );
-    }
-
-    #[test]
     fn metrics_scale_and_zero_dpi_is_safe() {
         assert_eq!(UiMetrics::for_dpi(0), UiMetrics::for_dpi(96));
         assert_eq!(UiMetrics::for_dpi(144).topbar_height, 84);
         assert_eq!(UiMetrics::for_dpi(192).control_target, 80);
+    }
+
+    /// Every colour of the four branded palettes, as written here before
+    /// they moved to the shell, so a field mapped to the wrong colour fails.
+    #[test]
+    fn branded_palettes_keep_every_colour_from_before_the_move() {
+        assert_eq!(
+            super::light_palette(),
+            Palette {
+                canvas: UiColor::rgb(0xfa, 0xf9, 0xf7),
+                surface: UiColor::rgb(0xff, 0xff, 0xff),
+                surface_muted: UiColor::rgb(0xf4, 0xf2, 0xee),
+                border: UiColor::rgb(0xe8, 0xe4, 0xdc),
+                text_primary: UiColor::rgb(0x1a, 0x19, 0x17),
+                text_secondary: UiColor::rgb(0x5a, 0x55, 0x4c),
+                text_disabled: UiColor::rgb(0xa7, 0xa1, 0x95),
+                accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
+                accent_text: UiColor::rgb(0xff, 0xff, 0xff),
+                focus: UiColor::rgb(0x3b, 0x82, 0xf6),
+                selection: UiColor::rgb(0xcb, 0xdc, 0xff),
+                selection_text: UiColor::rgb(0x1a, 0x19, 0x17),
+                find: UiColor::rgb(0xf8, 0xd6, 0x6d),
+                find_current: UiColor::rgb(0xef, 0x9f, 0x27),
+                warning_surface: UiColor::rgb(0xff, 0xfb, 0xeb),
+                danger_surface: UiColor::rgb(0xfe, 0xf2, 0xf2),
+            }
+        );
+        assert_eq!(
+            super::dark_palette(),
+            Palette {
+                canvas: UiColor::rgb(0x0e, 0x0d, 0x0b),
+                surface: UiColor::rgb(0x1a, 0x19, 0x17),
+                surface_muted: UiColor::rgb(0x2b, 0x29, 0x24),
+                border: UiColor::rgb(0x2b, 0x29, 0x24),
+                text_primary: UiColor::rgb(0xfa, 0xf9, 0xf7),
+                text_secondary: UiColor::rgb(0xd5, 0xcf, 0xc3),
+                text_disabled: UiColor::rgb(0x71, 0x6b, 0x5f),
+                accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
+                accent_text: UiColor::rgb(0xff, 0xff, 0xff),
+                focus: UiColor::rgb(0x3b, 0x82, 0xf6),
+                selection: UiColor::rgb(0x23, 0x46, 0x8c),
+                selection_text: UiColor::rgb(0xfa, 0xf9, 0xf7),
+                find: UiColor::rgb(0x73, 0x5d, 0x1e),
+                find_current: UiColor::rgb(0xb4, 0x53, 0x09),
+                warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
+                danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
+            }
+        );
+        assert_eq!(
+            super::dim_palette(),
+            Palette {
+                canvas: UiColor::rgb(0x1e, 0x20, 0x23),
+                surface: UiColor::rgb(0x25, 0x28, 0x2c),
+                surface_muted: UiColor::rgb(0x2d, 0x30, 0x35),
+                border: UiColor::rgb(0x39, 0x3d, 0x43),
+                text_primary: UiColor::rgb(0xc8, 0xcc, 0xd2),
+                text_secondary: UiColor::rgb(0x9e, 0xa4, 0xac),
+                text_disabled: UiColor::rgb(0x6c, 0x72, 0x7a),
+                accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
+                accent_text: UiColor::rgb(0xff, 0xff, 0xff),
+                focus: UiColor::rgb(0x6c, 0x9b, 0xe0),
+                selection: UiColor::rgb(0x34, 0x48, 0x6a),
+                selection_text: UiColor::rgb(0xc8, 0xcc, 0xd2),
+                find: UiColor::rgb(0x5c, 0x4d, 0x1f),
+                find_current: UiColor::rgb(0x7a, 0x53, 0x17),
+                warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
+                danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
+            }
+        );
+        assert_eq!(
+            super::dusk_palette(),
+            Palette {
+                canvas: UiColor::rgb(0x22, 0x1e, 0x19),
+                surface: UiColor::rgb(0x29, 0x24, 0x1e),
+                surface_muted: UiColor::rgb(0x32, 0x2c, 0x25),
+                border: UiColor::rgb(0x3f, 0x38, 0x30),
+                text_primary: UiColor::rgb(0xd4, 0xc8, 0xb4),
+                text_secondary: UiColor::rgb(0xa9, 0x9c, 0x87),
+                text_disabled: UiColor::rgb(0x77, 0x6c, 0x5c),
+                accent: UiColor::rgb(0x1d, 0x4e, 0xd8),
+                accent_text: UiColor::rgb(0xff, 0xff, 0xff),
+                focus: UiColor::rgb(0xc9, 0x9a, 0x62),
+                selection: UiColor::rgb(0x4d, 0x3f, 0x2c),
+                selection_text: UiColor::rgb(0xd4, 0xc8, 0xb4),
+                find: UiColor::rgb(0x6a, 0x54, 0x20),
+                find_current: UiColor::rgb(0x82, 0x56, 0x1c),
+                warning_surface: UiColor::rgb(0x43, 0x35, 0x19),
+                danger_surface: UiColor::rgb(0x44, 0x27, 0x26),
+            }
+        );
     }
 
     #[test]
