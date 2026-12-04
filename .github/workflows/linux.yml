@@ -140,9 +140,10 @@ jobs:
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage" "$LEANROWS_VERSION" \
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$RUNNER_TEMP/appimage-tools"
 
-      # Another version's name, and a copy of the script whose pinned runtime
-      # digest is not the download's, must stop before anything is built.
-      - name: The AppImage script refuses another version and a tool that is not the pinned one
+      # Another version's name, a copy of the script whose pinned runtime
+      # digest is not the download's, and a Cargo.toml that names no GTK
+      # version must each stop before anything is built.
+      - name: The AppImage script refuses another version, a tool that is not the pinned one and no GTK floor
         run: |
           if bash scripts/package-appimage.sh \
               "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" 0.0.1 "$RUNNER_TEMP/refused-appimage" \
@@ -167,6 +168,18 @@ jobs:
           cat "$RUNNER_TEMP/pinned.txt"
           grep -Fq "SHA-256 of https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 does not match the pinned digest" \
             "$RUNNER_TEMP/pinned.txt"
+          copy="$RUNNER_TEMP/no-floor"
+          mkdir -p "$copy/crates/leanrows-gtk"
+          cp -r scripts packaging "$copy/"
+          sed 's/, features = \["v4_[0-9]*"\]//' crates/leanrows-gtk/Cargo.toml > "$copy/crates/leanrows-gtk/Cargo.toml"
+          if bash "$copy/scripts/package-appimage.sh" \
+              "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/refused-appimage" \
+              "$RUNNER_TEMP/appimage-tools" 2> "$RUNNER_TEMP/no-floor.txt"; then
+            echo "the script built an AppImage with no GTK floor" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/no-floor.txt"
+          grep -Fq "could not read the GTK floor from crates/leanrows-gtk/Cargo.toml" "$RUNNER_TEMP/no-floor.txt"
           test ! -e "$RUNNER_TEMP/refused-appimage/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
 
       - name: Upload the package

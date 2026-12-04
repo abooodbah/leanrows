@@ -51,11 +51,20 @@ case_() {
   }
   [ -z "$break_packed" ] || "$break_packed" "$dir/out/$name"
   (cd "$dir/out" && sha256sum "$name" > "$name.sha256")
-  if [ "$label" = checksum ]; then
-    printf '%064d  %s\n' 0 "$name" > "$dir/out/$name.sha256"
-  fi
+  # The cases that break the name or the checksum file, not the tree.
+  local checked="$dir/out/$name" line
+  case $label in
+    checksum) printf '%064d  %s\n' 0 "$name" > "$dir/out/$name.sha256" ;;
+    no-checksum-file) rm "$dir/out/$name.sha256" ;;
+    two-line-checksum) line=$(cat "$dir/out/$name.sha256"); printf '%s\n%s\n' "$line" "$line" > "$dir/out/$name.sha256" ;;
+    checksum-names-another) sed -i "s/  $name\$/  leanrows.AppImage/" "$dir/out/$name.sha256" ;;
+    other-name)
+      checked="$dir/out/LeanRows-v0.0.1-linux-x86_64-preview.AppImage"
+      mv "$dir/out/$name" "$checked"
+      ;;
+  esac
   local output
-  if output=$(bash "$check" "$dir/out/$name" "$version" "$package" 2>&1); then
+  if output=$(bash "$check" "$checked" "$version" "$package" 2>&1); then
     echo "FAIL $label: the check passed"
     failed=$((failed + 1))
   elif printf '%s\n' "$output" | grep -Fq -- "$expected"; then
@@ -77,7 +86,7 @@ lower_glibc_floor() { sed -i 's/^glibc_floor=.*/glibc_floor=2.17/' "$1/AppRun"; 
 other_exec() { sed -i 's#usr/bin/leanrows" "\$@"#usr/bin/leanrows"#' "$1/AppRun"; }
 group_writable_apprun() { chmod 775 "$1/AppRun"; }
 no_appdata() { rm "$1/usr/share/metainfo/$app_id.appdata.xml"; }
-bad_desktop() { sed -i 's#^Terminal=false#Terminal=maybe#' "$1/$app_id.desktop"; }
+other_desktop() { sed -i 's#^Exec=leanrows %F#Exec=leanrows-gtk %F#' "$1/$app_id.desktop"; }
 other_icon() { cp "$1/usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/$app_id.png"; }
 not_executable() { chmod 644 "$1/usr/bin/leanrows"; }
 other_dir_icon() { ln -sf "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/.DirIcon"; }
@@ -92,6 +101,10 @@ other_runtime() {
 old_release() { sed -i "s#<release version=\"$version\"#<release version=\"0.0.1\"#" "$1/usr/share/metainfo/$app_id.appdata.xml"; }
 
 case_ checksum "the checksum does not match" same_tree
+case_ no-checksum-file "missing $name.sha256" same_tree
+case_ two-line-checksum "the checksum file is not one line" same_tree
+case_ checksum-names-another "the checksum file does not name $name" same_tree
+case_ other-name "the AppImage is named LeanRows-v0.0.1-linux-x86_64-preview.AppImage, not $name" same_tree
 case_ other-runtime "the runtime is not the pinned type2-runtime" same_tree other_runtime
 case_ bundled-library "the AppImage bundles a library" bundled_library
 case_ second-elf "the ELF files are not just usr/bin/leanrows" second_elf
@@ -103,7 +116,7 @@ case_ lower-glibc-floor "AppRun is not packaging/appimage/AppRun" lower_glibc_fl
 case_ other-exec "AppRun is not packaging/appimage/AppRun" other_exec
 case_ group-writable-apprun "AppRun's mode is 775" group_writable_apprun
 case_ no-appdata "unexpected files" no_appdata
-case_ other-desktop "the top-level desktop entry is not the package's" bad_desktop
+case_ other-desktop "the top-level desktop entry is not the package's" other_desktop
 case_ other-icon "the top-level icon is not branding/leanrows-icon.png" other_icon
 case_ other-dir-icon ".DirIcon does not point at $app_id.png" other_dir_icon
 case_ old-release "the metadata is not the package's" old_release
