@@ -88,10 +88,13 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     let wide = PathBuf::from(directory).join("wide_1m_64cols.csv");
     let smoke =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/document-smoke.csv");
+    let workbook = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/xlsx/openpyxl-features.xlsx");
     let output = Command::new(env!("CARGO_BIN_EXE_leanrows-macos"))
         .arg("--feature-test")
         .arg(&wide)
         .arg(&smoke)
+        .arg(&workbook)
         .output()
         .map_err(|error| format!("could not start the app: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -159,6 +162,16 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
     // With Match case on, R500000_C7 matches nothing: every cell is lower
     // case.
     check("match_case_hits", "0")?;
+    // Separator > Semicolon opens the comma-separated file again as one
+    // column; Encoding > Windows-1252 is reported as chosen; Reload keeps
+    // both choices.
+    check("columns_after_semicolon", "1")?;
+    check("encoding_after_choice", "Windows-1252")?;
+    check("choices_kept_on_reload", "true")?;
+    // Next sheet moves the workbook from its first shown sheet to the
+    // second.
+    check("sheet_before_next", "1")?;
+    check("sheet_after_next", "2")?;
     if output.status.success() {
         Ok(())
     } else {

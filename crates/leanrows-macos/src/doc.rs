@@ -10,12 +10,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatch2::DispatchQueue;
-use leanrows_core::{SortPhase, SortRequest};
+use leanrows_core::{Separator, SortPhase, SortRequest, TextEncoding};
+use leanrows_shell::choices::{encoding_choices, reload_choices, separator_choices, sheet_choices};
 use leanrows_shell::columns::{
     ColumnView, HiddenColumns, column_title, hidden_status, hide_refusal,
 };
 use leanrows_shell::document_engine::CellEncoding;
-use leanrows_shell::document_engine::UiColumnLayout;
+use leanrows_shell::document_engine::{
+    DocumentEncoding, DocumentSeparator, OpenChoices, UiColumnLayout,
+};
 use leanrows_shell::find::{
     ActiveFind, MAX_COPY_BYTES, MAX_FIND_UTF16_UNITS, RevealedMatch, find_requested,
     parse_one_based_row, query_match_to_reveal, query_mode_description,
@@ -44,6 +47,15 @@ const FIELD_HEIGHT: f64 = 24.0;
 const FIND_WIDTH: f64 = 240.0;
 const GOTO_WIDTH: f64 = 110.0;
 const TABBING_IDENTIFIER: &str = "io.github.abooodbah.LeanRows.document";
+
+/// A file's separator, encoding and sheet, as the File menu shows them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileChoices {
+    pub separator: Option<DocumentSeparator>,
+    pub encoding: Option<DocumentEncoding>,
+    /// The shown sheet's place among the shown sheets, and their number.
+    pub sheets: Option<(usize, usize)>,
+}
 
 /// What the app should do after a worker event, beyond drawing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -254,10 +266,23 @@ impl Doc {
                 .map_err(|error| error.to_string())?;
             self.worker = Some(worker);
         }
+        self.submit(path, OpenChoices::default());
+        Ok(())
+    }
+
+    /// Opens this window's file again with `choices`: a new snapshot, every
+    /// column shown, the file's order, no search, as GTK's `reopen`.
+    pub fn reopen(&mut self, choices: OpenChoices) {
+        if let Some(path) = self.path.clone() {
+            self.submit(&path, choices);
+        }
+    }
+
+    fn submit(&mut self, path: &Path, choices: OpenChoices) {
         let Some(worker) = &self.worker else {
-            return Ok(());
+            return;
         };
-        self.serial = worker.submit_path(path.to_path_buf());
+        self.serial = worker.submit_path_choices(path.to_path_buf(), choices);
         self.path = Some(path.to_path_buf());
         self.cached = CachedRange::default();
         self.pending = None;
@@ -281,7 +306,6 @@ impl Doc {
         self.window.setTitle(&NSString::from_str(&name));
         self.grid.set_accessibility_name(&name);
         self.set_status(strings().status_opening);
-        Ok(())
     }
 
     pub fn set_status(&self, text: &str) {
@@ -465,11 +489,60 @@ impl Doc {
     }
 
     /// Reads the file again from the start, as F5 does on Windows.
-    pub fn reload(&mut self, drain: fn(u32)) {
-        if let Some(path) = self.path.clone()
-            && let Err(error) = self.open(&path, drain)
+    /// Reads the file again with the same sheet, and the separator and
+    /// encoding the reader chose, as F5 does on Windows.
+    pub fn reload(&mut self) {
+        let event = self.latest.as_ref();
+        let choices = reload_choices(
+            event.and_then(|event| event.sheets.as_deref()),
+            event.and_then(|event| event.separator),
+            event.and_then(|event| event.encoding),
+        );
+        self.reopen(choices);
+    }
+
+    /// Separator menu: opens the file again with `chosen`.
+    pub fn choose_separator(&mut self, chosen: Separator) {
+        let event = self.latest.as_ref();
+        if let Some(choices) =
+            event.and_then(|event| separator_choices(event.separator, event.encoding, chosen))
         {
-            self.set_status(&error);
+            self.reopen(choices);
+        }
+    }
+
+    /// Encoding menu: opens the file again with `chosen`.
+    pub fn choose_encoding(&mut self, chosen: TextEncoding) {
+        let event = self.latest.as_ref();
+        if let Some(choices) =
+            event.and_then(|event| encoding_choices(event.separator, event.encoding, chosen))
+        {
+            self.reopen(choices);
+        }
+    }
+
+    /// Next sheet, or Previous sheet, of a workbook.
+    pub fn switch_sheet(&mut self, forward: bool) {
+        let sheets = self
+            .latest
+            .as_ref()
+            .and_then(|event| event.sheets.as_deref());
+        if let Some(choices) = sheet_choices(sheets, forward) {
+            self.reopen(choices);
+        }
+    }
+
+    /// The separator, encoding and sheets of the file as the worker last
+    /// reported them, for the File menu's check marks.
+    #[must_use]
+    pub fn choices(&self) -> FileChoices {
+        let event = self.latest.as_ref();
+        FileChoices {
+            separator: event.and_then(|event| event.separator),
+            encoding: event.and_then(|event| event.encoding),
+            sheets: event
+                .and_then(|event| event.sheets.as_deref())
+                .and_then(|sheets| Some((sheets.position()?, sheets.choices.len()))),
         }
     }
 

@@ -14,7 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use leanrows_core::{SortDirection, SortMode, SortRequest};
+use leanrows_core::{Separator, SortDirection, SortMode, SortRequest, TextEncoding};
+use leanrows_shell::choices::{encoding_menu_label, separator_menu_label};
 use leanrows_shell::localization::{LanguageSetting, fill, set_current, strings};
 use leanrows_shell::tabs::MAX_OPEN_TABS;
 use leanrows_shell::worker::{QueryDirection, Worker};
@@ -30,12 +31,15 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSArray, NSUserDefaults};
 
 use crate::args::{Arguments, Mode};
-use crate::doc::Doc;
+use crate::doc::{Doc, FileChoices};
 use crate::features::Walk;
 use crate::grid_view::{FrameRecord, GridView, elapsed_us};
 use crate::measure::Measurement;
 use crate::memory::{phys_footprint, trim_heap};
-use crate::menus::{HIDE_TAG_BASE, TAB_TAG_BASE, add_item, command_for_tag};
+use crate::menus::{
+    ENCODING_TAG_BASE, HIDE_TAG_BASE, SEPARATOR_TAG_BASE, TAB_TAG_BASE, add_item, command_for_tag,
+    plain,
+};
 use crate::prefs::{Prefs, store, system_language_tag};
 use crate::settings_window::SettingsWindow;
 use crate::shortcuts::Command;
@@ -77,6 +81,8 @@ pub(crate) struct App {
     pub(crate) walk: Walk,
     /// The second file of a feature run, opened as a tab during the walk.
     pub(crate) second: Option<PathBuf>,
+    /// The third file of a feature run, a workbook, opened as a tab.
+    pub(crate) third: Option<PathBuf>,
     pub(crate) prefs: Prefs,
     /// Where the settings are saved; `None` in the test modes.
     store: Option<Retained<NSUserDefaults>>,
@@ -150,7 +156,7 @@ mod delegate {
             /// each time it opens.
             #[unsafe(method(menuNeedsUpdate:))]
             fn menu_needs_update(&self, menu: &NSMenu) {
-                super::fill_hide_menu(menu);
+                super::fill_menu(menu);
             }
         }
 
@@ -270,6 +276,7 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
             drawn_once: false,
             walk: Walk::default(),
             second: arguments.paths.get(1).cloned(),
+            third: arguments.paths.get(2).cloned(),
             prefs,
             store,
             settings: None,
@@ -408,6 +415,85 @@ fn find_from_field() {
 fn find_in_key_doc(direction: QueryDirection) {
     let case_sensitive = with_app(|app| app.match_case).unwrap_or_default();
     with_key_doc(|doc| doc.find(direction, case_sensitive));
+}
+
+/// Fills a submenu that shows the key window's file when it opens: Hide
+/// column, Separator or Encoding, told apart by their titles.
+fn fill_menu(menu: &NSMenu) {
+    let title = menu.title().to_string();
+    let text = strings();
+    if title == plain(text.menu_separator) {
+        fill_choice_menu(menu, true);
+    } else if title == plain(text.menu_encoding) {
+        fill_choice_menu(menu, false);
+    } else {
+        fill_hide_menu(menu);
+    }
+}
+
+/// The Separator (or Encoding) submenu: every choice, the one in use
+/// checked; none can be chosen for a file without one, such as a
+/// workbook.
+fn fill_choice_menu(menu: &NSMenu, separators: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    menu.removeAllItems();
+    let Some(target) = with_app(|app| app.delegate.clone()) else {
+        return;
+    };
+    let target: &AnyObject = &target;
+    let mut choices = FileChoices::default();
+    with_key_doc(|doc| choices = doc.choices());
+    let entries: Vec<(String, bool, bool)> = if separators {
+        Separator::ALL
+            .iter()
+            .map(|separator| {
+                (
+                    plain(separator_menu_label(*separator)),
+                    choices.separator.is_some(),
+                    choices
+                        .separator
+                        .is_some_and(|current| current.separator == *separator),
+                )
+            })
+            .collect()
+    } else {
+        TextEncoding::ALL
+            .iter()
+            .map(|encoding| {
+                (
+                    plain(encoding_menu_label(*encoding)),
+                    choices.encoding.is_some(),
+                    choices
+                        .encoding
+                        .is_some_and(|current| current.encoding == *encoding),
+                )
+            })
+            .collect()
+    };
+    let base = if separators {
+        SEPARATOR_TAG_BASE
+    } else {
+        ENCODING_TAG_BASE
+    };
+    for (index, (title, enabled, checked)) in entries.into_iter().enumerate() {
+        let item = add_item(
+            mtm,
+            menu,
+            &title,
+            Some(sel!(menuCommand:)),
+            "",
+            Some(target),
+        );
+        item.setTag(base + isize::try_from(index).unwrap_or(0));
+        item.setEnabled(enabled);
+        item.setState(if checked {
+            objc2_app_kit::NSControlStateValueOn
+        } else {
+            objc2_app_kit::NSControlStateValueOff
+        });
+    }
 }
 
 /// Fills the Hide column submenu with the key window's shown columns; the
@@ -581,7 +667,17 @@ fn selected_index(sender: Option<&AnyObject>) -> Option<usize> {
 
 /// Runs the menu item or button with `tag`.
 pub(crate) fn run_tag(tag: isize) {
-    if tag > HIDE_TAG_BASE {
+    if tag >= ENCODING_TAG_BASE {
+        let index = usize::try_from(tag - ENCODING_TAG_BASE).unwrap_or(usize::MAX);
+        if let Some(encoding) = TextEncoding::ALL.get(index).copied() {
+            with_key_doc(|doc| doc.choose_encoding(encoding));
+        }
+    } else if tag >= SEPARATOR_TAG_BASE {
+        let index = usize::try_from(tag - SEPARATOR_TAG_BASE).unwrap_or(usize::MAX);
+        if let Some(separator) = Separator::ALL.get(index).copied() {
+            with_key_doc(|doc| doc.choose_separator(separator));
+        }
+    } else if tag > HIDE_TAG_BASE {
         let column = usize::try_from(tag - HIDE_TAG_BASE).unwrap_or(0);
         with_key_doc(|doc| doc.hide_column(column));
     } else if (TAB_TAG_BASE + 1..=TAB_TAG_BASE + 8).contains(&tag) {
@@ -596,7 +692,9 @@ pub(crate) fn run_tag(tag: isize) {
 pub(crate) fn run_command(command: Command) {
     match command {
         Command::Open => show_open_panel(),
-        Command::Reload => with_key_doc(|doc| doc.reload(drain_doc)),
+        Command::Reload => with_key_doc(Doc::reload),
+        Command::NextSheet => with_key_doc(|doc| doc.switch_sheet(true)),
+        Command::PreviousSheet => with_key_doc(|doc| doc.switch_sheet(false)),
         Command::CopyRows => with_key_doc(|doc| doc.copy_active_row()),
         Command::GoTo => with_key_doc(|doc| {
             doc.window.makeFirstResponder(Some(&doc.goto));

@@ -20,7 +20,9 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 
 use crate::app::{App, open_path, quit, run_after, with_app};
 use crate::grid_view::GridView;
+use crate::menus::{ENCODING_TAG_BASE, SEPARATOR_TAG_BASE};
 use crate::shortcuts::Command;
+use leanrows_core::{Separator, TextEncoding};
 
 /// The row the find step searches for, counted from 0.
 pub const FIND_ROW: u64 = 500_000;
@@ -41,6 +43,12 @@ pub enum Stage {
     OpeningTab,
     ClosingTab,
     MatchCase,
+    Separator,
+    Encoding,
+    Reloading,
+    Workbook,
+    NextSheet,
+    ClosingWorkbook,
     Settings,
     Done,
 }
@@ -57,6 +65,12 @@ impl Stage {
             Self::OpeningTab => "opening the second file as a tab",
             Self::ClosingTab => "closing the tab",
             Self::MatchCase => "the Match case search",
+            Self::Separator => "Separator > Semicolon",
+            Self::Encoding => "Encoding > Windows-1252",
+            Self::Reloading => "Reload",
+            Self::Workbook => "opening the workbook",
+            Self::NextSheet => "Next sheet",
+            Self::ClosingWorkbook => "closing the workbook",
             Self::Settings => "zoom, theme, settings and language",
             Self::Done => "done",
         }
@@ -113,6 +127,18 @@ pub struct Walk {
     pub sort_column_after_hidden_click: Option<usize>,
     /// Matches of a search with Match case on.
     pub match_case_hits: Option<u64>,
+    /// Data columns after Separator > Semicolon on the comma-separated file.
+    pub columns_after_semicolon: Option<usize>,
+    /// The encoding after Encoding > Windows-1252.
+    pub encoding_after_choice: Option<String>,
+    /// Whether Reload kept both choices.
+    pub choices_kept_on_reload: Option<bool>,
+    /// The workbook's shown sheet, counted from 1, before and after Next
+    /// sheet.
+    pub sheet_before_next: Option<usize>,
+    pub sheet_after_next: Option<usize>,
+    /// The serial a step waits to see replaced.
+    waiting_for_serial: u64,
     pub find_cue: Option<String>,
     pub error: Option<String>,
 }
@@ -160,7 +186,9 @@ impl Walk {
                 "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
                 "\"row_header\":{},\"header_after_hide\":{},\"header_after_show\":{},",
                 "\"sort_column_after_hidden_click\":{},",
-                "\"match_case_hits\":{},",
+                "\"match_case_hits\":{},\"columns_after_semicolon\":{},",
+                "\"encoding_after_choice\":{},\"choices_kept_on_reload\":{},",
+                "\"sheet_before_next\":{},\"sheet_after_next\":{},",
                 "\"error\":{}}}"
             ),
             json_text(self.status_after_load.as_deref()),
@@ -186,6 +214,11 @@ impl Walk {
             json_text(self.header_after_show.as_deref()),
             json_number(self.sort_column_after_hidden_click),
             json_number(self.match_case_hits),
+            json_number(self.columns_after_semicolon),
+            json_text(self.encoding_after_choice.as_deref()),
+            json_number(self.choices_kept_on_reload),
+            json_number(self.sheet_before_next),
+            json_number(self.sheet_after_next),
             json_text(self.error.as_deref()),
         )
     }
@@ -255,12 +288,89 @@ impl App {
             Stage::MatchCase => {
                 if let Some(hits) = doc.finished_search_hits() {
                     self.walk.match_case_hits = Some(hits);
-                    self.begin(Stage::Settings);
+                    self.begin(Stage::Separator);
                     later(|| {
                         crate::app::run_command(Command::MatchCase);
-                        zoom_theme_and_settings();
+                        crate::app::run_tag(
+                            SEPARATOR_TAG_BASE
+                                + choice_index(&Separator::ALL, &Separator::Semicolon),
+                        );
                     });
                 }
+            }
+            _ => self.choices_tick(),
+        }
+    }
+
+    /// The walk's steps through the File menu's choices: Separator,
+    /// Encoding, Reload, and a workbook's Next sheet.
+    fn choices_tick(&mut self) {
+        let Some(doc) = self.docs.first() else {
+            return;
+        };
+        match self.walk.stage {
+            Stage::Separator => {
+                let choices = doc.choices();
+                let semicolon = choices
+                    .separator
+                    .is_some_and(|current| current.separator == Separator::Semicolon);
+                if semicolon && doc.data_columns > 0 {
+                    self.walk.columns_after_semicolon = Some(doc.data_columns);
+                    self.begin(Stage::Encoding);
+                    later(|| {
+                        crate::app::run_tag(
+                            ENCODING_TAG_BASE
+                                + choice_index(&TextEncoding::ALL, &TextEncoding::Windows1252),
+                        );
+                    });
+                }
+            }
+            Stage::Encoding => {
+                if let Some(encoding) = doc
+                    .choices()
+                    .encoding
+                    .filter(|current| current.encoding == TextEncoding::Windows1252)
+                {
+                    self.walk.encoding_after_choice = Some(encoding.encoding.name().to_owned());
+                    self.walk.waiting_for_serial = doc.serial;
+                    self.begin(Stage::Reloading);
+                    later(|| crate::app::run_command(Command::Reload));
+                }
+            }
+            Stage::Reloading if doc.serial != self.walk.waiting_for_serial => {
+                let choices = doc.choices();
+                if let (Some(separator), Some(encoding)) = (choices.separator, choices.encoding) {
+                    self.walk.choices_kept_on_reload = Some(
+                        separator.separator == Separator::Semicolon
+                            && encoding.encoding == TextEncoding::Windows1252,
+                    );
+                    self.begin(Stage::Workbook);
+                    later(open_third_file);
+                }
+            }
+            Stage::Workbook => {
+                if let Some(book) = self.docs.get(1)
+                    && let Some((position, _)) = book.choices().sheets
+                {
+                    self.walk.sheet_before_next = Some(position + 1);
+                    self.walk.waiting_for_serial = book.serial;
+                    self.begin(Stage::NextSheet);
+                    later(|| crate::app::run_command(Command::NextSheet));
+                }
+            }
+            Stage::NextSheet => {
+                if let Some(book) = self.docs.get(1)
+                    && book.serial != self.walk.waiting_for_serial
+                    && let Some((position, _)) = book.choices().sheets
+                {
+                    self.walk.sheet_after_next = Some(position + 1);
+                    self.begin(Stage::ClosingWorkbook);
+                    later(close_last_window);
+                }
+            }
+            Stage::ClosingWorkbook if self.docs.len() == 1 => {
+                self.begin(Stage::Settings);
+                later(zoom_theme_and_settings);
             }
             _ => {}
         }
@@ -539,6 +649,21 @@ fn hide_and_show_then_match_case() {
     submit(&controls.find, &format!("R{FIND_ROW}_C7"));
 }
 
+/// The place of `value` in `all`, as a menu tag offset.
+fn choice_index<T: PartialEq>(all: &[T], value: &T) -> isize {
+    all.iter()
+        .position(|candidate| candidate == value)
+        .and_then(|index| isize::try_from(index).ok())
+        .unwrap_or(-1)
+}
+
+fn open_third_file() {
+    let Some(path) = with_app(|app| app.third.clone()).flatten() else {
+        return fail_walk("the feature test needs a third file");
+    };
+    open_path(&path);
+}
+
 fn open_second_file() {
     let Some(path) = with_app(|app| app.second.clone()).flatten() else {
         return fail_walk("the feature test needs a second file");
@@ -581,7 +706,9 @@ mod tests {
                 "\"settings_rows\":null,\"file_menu_title\":null,\"find_cue\":null,",
                 "\"row_header\":null,\"header_after_hide\":null,\"header_after_show\":null,",
                 "\"sort_column_after_hidden_click\":null,",
-                "\"match_case_hits\":null,",
+                "\"match_case_hits\":null,\"columns_after_semicolon\":null,",
+                "\"encoding_after_choice\":null,\"choices_kept_on_reload\":null,",
+                "\"sheet_before_next\":null,\"sheet_after_next\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )
         );

@@ -48,6 +48,9 @@ pub enum Command {
     MatchCase,
     /// Shows every hidden column; a menu item with no key.
     ShowAllColumns,
+    /// A workbook's next or previous shown sheet; menu items with no key.
+    NextSheet,
+    PreviousSheet,
 }
 
 /// The key equivalent a menu item carries: the character `AppKit` matches

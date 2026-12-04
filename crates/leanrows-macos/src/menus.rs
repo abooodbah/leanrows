@@ -24,6 +24,10 @@ pub const TAB_TAG_BASE: isize = 100;
 /// Tags of the Hide column submenu's items: `HIDE_TAG_BASE + n` hides data
 /// column n.
 pub const HIDE_TAG_BASE: isize = 1_000;
+/// Tags of the Separator and Encoding submenus' items: the base plus the
+/// choice's place in `Separator::ALL` or `TextEncoding::ALL`.
+pub const SEPARATOR_TAG_BASE: isize = 2_000;
+pub const ENCODING_TAG_BASE: isize = 3_000;
 
 /// The command a menu item with `tag` runs.
 #[must_use]
@@ -31,7 +35,7 @@ pub fn command_for_tag(tag: isize) -> Option<Command> {
     COMMANDS.get(usize::try_from(tag).ok()?).copied()
 }
 
-const COMMANDS: [Command; 18] = [
+const COMMANDS: [Command; 20] = [
     Command::Open,
     Command::Reload,
     Command::CopyRows,
@@ -50,6 +54,8 @@ const COMMANDS: [Command; 18] = [
     Command::Settings,
     Command::MatchCase,
     Command::ShowAllColumns,
+    Command::NextSheet,
+    Command::PreviousSheet,
 ];
 
 /// The tag of the menu item that runs `command`.
@@ -82,7 +88,11 @@ enum Group {
 const fn group_of(command: Command) -> Group {
     match command {
         Command::Settings => Group::App,
-        Command::Open | Command::Reload | Command::CloseTab => Group::File,
+        Command::Open
+        | Command::Reload
+        | Command::CloseTab
+        | Command::NextSheet
+        | Command::PreviousSheet => Group::File,
         Command::CopyRows
         | Command::GoTo
         | Command::ZoomIn
@@ -119,6 +129,8 @@ fn title_of(command: Command, theme: ThemeMode) -> String {
         Command::Settings => plain(text.menu_settings),
         Command::MatchCase => plain(text.menu_match_case),
         Command::ShowAllColumns => plain(text.menu_show_all_columns),
+        Command::NextSheet => plain(text.menu_next_sheet),
+        Command::PreviousSheet => plain(text.menu_previous_sheet),
     }
 }
 
@@ -181,6 +193,7 @@ pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, matc
     }
 
     add_case_and_column_items(mtm, target, theme, match_case, &find, &columns);
+    add_choice_items(mtm, target, theme, &file);
 
     // Cmd+1 to Cmd+8 select a tab by its place, as Ctrl+1 to Ctrl+8 on
     // Windows; the settings window lists them as one row.
@@ -281,6 +294,37 @@ fn add_case_and_column_items(
         Some(target),
     );
     show.setTag(tag_of(Command::ShowAllColumns));
+}
+
+/// The File menu's choices, as the Windows More menu offers them: the
+/// Separator and Encoding submenus, which show the key window's file when
+/// they open, and Next and Previous sheet.
+fn add_choice_items(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, file: &NSMenu) {
+    let text = strings();
+    file.addItem(&NSMenuItem::separatorItem(mtm));
+    for title in [text.menu_separator, text.menu_encoding] {
+        let item = add_item(mtm, file, &plain(title), None, "", None);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(&plain(title)));
+        menu.setAutoenablesItems(false);
+        // SAFETY: the delegate is the app delegate, which lives as long as
+        // the app and answers `menuNeedsUpdate:`.
+        #[allow(unsafe_code)]
+        unsafe {
+            let () = objc2::msg_send![&menu, setDelegate: target];
+        }
+        item.setSubmenu(Some(&menu));
+    }
+    for command in [Command::NextSheet, Command::PreviousSheet] {
+        let item = add_item(
+            mtm,
+            file,
+            &title_of(command, theme),
+            Some(sel!(menuCommand:)),
+            "",
+            Some(target),
+        );
+        item.setTag(tag_of(command));
+    }
 }
 
 fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
