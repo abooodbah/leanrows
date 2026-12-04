@@ -4,8 +4,10 @@
 //! horizontal offset in points instead of a scroll view as tall as the file,
 //! and a vertical `NSScroller` of its own maps the top row to the knob. Cell
 //! text comes from the worker's [`ImmutableRowCache`] by lookup only: drawing
-//! never reads the file or waits for the worker, and a row that is not
-//! cached yet is drawn empty, as in the GTK grid.
+//! never reads the file or waits for the worker. A scroll to rows that are
+//! not cached keeps the last frame for up to [`ROWS_WAIT`]; after that, a row
+//! the worker has not sent yet is drawn empty until it arrives, as the GTK
+//! grid draws it.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -13,7 +15,6 @@ use std::time::Instant;
 
 use leanrows_core::SortRequest;
 use leanrows_shell::ImmutableRowCache;
-use leanrows_shell::accessibility::AccessibleName;
 use leanrows_shell::zoom::DEFAULT_ZOOM;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -29,6 +30,7 @@ use objc2_core_graphics::CGContext;
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
 
 use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, column_title, f64_to_u64};
+use crate::row_names::row_name;
 use crate::text::CellFont;
 use crate::theme::{EffectiveTheme, Palette, Rgb};
 
@@ -445,8 +447,9 @@ impl GridView {
         label.clone_into(&mut self.ivars().state.borrow_mut().label);
     }
 
-    /// One accessibility row per row on screen, or only the active one, each
-    /// named as the Windows and GTK grids name their rows.
+    /// One accessibility row per row on screen, or only the active one. Each
+    /// is named by [`row_name`]: the worker's name for the row, as the
+    /// Windows and GTK grids use it, or its number while it is not cached.
     fn row_elements(&self, active_only: bool) -> Retained<NSArray<AnyObject>> {
         let (body_width, body_height) = self.body_size();
         let header = self.header_height();
@@ -458,11 +461,9 @@ impl GridView {
             let row_height = state.geometry.row_height();
             (visible.first..=visible.last)
                 .filter(|row| !active_only || state.active_row == Some(*row))
-                .filter_map(|row| {
-                    let name =
-                        accessible_row_name(&state.cache, row, state.geometry.data_columns())?;
+                .map(|row| {
                     let y = header + u64_to_f64(row - visible.first) * row_height - visible.offset;
-                    Some((row, y, name))
+                    (row, y, row_name(&state.cache, row))
                 })
                 .collect()
         };
@@ -963,26 +964,6 @@ const INK_DISTANCE: usize = 192;
 fn fill(ctx: Option<&CGContext>, colour: Rgb) {
     let [red, green, blue] = colour.unit();
     CGContext::set_rgb_fill_color(ctx, red, green, blue, 1.0);
-}
-
-/// `VoiceOver`'s name for display row `row`: its Row column (the file's row,
-/// counted from 1) and each field, from the shell's accessible-name rule.
-fn accessible_row_name(cache: &ImmutableRowCache, row: u64, data_columns: usize) -> Option<String> {
-    if !cache.contains_row(row) {
-        return None;
-    }
-    let source_row = cache
-        .cell_utf8(row, 0)
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .map_or(row, |number| number.saturating_sub(1));
-    let cells = (1..=data_columns).map(|column| cache.cell_utf8(row, column).unwrap_or_default());
-    let name = AccessibleName::from_utf8_cells(source_row, cells);
-    let units = name.as_utf16();
-    let end = units
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(units.len());
-    Some(String::from_utf16_lossy(&units[..end]))
 }
 
 /// The file paths a drag carries, if any.
