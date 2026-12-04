@@ -20,6 +20,7 @@ LeanRows-v0.8.0-windows-x64-unsigned/
   install.ps1
   uninstall.ps1
   LICENSE.txt
+  THIRD_PARTY_NOTICES.md
   UNSIGNED.txt
   manifest.json
 ```

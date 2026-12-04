@@ -16,6 +16,7 @@ $allowedPackageFiles = @(
     'install.ps1',
     'uninstall.ps1',
     'LICENSE.txt',
+    'THIRD_PARTY_NOTICES.md',
     'UNSIGNED.txt'
 )
 

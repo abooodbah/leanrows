@@ -3,7 +3,8 @@
 # scripts/package-linux.sh wrote and scripts/test-deb-package.sh checked:
 #
 #   LeanRows-v<version>-linux-x86_64-preview.AppImage
-#       the package's /usr tree, packaging/appimage/AppRun, and the desktop
+#       the package's /usr tree, packaging/appimage/AppRun, the runtime's
+#       notices in usr/share/doc/leanrows/RUNTIME_NOTICES.md, and the desktop
 #       entry and icon at the top, where AppImage tools look for them
 #   LeanRows-v<version>-linux-x86_64-preview.AppImage.sha256
 #       "<sha256>  <AppImage name>"
@@ -15,7 +16,9 @@
 # installs.
 #
 # appimagetool and the AppImage runtime are downloaded from pinned release
-# URLs and checked against pinned SHA-256 digests before they are used.
+# URLs and checked against pinned SHA-256 digests before they are used. The
+# runtime's licences are in packaging/appimage/RUNTIME_NOTICES.md, which
+# names this pin; scripts/check-notices.sh fails when the two differ.
 #
 # Usage: scripts/package-appimage.sh PACKAGE VERSION OUTPUT_DIRECTORY [TOOLS_DIRECTORY]
 #   PACKAGE  LeanRows-v<VERSION>-linux-x86_64-preview.deb
@@ -78,6 +81,9 @@ appdir="$work/LeanRows.AppDir"
 dpkg-deb -x "$package" "$appdir"
 binary="$appdir/usr/bin/leanrows"
 [ -x "$binary" ] || { echo "the package has no usr/bin/leanrows" >&2; exit 1; }
+# The runtime in front of the file system links libfuse and other libraries
+# statically; their licences go next to the package's own notices.
+install -m 644 "$root/packaging/appimage/RUNTIME_NOTICES.md" "$appdir/usr/share/doc/leanrows/RUNTIME_NOTICES.md"
 
 # The newest C library version any symbol of the binary asks for.
 glibc_floor=$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)
