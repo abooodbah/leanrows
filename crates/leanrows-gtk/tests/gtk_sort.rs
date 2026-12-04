@@ -58,10 +58,8 @@ struct App {
 
 impl App {
     fn start(cache: &Path) -> Result<Self, String> {
-        let mut child = Command::new(display::BINARY)
+        let mut child = display::command()
             .arg("--tabs-test")
-            .env_remove("GSK_RENDERER")
-            .env_remove("GDK_DEBUG")
             .env("XDG_CACHE_HOME", cache)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

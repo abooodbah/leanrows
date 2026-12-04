@@ -10,7 +10,7 @@
 mod display;
 
 use std::io::{BufRead as _, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -107,10 +107,8 @@ fn the_document_smoke_fails_closed_on_an_empty_file() -> Result<(), String> {
 #[test]
 #[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
 fn a_second_launch_hands_its_file_to_the_open_window() -> Result<(), String> {
-    let mut primary = Command::new(display::BINARY)
+    let mut primary = display::command()
         .arg("--handover-test")
-        .env_remove("GSK_RENDERER")
-        .env_remove("GDK_DEBUG")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

@@ -61,11 +61,9 @@ impl App {
     }
 
     fn start_with(environment: &[(&str, &str)]) -> Result<Self, String> {
-        let mut command = Command::new(display::BINARY);
+        let mut command = display::command();
         command
             .arg("--tabs-test")
-            .env_remove("GSK_RENDERER")
-            .env_remove("GDK_DEBUG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
