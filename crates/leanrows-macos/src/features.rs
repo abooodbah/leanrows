@@ -36,8 +36,10 @@ pub enum Stage {
     SortingAscending,
     SortingDescending,
     GoingTo,
+    Copying,
     OpeningTab,
     ClosingTab,
+    Settings,
     Done,
 }
 
@@ -49,8 +51,10 @@ impl Stage {
             Self::SortingAscending => "the ascending header sort",
             Self::SortingDescending => "the descending header sort",
             Self::GoingTo => "go to row",
+            Self::Copying => "copying the row",
             Self::OpeningTab => "opening the second file as a tab",
             Self::ClosingTab => "closing the tab",
+            Self::Settings => "zoom, theme, settings and language",
             Self::Done => "done",
         }
     }
@@ -77,6 +81,21 @@ pub struct Walk {
     pub tabs_after_open: Option<usize>,
     /// Open documents after the tab closed.
     pub documents_after_close: Option<usize>,
+    /// `VoiceOver`'s name for the selected row after go-to.
+    pub accessible_selected: Option<String>,
+    /// The clipboard after Cmd+C on that row.
+    pub copied: Option<String>,
+    /// The zoom after Cmd+=, and whether the rows grew with it.
+    pub zoom_after: Option<u32>,
+    pub rows_grew: Option<bool>,
+    /// The theme after Shift+Cmd+T.
+    pub theme_after: Option<String>,
+    /// Shortcut rows in the settings window after Cmd+,.
+    pub settings_rows: Option<usize>,
+    /// The File menu's title and the find field's cue after Japanese was
+    /// chosen in the settings window.
+    pub file_menu_title: Option<String>,
+    pub find_cue: Option<String>,
     pub error: Option<String>,
 }
 
@@ -116,6 +135,9 @@ impl Walk {
                 "\"ascending_first\":{},\"descending_first\":{},",
                 "\"go_to_row_number\":{},",
                 "\"tabs_after_open\":{},\"documents_after_close\":{},",
+                "\"accessible_selected\":{},\"copied\":{},",
+                "\"zoom_after\":{},\"rows_grew\":{},\"theme_after\":{},",
+                "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
                 "\"error\":{}}}"
             ),
             json_number(self.find_focused),
@@ -126,6 +148,14 @@ impl Walk {
             json_text(self.go_to_row_number.as_deref()),
             json_number(self.tabs_after_open),
             json_number(self.documents_after_close),
+            json_text(self.accessible_selected.as_deref()),
+            json_text(self.copied.as_deref()),
+            json_number(self.zoom_after),
+            json_number(self.rows_grew),
+            json_text(self.theme_after.as_deref()),
+            json_number(self.settings_rows),
+            json_text(self.file_menu_title.as_deref()),
+            json_text(self.find_cue.as_deref()),
             json_text(self.error.as_deref()),
         )
     }
@@ -171,8 +201,9 @@ impl App {
                     && let Some(text) = doc.grid.cell_text(row, 0)
                 {
                     self.walk.go_to_row_number = Some(text);
-                    self.begin(Stage::OpeningTab);
-                    later(open_second_file);
+                    self.walk.accessible_selected = doc.grid.selected_row_name();
+                    self.begin(Stage::Copying);
+                    later(copy_by_keyboard);
                 }
             }
             Stage::OpeningTab => {
@@ -187,9 +218,8 @@ impl App {
             }
             Stage::ClosingTab if self.docs.len() == 1 => {
                 self.walk.documents_after_close = Some(self.docs.len());
-                self.walk.stage = Stage::Done;
-                println!("{}", self.walk.to_json());
-                DispatchQueue::main().exec_async(|| quit(0));
+                self.begin(Stage::Settings);
+                later(zoom_theme_and_settings);
             }
             _ => {}
         }
@@ -255,11 +285,15 @@ fn fail_walk(message: &str) {
 
 /// A key press with Command, sent through the menu bar as `AppKit` sends one.
 fn command_key(controls: &Controls, key: &str) -> bool {
+    command_key_with(controls, key, NSEventModifierFlags::Command)
+}
+
+fn command_key_with(controls: &Controls, key: &str, modifiers: NSEventModifierFlags) -> bool {
     let key = NSString::from_str(key);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown,
         NSPoint::new(0.0, 0.0),
-        NSEventModifierFlags::Command,
+        modifiers,
         0.0,
         controls.window.windowNumber(),
         None,
@@ -342,6 +376,93 @@ fn go_to_by_keyboard() {
     submit(&controls.goto, &GO_TO_ROW.to_string());
 }
 
+fn copy_by_keyboard() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window to copy from");
+    };
+    if !command_key(&controls, "c") {
+        return fail_walk("Cmd+C found no menu item");
+    }
+    // SAFETY: an AppKit constant naming plain text.
+    #[allow(unsafe_code)]
+    let kind = unsafe { objc2_app_kit::NSPasteboardTypeString };
+    let copied = objc2_app_kit::NSPasteboard::generalPasteboard()
+        .stringForType(kind)
+        .map(|text| text.to_string());
+    let _ = with_app(|app| {
+        app.walk.copied = copied;
+        app.begin(Stage::OpeningTab);
+    });
+    open_second_file();
+}
+
+/// Cmd+= and Shift+Cmd+T, then Cmd+, and the language pop-up.
+fn zoom_theme_and_settings() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for the settings steps");
+    };
+    let before = controls.grid.row_height();
+    if !command_key(&controls, "=") {
+        return fail_walk("Cmd+= found no menu item");
+    }
+    let after = controls.grid.row_height();
+    let zoom = controls.grid.zoom();
+    if !command_key_with(
+        &controls,
+        "t",
+        NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+    ) {
+        return fail_walk("Shift+Cmd+T found no menu item");
+    }
+    if !command_key(&controls, ",") {
+        return fail_walk("Cmd+, found no menu item");
+    }
+    let found = with_app(|app| {
+        app.walk.zoom_after = Some(zoom);
+        app.walk.rows_grew = Some(after > before);
+        app.walk.theme_after = Some(app.prefs.theme.name().to_owned());
+        app.settings.as_ref().map(|settings| {
+            (
+                settings.panel.isVisible(),
+                settings.shortcut_rows,
+                settings.language.clone(),
+            )
+        })
+    })
+    .flatten();
+    let Some((visible, rows, language)) = found else {
+        return fail_walk("Cmd+, opened no settings window");
+    };
+    let _ = with_app(|app| app.walk.settings_rows = visible.then_some(rows));
+    // Japanese is the last choice: System, English, Simplified Chinese,
+    // Japanese.
+    language.selectItemAtIndex(3);
+    let target = language.target();
+    // SAFETY: the pop-up's own action and target; the action takes the
+    // sender.
+    #[allow(unsafe_code)]
+    unsafe {
+        language.sendAction_to(language.action(), target.as_deref());
+    }
+    run_after(Duration::from_millis(300), || {
+        let Some(controls) = self::controls() else {
+            return fail_walk("no window after the language change");
+        };
+        let title = NSApplication::sharedApplication(controls.mtm)
+            .mainMenu()
+            .and_then(|bar| bar.itemAtIndex(1))
+            .map(|item| item.title().to_string());
+        let cue = controls.find.placeholderString().map(|cue| cue.to_string());
+        let _ = with_app(|app| {
+            app.walk.file_menu_title = title;
+            app.walk.find_cue = cue;
+            app.walk.stage = Stage::Done;
+            println!("{}", app.walk.to_json());
+        });
+        DispatchQueue::main().exec_async(|| quit(0));
+    });
+}
+
 fn open_second_file() {
     let Some(path) = with_app(|app| app.second.clone()).flatten() else {
         return fail_walk("the feature test needs a second file");
@@ -377,6 +498,9 @@ mod tests {
                 "\"ascending_first\":\"r0_c1\",\"descending_first\":null,",
                 "\"go_to_row_number\":null,",
                 "\"tabs_after_open\":null,\"documents_after_close\":null,",
+                "\"accessible_selected\":null,\"copied\":null,",
+                "\"zoom_after\":null,\"rows_grew\":null,\"theme_after\":null,",
+                "\"settings_rows\":null,\"file_menu_title\":null,\"find_cue\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )
         );
