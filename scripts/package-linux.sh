@@ -93,9 +93,12 @@ Description: viewer for CSV files too big for Excel
  file into memory.
 CONTROL
 
-# The same input gives the same package: file times come from the commit.
-export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct)}
-find "$tree" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+# The same input gives the same package: dpkg-deb dates the archive and
+# caps every file's time at SOURCE_DATE_EPOCH, here the commit's time.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
+fi
+export SOURCE_DATE_EPOCH
 
 name="LeanRows-v$version-linux-x86_64-preview.deb"
 dpkg-deb --root-owner-group -Zxz --build "$tree" "$output/$name" >/dev/null
