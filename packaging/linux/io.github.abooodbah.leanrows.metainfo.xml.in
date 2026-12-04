@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- scripts/package-linux.sh fills in the version and its date from
+     CHANGELOG.md and installs this as
+     /usr/share/metainfo/io.github.abooodbah.leanrows.metainfo.xml. -->
+<component type="desktop-application">
+  <id>io.github.abooodbah.leanrows</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>LeanRows</name>
+  <developer id="io.github.abooodbah">
+    <name>Abdulfatah Bahbouh</name>
+  </developer>
+  <summary>Open CSV files too big for Excel, without loading them into memory</summary>
+  <description>
+    <p>
+      LeanRows is a read-only viewer for large tables. It opens CSV, TSV and
+      JSON Lines files and Excel .xlsx workbooks, shows the first rows while
+      it reads the rest, and scrolls, finds and sorts without loading the
+      whole file into memory.
+    </p>
+    <p>
+      LeanRows never changes the files it opens. It makes no network
+      connection unless you turn on its update check, which asks GitHub at
+      most once a day for the number of the latest release.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.abooodbah.leanrows.desktop</launchable>
+  <url type="homepage">https://abooodbah.github.io/leanrows/</url>
+  <url type="bugtracker">https://github.com/abooodbah/leanrows/issues</url>
+  <url type="vcs-browser">https://github.com/abooodbah/leanrows</url>
+  <provides>
+    <binary>leanrows</binary>
+    <mediatype>text/csv</mediatype>
+    <mediatype>text/tab-separated-values</mediatype>
+    <mediatype>application/jsonl</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.spreadsheetml.sheet</mediatype>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="@VERSION@" date="@DATE@" />
+  </releases>
+</component>

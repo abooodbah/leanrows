@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Installed as /usr/share/mime/packages/io.github.abooodbah.leanrows.xml.
+     shared-mime-info has no type for JSON Lines, so LeanRows adds one. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/jsonl">
+    <comment>JSON Lines document</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsonl"/>
+    <glob pattern="*.ndjson"/>
+  </mime-type>
+</mime-info>
