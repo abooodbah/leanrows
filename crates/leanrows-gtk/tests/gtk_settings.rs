@@ -489,6 +489,7 @@ fn a_language_switch_shows_what_a_launch_in_that_language_shows() -> Result<(), 
 
         // A launch in English, switched from the panel.
         let live_config = scratch(&format!("live-{choice}"))?;
+        save_settings(&live_config, "# kept\n[Updates]\nCheck=true\n")?;
         let mut live = App::start(&live_config, &[])?;
         let english_words = words_with_everything_built(&mut live, &files)?;
         assert_ne!(
@@ -504,10 +505,13 @@ fn a_language_switch_shows_what_a_launch_in_that_language_shows() -> Result<(), 
             live_words, cold_words,
             "after the switch to {choice} the window shows other words than a launch in it"
         );
-        // The choice is saved with the theme and zoom.
+        // The choice is saved with the theme and zoom, after the groups
+        // the file already held.
         assert_eq!(
             saved(&live_config),
-            format!("[Reader]\nTheme=system\nZoom=100\nLanguage={choice}\n")
+            format!(
+                "# kept\n[Updates]\nCheck=true\n\n[Reader]\nTheme=system\nZoom=100\nLanguage={choice}\n"
+            )
         );
         let _ = std::fs::remove_dir_all(&cold_config);
         let _ = std::fs::remove_dir_all(&live_config);
@@ -619,6 +623,14 @@ fn each_theme_paints_its_colours_and_is_kept_for_the_next_launch() -> Result<(),
     // The theme button steps the same way.
     let clicked = app.run("click theme", "click")?;
     assert_eq!(text(&clicked, "theme"), "light", "{clicked}");
+    // So does the More menu's entry, which names the theme shown.
+    let menu = app.run("more-menu", "more-menu")?;
+    assert!(
+        menu.contains("{\"label\":\"Theme: Light\",\"action\":\"change-theme\""),
+        "{menu}"
+    );
+    app.run("menu change-theme", "menu")?;
+    app.until("the menu's theme", |line| text(line, "theme") == "dark")?;
     // The panel's choices pick a theme directly and stay in step.
     app.run("key F1", "key")?;
     let chosen = app.run("choose theme dim", "choose")?;
@@ -756,6 +768,16 @@ fn the_settings_panel_lists_every_shortcut_and_gives_the_focus_back() -> Result<
     assert!(flag(&app.settings()?, "panel_open"));
     let by_close = app.run("click settings-close", "click")?;
     assert!(!flag(&by_close, "panel_open"), "{by_close}");
+    // The More menu's entry opens it, with the settings key beside it.
+    let menu = app.run("more-menu", "more-menu")?;
+    assert!(
+        menu.contains("{\"label\":\"Settings and shortcuts\",\"action\":\"settings\",\"target\":\"\",\"enabled\":true,\"checked\":null,\"accel\":\"<Control>slash\"}"),
+        "{menu}"
+    );
+    app.run("menu settings", "menu")?;
+    let by_menu = app.until("the menu's settings", |line| flag(line, "panel_open"))?;
+    assert_eq!(text(&by_menu, "focus"), "theme:system", "{by_menu}");
+    app.run("click settings-close", "click")?;
     let by_button = app.run("click settings", "click")?;
     assert!(flag(&by_button, "panel_open"), "{by_button}");
 
@@ -779,13 +801,18 @@ fn the_settings_panel_lists_every_shortcut_and_gives_the_focus_back() -> Result<
     // panel, which closes it.
     let press = real_keys("LeanRows")?;
     press("ctrl+shift+t")?;
-    app.until("Ctrl+Shift+T", |line| text(line, "theme") == "light")?;
+    let before = app.until("Ctrl+Shift+T", |line| text(line, "theme") == "light")?;
+    let outside = text(&before, "focus");
+    assert!(
+        !outside.starts_with("theme:") && outside != "panel",
+        "{before}"
+    );
     press("ctrl+slash")?;
     let opened = app.until("Ctrl+/", |line| flag(line, "panel_open"))?;
     assert_eq!(text(&opened, "focus"), "theme:light", "{opened}");
     press("Escape")?;
     let escaped = app.until("Esc", |line| !flag(line, "panel_open"))?;
-    assert_eq!(text(&escaped, "focus"), "empty_open", "{escaped}");
+    assert_eq!(text(&escaped, "focus"), outside, "{escaped}");
     app.finish()?;
 
     // The next launch keeps the zoom.
