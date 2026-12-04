@@ -50,7 +50,13 @@ pub fn scratch_config() -> PathBuf {
 /// the C locale with no `LANGUAGE`, so it shows English unless a test asks
 /// for another language. GTK picks its renderer and debug output itself.
 pub fn command() -> Command {
-    let mut command = Command::new(BINARY);
+    command_for(BINARY.as_ref())
+}
+
+/// [`command`] for another build of the binary, such as the base build the
+/// benchmark compares with.
+pub fn command_for(binary: &std::ffi::OsStr) -> Command {
+    let mut command = Command::new(binary);
     command
         .env_remove("GSK_RENDERER")
         .env_remove("GDK_DEBUG")
@@ -64,13 +70,21 @@ pub fn command() -> Command {
 
 /// Runs the binary with `arguments`, killing it after [`RUN_TIMEOUT`].
 pub fn run(arguments: &[&std::ffi::OsStr]) -> Result<Output, String> {
-    let child = command()
+    run_binary(BINARY.as_ref(), arguments)
+}
+
+/// Runs `binary` with `arguments` as [`run`] runs the binary under test.
+pub fn run_binary(
+    binary: &std::ffi::OsStr,
+    arguments: &[&std::ffi::OsStr],
+) -> Result<Output, String> {
+    let child = command_for(binary)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("cannot start {BINARY}: {error}"))?;
+        .map_err(|error| format!("cannot start {}: {error}", binary.display()))?;
     wait_with_timeout(child, RUN_TIMEOUT)
 }
 
@@ -108,6 +122,36 @@ pub fn wait_with_timeout(mut child: Child, limit: Duration) -> Result<Output, St
             Err(error) => return Err(format!("waiting for the launch failed: {error}")),
         }
     }
+}
+
+/// Checks that `line` is a `leanrows.gtk-measure` line measured as the
+/// budget is defined: with the Cairo renderer without GL, on `backend`, on a
+/// fixture of `rows` by `columns`.
+pub fn valid_measure_line(
+    line: &str,
+    rows: u64,
+    columns: u64,
+    backend: leanrows_gtk::budget::DisplayBackend,
+) -> Result<(), String> {
+    if string(line, "schema") != Some("leanrows.gtk-measure") {
+        return Err(String::from("not a leanrows.gtk-measure line"));
+    }
+    if string(line, "renderer") != Some("GskCairoRenderer")
+        || string(line, "renderer_mode") != Some("cairo-no-gl")
+        || boolean(line, "renderer_env_applied") != Some(true)
+    {
+        return Err(format!("not measured with the Cairo renderer: {line}"));
+    }
+    if number(line, "rows") != Some(rows) || number(line, "columns") != Some(columns) {
+        return Err(format!(
+            "expected {rows} rows and {columns} columns: {line}"
+        ));
+    }
+    let name = backend.as_str();
+    if string(line, "display_backend") != Some(name) {
+        return Err(format!("not measured on {name}: {line}"));
+    }
+    Ok(())
 }
 
 /// The last line of `stdout` that starts with `{`.

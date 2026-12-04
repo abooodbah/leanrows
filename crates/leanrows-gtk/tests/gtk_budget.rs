@@ -134,25 +134,8 @@ fn measure_once(
     println!("{line}");
     let field = |key: &str| display::number(line, key).ok_or(format!("{key} is missing"));
     let flag = |key: &str| display::boolean(line, key).ok_or(format!("{key} is missing"));
-    if display::string(line, "schema") != Some("leanrows.gtk-measure") {
-        return Err(String::from("not a leanrows.gtk-measure line"));
-    }
     // The budget is defined for the Cairo renderer without GL.
-    if display::string(line, "renderer") != Some("GskCairoRenderer")
-        || display::string(line, "renderer_mode") != Some("cairo-no-gl")
-        || !flag("renderer_env_applied")?
-    {
-        return Err(format!("not measured with the Cairo renderer: {line}"));
-    }
-    if field("rows")? != rows || field("columns")? != columns {
-        return Err(format!(
-            "expected {rows} rows and {columns} columns: {line}"
-        ));
-    }
-    let backend = display.backend.as_str();
-    if display::string(line, "display_backend") != Some(backend) {
-        return Err(format!("not measured on {backend}: {line}"));
-    }
+    display::valid_measure_line(line, rows, columns, display.backend)?;
     Ok(Measurement {
         first_rows_us: field("first_rows_us")?,
         scan_complete_us: field("scan_complete_us")?,
