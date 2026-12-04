@@ -87,19 +87,20 @@ sed -e "s/@GLIBC_FLOOR@/$glibc_floor/" -e "s/@GTK_FLOOR@/$gtk_floor/" \
   "$root/packaging/appimage/AppRun" > "$appdir/AppRun"
 chmod 755 "$appdir/AppRun"
 cp "$appdir/usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
+# appimagetool links .DirIcon to this icon.
 cp "$appdir/usr/share/icons/hicolor/512x512/apps/$app_id.png" "$appdir/$app_id.png"
-ln -s "$app_id.png" "$appdir/.DirIcon"
 # AppImage tools and catalogues look for the AppStream metadata under this
-# name. scripts/test-appimage.sh validates it, so appimagetool runs with
-# --no-appstream.
+# name. scripts/test-deb-package.sh validated it in the .deb, so
+# appimagetool runs with --no-appstream.
 mv "$appdir/usr/share/metainfo/$app_id.metainfo.xml" "$appdir/usr/share/metainfo/$app_id.appdata.xml"
 
-# The same input gives the same AppImage: every file's time is the commit's.
+# The same input gives the same AppImage when appimagetool sees
+# SOURCE_DATE_EPOCH, here the commit's time; linux.yml builds it twice and
+# compares the bytes.
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
 fi
 export SOURCE_DATE_EPOCH
-find "$appdir" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
 name="LeanRows-v$version-linux-x86_64-preview.AppImage"
 rm -f "$output/$name" "$output/$name.sha256"
