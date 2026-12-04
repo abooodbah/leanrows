@@ -16,6 +16,7 @@ mod progress;
 mod scrollbar;
 mod separator;
 mod settings;
+mod sheet_smoke;
 mod sort_smoke;
 mod sorting;
 mod source_platform;
@@ -74,7 +75,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_TYPEMASK,
@@ -97,9 +98,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COPYDATA, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_GETFONT, WM_GETMINMAXINFO,
     WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PRINTCLIENT,
-    WM_SETFONT, WM_SETREDRAW, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_ACCEPTFILES,
-    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP,
+    WM_SETFONT, WM_SETREDRAW, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
+    WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -163,6 +164,10 @@ const ID_TAB_NEXT: u16 = 131;
 const ID_TAB_PREVIOUS: u16 = 132;
 const ID_SHEET_NEXT: u16 = 133;
 const ID_SHEET_PREVIOUS: u16 = 134;
+/// The keys the More menu shows beside Next and Previous sheet, named as
+/// the shortcut list names them; `leanrows.rc` binds them.
+const SHEET_NEXT_KEYS: &str = "Alt+Page Down";
+const SHEET_PREVIOUS_KEYS: &str = "Alt+Page Up";
 const ID_TAB_SELECT_FIRST: u16 = 141;
 const ID_TAB_SELECT_LAST: u16 = 149;
 /// The notice's buttons; tests/qa/Test-LeanRowsUpdateCheck.ps1 finds them
@@ -665,11 +670,15 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     let (window, state_pointer) = create_shell_window(instance, state, reclaimed.as_ref())?;
     initialize_window_title(window)?;
 
-    let smoke_evidence = if options.sort_smoke_test {
+    let smoke_evidence = if options.sort_smoke_test || options.sheet_smoke_test {
         post_initial_presentation(window)?;
         dispatch_initial_presentation(window)?;
         let evidence = verify_shell_smoke(window, state_pointer, &smoke_verified)?;
-        let result = sort_smoke::run(window, initial_paths);
+        let result = if options.sheet_smoke_test {
+            sheet_smoke::run(window, &initial_paths, accelerators.0)
+        } else {
+            sort_smoke::run(window, initial_paths)
+        };
         let _ = destroy_shell_window(window);
         result?;
         evidence
@@ -692,6 +701,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     }
     Ok(ShellOutcome {
         sort_smoke_verified: options.sort_smoke_test,
+        sheet_smoke_verified: options.sheet_smoke_test,
         smoke_controls_verified: smoke_verified.load(Ordering::Acquire),
         smoke_accessibility_verified: smoke_evidence.accessibility,
         smoke_keyboard_focus_verified: smoke_evidence.keyboard_focus,
@@ -756,6 +766,7 @@ fn validate_shell_options(options: &ShellOptions) -> Result<bool, ShellError> {
     if u8::from(options.smoke_test)
         + u8::from(options.document_smoke_test)
         + u8::from(options.sort_smoke_test)
+        + u8::from(options.sheet_smoke_test)
         > 1
     {
         return Err(ShellError::new("native smoke modes are mutually exclusive"));
@@ -766,7 +777,15 @@ fn validate_shell_options(options: &ShellOptions) -> Result<bool, ShellError> {
             "document smoke requires exactly one input file",
         ));
     }
-    Ok(options.smoke_test || options.document_smoke_test || options.sort_smoke_test)
+    if options.sheet_smoke_test && options.initial_paths.len() != 2 {
+        return Err(ShellError::new(
+            "the sheet smoke requires a workbook and one other file",
+        ));
+    }
+    Ok(options.smoke_test
+        || options.document_smoke_test
+        || options.sort_smoke_test
+        || options.sheet_smoke_test)
 }
 
 fn initialize_native_controls() -> Result<(), ShellError> {
@@ -2632,14 +2651,14 @@ fn show_overflow_menu(window: HWND) -> Result<(), ShellError> {
         menu.handle(),
         ID_SHEET_NEXT,
         text.menu_next_sheet,
-        "",
+        SHEET_NEXT_KEYS,
         several_sheets,
     )?;
     append_menu_keys(
         menu.handle(),
         ID_SHEET_PREVIOUS,
         text.menu_previous_sheet,
-        "",
+        SHEET_PREVIOUS_KEYS,
         several_sheets,
     )?;
     separator::append_menu(menu.handle(), state)?;
@@ -3986,17 +4005,49 @@ fn message_loop(window: HWND, accelerators: HACCEL) -> Result<(), ShellError> {
         if !result.as_bool() {
             return Ok(());
         }
-        if handle_shell_keyboard(window, &message) || handle_zoom_wheel(window, &message) {
-            continue;
-        }
-        // SAFETY: The message was populated successfully; handles are alive until WM_QUIT.
+        route_message(window, accelerators, &message);
+    }
+}
+
+/// Handles one message from the queue: the shell's own keys and the zoom
+/// wheel first, then the accelerator table, then the target window. The
+/// sheet keys skip the table while the Find box has the keyboard, so they
+/// stay the box's keys there and open no sheet.
+fn route_message(window: HWND, accelerators: HACCEL, message: &MSG) {
+    if handle_shell_keyboard(window, message) || handle_zoom_wheel(window, message) {
+        return;
+    }
+    let translated = !sheet_key_in_find_box(window, message)
+        // SAFETY: The message was populated by the caller; the window and the
+        // accelerator table are alive until WM_QUIT.
+        && unsafe { TranslateAcceleratorW(window, accelerators, message) } != 0;
+    if !translated {
+        // SAFETY: As above; the message goes on to its own window.
         unsafe {
-            if TranslateAcceleratorW(window, accelerators, &raw const message) == 0 {
-                let _ = TranslateMessage(&raw const message);
-                DispatchMessageW(&raw const message);
-            }
+            let _ = TranslateMessage(message);
+            DispatchMessageW(message);
         }
     }
+}
+
+/// Whether `message` is a sheet key pressed while the Find box has the
+/// keyboard.
+fn sheet_key_in_find_box(window: HWND, message: &MSG) -> bool {
+    let pointer = state_pointer_for(window);
+    // SAFETY: Message dispatch and state access are serialized on this thread.
+    let Some(state) = (unsafe { pointer.as_ref() }) else {
+        return false;
+    };
+    is_sheet_key(message) && message.hwnd == state.chrome.search_edit
+}
+
+/// Whether `message` is the key press of Alt+Page Down or Alt+Page Up: a
+/// system key-down with the Alt bit (29) of its key data set.
+fn is_sheet_key(message: &MSG) -> bool {
+    let key = u16::try_from(message.wParam.0).unwrap_or_default();
+    message.message == WM_SYSKEYDOWN
+        && message.lParam.0 & (1 << 29) != 0
+        && (key == VK_NEXT.0 || key == VK_PRIOR.0)
 }
 
 /// Ctrl+wheel over the rows zooms them one level per notch, as in
@@ -8747,5 +8798,55 @@ mod tests {
         };
         event.phase = WorkerPhase::Failed;
         assert!(!document_event_is_usable(&event));
+    }
+}
+
+#[cfg(test)]
+mod sheet_key_tests {
+    use leanrows_shell::localization::english;
+    use leanrows_shell::shortcuts::SHORTCUTS;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_NEXT, VK_PRIOR};
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN, WM_SYSKEYDOWN};
+
+    use super::{SHEET_NEXT_KEYS, SHEET_PREVIOUS_KEYS, is_sheet_key};
+
+    fn key(message: u32, key: u16, alt: bool) -> MSG {
+        let data = if alt { 1 | (1 << 29) } else { 1 };
+        MSG {
+            message,
+            wParam: WPARAM(usize::from(key)),
+            lParam: LPARAM(data),
+            ..MSG::default()
+        }
+    }
+
+    #[test]
+    fn only_alt_page_down_and_alt_page_up_are_sheet_keys() {
+        assert!(is_sheet_key(&key(WM_SYSKEYDOWN, VK_NEXT.0, true)));
+        assert!(is_sheet_key(&key(WM_SYSKEYDOWN, VK_PRIOR.0, true)));
+        // Page Down alone moves the rows; Ctrl+Page Down is a key-down
+        // without Alt and switches tabs.
+        assert!(!is_sheet_key(&key(WM_KEYDOWN, VK_NEXT.0, false)));
+        assert!(!is_sheet_key(&key(WM_KEYDOWN, VK_PRIOR.0, false)));
+        // A system key-down without Alt comes from F10's menu mode.
+        assert!(!is_sheet_key(&key(WM_SYSKEYDOWN, VK_NEXT.0, false)));
+        assert!(!is_sheet_key(&key(WM_SYSKEYDOWN, VK_DOWN.0, true)));
+    }
+
+    #[test]
+    fn the_more_menu_shows_the_keys_the_shortcut_list_names() {
+        let text = english();
+        let action = |keys: &str| {
+            SHORTCUTS
+                .iter()
+                .find(|row| row.keys(text) == keys)
+                .map(|row| row.action(text))
+        };
+        assert_eq!(action(SHEET_NEXT_KEYS), Some(text.action_next_sheet));
+        assert_eq!(
+            action(SHEET_PREVIOUS_KEYS),
+            Some(text.action_previous_sheet)
+        );
     }
 }

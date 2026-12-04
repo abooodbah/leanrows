@@ -458,6 +458,7 @@ fn test_hooks_point_only_at_a_local_server_and_a_store_of_their_own() {
         "--smoke-test=1",
         "--document-smoke-test",
         "--sort-smoke",
+        "--sheet-smoke",
         "--update-check-url=x",
         "--update-check-store=a b",
         "--update-check-whatever",

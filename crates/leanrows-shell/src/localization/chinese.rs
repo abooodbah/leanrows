@@ -297,6 +297,8 @@ pub(super) const TABLE: Strings = Strings {
     action_hide_menu: "隐藏某一列，或全部显示",
     action_next_tab: "下一个标签页",
     action_previous_tab: "上一个标签页",
+    action_next_sheet: "下一个工作表",
+    action_previous_sheet: "上一个工作表",
     action_tab_by_position: "按位置切换标签页",
     action_last_tab: "切换到最后一个标签页",
     action_close_tab: "关闭标签页",

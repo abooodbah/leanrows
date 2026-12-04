@@ -88,6 +88,8 @@ fn command_label(command: Command) -> &'static str {
         Command::ZoomOut => text.menu_zoom_out,
         Command::ZoomReset => text.menu_actual_size,
         Command::NextTab | Command::PreviousTab | Command::Tab(_) => text.menu_next_tab,
+        Command::NextSheet => text.menu_next_sheet,
+        Command::PreviousSheet => text.menu_previous_sheet,
         Command::Settings => text.menu_settings,
         Command::ChangeTheme => text.menu_theme,
     }
@@ -156,7 +158,7 @@ impl Shell {
             let weak = Rc::downgrade(self);
             add_action(window, name, None, move |_| {
                 if let Some(shell) = weak.upgrade() {
-                    shell.switch_sheet(forward);
+                    let _ = shell.switch_sheet(forward);
                 }
             });
         }
@@ -313,12 +315,17 @@ impl Shell {
         for name in ["open", "reload", "close-tab", "next-tab"] {
             files.append_item(&command_item(name));
         }
-        files.append_item(&menu_item(text.menu_next_sheet, "next-sheet", None, ""));
+        files.append_item(&menu_item(
+            text.menu_next_sheet,
+            "next-sheet",
+            None,
+            "<Alt>Page_Down",
+        ));
         files.append_item(&menu_item(
             text.menu_previous_sheet,
             "previous-sheet",
             None,
-            "",
+            "<Alt>Page_Up",
         ));
         let separators = gio::Menu::new();
         for separator in Separator::ALL {
@@ -643,15 +650,19 @@ impl Shell {
         }
     }
 
-    fn switch_sheet(&self, forward: bool) {
+    /// Opens the next (or previous) shown sheet of a workbook. Returns
+    /// whether it did: a file with one sheet stays as it is.
+    pub(super) fn switch_sheet(&self, forward: bool) -> bool {
         let choices = {
             let tabs = self.tabs.borrow();
             let event = tabs.active().latest.as_ref();
             sheet_choices(event.and_then(|event| event.sheets.as_deref()), forward)
         };
+        let switched = choices.is_some();
         if let Some(choices) = choices {
             self.reopen(choices);
         }
+        switched
     }
 
     /// The test commands of this file. Returns `false` for a verb it does

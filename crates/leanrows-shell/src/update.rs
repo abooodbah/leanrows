@@ -346,14 +346,18 @@ pub fn parse_test_store_flag(argument: &str) -> Option<String> {
 /// in test mode.
 #[must_use]
 pub fn is_test_hook_argument(argument: &str) -> bool {
-    ["--smoke-test", "--document-smoke-test", "--sort-smoke"]
-        .iter()
-        .any(|name| {
-            argument
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-        })
-        || argument.starts_with("--update-check-")
+    [
+        "--smoke-test",
+        "--document-smoke-test",
+        "--sort-smoke",
+        "--sheet-smoke",
+    ]
+    .iter()
+    .any(|name| {
+        argument
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    }) || argument.starts_with("--update-check-")
 }
 
 /// Where a launch keeps the update values (the setting, the time of the

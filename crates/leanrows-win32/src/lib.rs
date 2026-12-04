@@ -24,6 +24,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 /// Options used to start the native shell.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag selects one automation mode, and startup refuses more than one"
+)]
 #[derive(Debug, Default)]
 pub struct ShellOptions {
     /// Files supplied on the command line. Each one opens in its own tab.
@@ -34,6 +38,10 @@ pub struct ShellOptions {
     pub document_smoke_test: bool,
     /// Exercise whole-document sorting through native header actions.
     pub sort_smoke_test: bool,
+    /// Press Alt+Page Down and Alt+Page Up through the accelerator table on
+    /// a workbook and on a file with one sheet: the first file is the
+    /// workbook, the second the other file.
+    pub sheet_smoke_test: bool,
     /// The update check's test hooks; all empty in an ordinary launch.
     pub update_test: UpdateTestOptions,
 }
@@ -116,6 +124,8 @@ pub enum DocumentSmokePhase {
 pub struct ShellOutcome {
     /// True only after the native sorting workflow passed its fixture checks.
     pub sort_smoke_verified: bool,
+    /// True only after the sheet keys passed their native workflow checks.
+    pub sheet_smoke_verified: bool,
     /// True only when smoke mode verified both native child controls.
     pub smoke_controls_verified: bool,
     /// True only when smoke mode retrieved the expected owner-data item name.

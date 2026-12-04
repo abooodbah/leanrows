@@ -14,12 +14,17 @@ const USAGE: &str =
     "usage: leanrows [--smoke-test | --document-smoke-test | --sort-smoke] [--] [FILE...]";
 
 /// A parsed command line.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag selects one automation mode, and parsing refuses more than one"
+)]
 #[derive(Debug, Default, Eq, PartialEq)]
 struct Arguments {
     paths: Vec<PathBuf>,
     smoke_test: bool,
     document_smoke_test: bool,
     sort_smoke_test: bool,
+    sheet_smoke_test: bool,
     update: UpdateTestOptions,
 }
 
@@ -40,18 +45,28 @@ fn main() {
         smoke_test,
         document_smoke_test,
         sort_smoke_test,
+        sheet_smoke_test,
         update,
     } = arguments;
-    let automation = smoke_test || document_smoke_test || sort_smoke_test;
+    let automation = smoke_test || document_smoke_test || sort_smoke_test || sheet_smoke_test;
 
     match run_shell(ShellOptions {
         initial_paths: paths,
         smoke_test,
         document_smoke_test,
         sort_smoke_test,
+        sheet_smoke_test,
         update_test: update,
     }) {
         Ok(outcome) => {
+            if sheet_smoke_test {
+                if !outcome.sheet_smoke_verified {
+                    std::process::exit(1);
+                }
+                println!(
+                    "{{\"schema\":\"leanrows.sheet-smoke\",\"version\":1,\"native_workflow\":true}}"
+                );
+            }
             if sort_smoke_test {
                 if !outcome.sort_smoke_verified {
                     std::process::exit(1);
@@ -119,7 +134,8 @@ fn main() {
 }
 
 /// Files may follow `--` when their names start with `--`. Automation takes
-/// at most one file, and the document smoke needs exactly one.
+/// at most one file, the document smoke needs exactly one, and the sheet
+/// smoke exactly two: a workbook, then a file with one sheet.
 fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments, UsageError> {
     let arguments: Vec<OsString> = arguments.into_iter().collect();
     let automation = arguments
@@ -140,6 +156,8 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
             parsed.document_smoke_test = true;
         } else if argument == "--sort-smoke" {
             parsed.sort_smoke_test = true;
+        } else if argument == "--sheet-smoke" {
+            parsed.sheet_smoke_test = true;
         } else if let Some(hook) = argument
             .to_str()
             .filter(|text| text.starts_with("--update-check-"))
@@ -166,10 +184,12 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
     let conflicting = u8::from(parsed.smoke_test)
         + u8::from(parsed.document_smoke_test)
         + u8::from(parsed.sort_smoke_test)
+        + u8::from(parsed.sheet_smoke_test)
         > 1;
-    let missing_document =
-        (parsed.document_smoke_test || parsed.sort_smoke_test) && parsed.paths.len() != 1;
-    let too_many_files = automation && parsed.paths.len() > 1;
+    let missing_document = ((parsed.document_smoke_test || parsed.sort_smoke_test)
+        && parsed.paths.len() != 1)
+        || (parsed.sheet_smoke_test && parsed.paths.len() != 2);
+    let too_many_files = automation && !parsed.sheet_smoke_test && parsed.paths.len() > 1;
     if conflicting || missing_document || too_many_files {
         return Err(usage);
     }
@@ -234,6 +254,25 @@ fn print_usage_and_exit(automation: bool) -> ! {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sheet_smoke_takes_a_workbook_and_one_other_file() {
+        let parsed = parse(&["--sheet-smoke", "book.xlsx", "rows.csv"]);
+        assert_eq!(
+            parsed.as_ref().map(|parsed| parsed.sheet_smoke_test),
+            Ok(true)
+        );
+        assert_eq!(
+            parsed.map(|parsed| parsed.paths),
+            Ok(vec![PathBuf::from("book.xlsx"), PathBuf::from("rows.csv")])
+        );
+        assert!(parse(&["--sheet-smoke", "book.xlsx"]).is_err());
+        assert!(parse(&["--sheet-smoke", "a.xlsx", "b.csv", "c.csv"]).is_err());
+        assert_eq!(
+            parse(&["--sheet-smoke", "--sort-smoke", "a.xlsx", "b.csv"]),
+            Err(UsageError { automation: true })
+        );
+    }
+
     #[test]
     fn sort_smoke_accepts_one_real_fixture() {
         assert!(parse(&["--sort-smoke", "rows.csv"]).is_ok());

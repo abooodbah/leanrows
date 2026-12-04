@@ -59,13 +59,23 @@ const fn row(group: Text, keys: Keys, action: Text) -> Shortcut {
 
 /// The list in the order the panel shows it. A test checks it against the
 /// accelerator table in `leanrows.rc`.
-pub const SHORTCUTS: [Shortcut; 41] = [
+pub const SHORTCUTS: [Shortcut; 43] = [
     row(
         |s| s.group_file,
         Keys::Name("Ctrl+O"),
         |s| s.action_open_files,
     ),
     row(|s| s.group_file, Keys::Name("F5"), |s| s.action_reload),
+    row(
+        |s| s.group_file,
+        Keys::Name("Alt+Page Down"),
+        |s| s.action_next_sheet,
+    ),
+    row(
+        |s| s.group_file,
+        Keys::Name("Alt+Page Up"),
+        |s| s.action_previous_sheet,
+    ),
     row(
         |s| s.group_rows,
         Keys::Name("Ctrl+C"),
@@ -277,6 +287,7 @@ mod tests {
         for line in block.lines().map(str::trim).filter(|line| !line.is_empty()) {
             let parts: Vec<&str> = line.split(',').map(str::trim).collect();
             let control = parts.contains(&"CONTROL");
+            let alt = parts.contains(&"ALT");
             let shift = parts.contains(&"SHIFT");
             let key = match parts[0] {
                 "0x09" => "Tab",
@@ -298,8 +309,9 @@ mod tests {
                 // Shift is how "+" is typed on many keyboards; it is still Ctrl++.
                 let shift = shift && key != "+";
                 format!(
-                    "{}{}{key}",
+                    "{}{}{}{key}",
                     if control { "Ctrl+" } else { "" },
+                    if alt { "Alt+" } else { "" },
                     if shift { "Shift+" } else { "" }
                 )
             };
@@ -325,6 +337,54 @@ mod tests {
                 "{name} is not embedded"
             );
         }
+    }
+
+    /// Alt+Page Down and Alt+Page Up open the next and previous sheet of a
+    /// workbook. Ctrl+Page Down and Ctrl+Page Up stay the tab keys.
+    #[test]
+    fn the_sheet_keys_are_listed_beside_the_file_keys_and_embedded() {
+        let text = english();
+        let rows: Vec<(&str, &str, &str)> = SHORTCUTS
+            .iter()
+            .map(|entry| (entry.group(text), entry.keys(text), entry.action(text)))
+            .collect();
+        let at = |keys: &str| rows.iter().position(|row| row.1 == keys);
+        assert_eq!(
+            rows.get(2..4),
+            Some(
+                [
+                    ("File", "Alt+Page Down", "Next sheet"),
+                    ("File", "Alt+Page Up", "Previous sheet"),
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            at("Ctrl+Page Down").map(|index| rows[index].2),
+            Some("Next tab")
+        );
+        assert_eq!(
+            at("Ctrl+Page Up").map(|index| rows[index].2),
+            Some("Previous tab")
+        );
+        let accelerators = embedded_accelerators();
+        for keys in [
+            "Alt+Page Down",
+            "Alt+Page Up",
+            "Ctrl+Page Down",
+            "Ctrl+Page Up",
+        ] {
+            assert_eq!(
+                accelerators.iter().filter(|name| *name == keys).count(),
+                1,
+                "{keys} in {accelerators:?}"
+            );
+        }
+        assert!(
+            !accelerators
+                .iter()
+                .any(|name| name == "Page Down" || name == "Page Up")
+        );
     }
 
     #[test]

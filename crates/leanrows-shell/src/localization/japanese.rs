@@ -297,6 +297,8 @@ pub(super) const TABLE: Strings = Strings {
     action_hide_menu: "列を非表示、またはすべてを表示",
     action_next_tab: "次のタブ",
     action_previous_tab: "前のタブ",
+    action_next_sheet: "次のシート",
+    action_previous_sheet: "前のシート",
     action_tab_by_position: "指定した位置のタブへ移動",
     action_last_tab: "最後のタブへ移動",
     action_close_tab: "タブを閉じる",
