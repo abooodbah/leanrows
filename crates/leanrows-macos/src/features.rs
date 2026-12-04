@@ -20,6 +20,7 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 
 use crate::app::{App, open_path, quit, run_after, with_app};
 use crate::grid_view::GridView;
+use crate::shortcuts::Command;
 
 /// The row the find step searches for, counted from 0.
 pub const FIND_ROW: u64 = 500_000;
@@ -39,6 +40,7 @@ pub enum Stage {
     Copying,
     OpeningTab,
     ClosingTab,
+    MatchCase,
     Settings,
     Done,
 }
@@ -54,6 +56,7 @@ impl Stage {
             Self::Copying => "copying the row",
             Self::OpeningTab => "opening the second file as a tab",
             Self::ClosingTab => "closing the tab",
+            Self::MatchCase => "the Match case search",
             Self::Settings => "zoom, theme, settings and language",
             Self::Done => "done",
         }
@@ -99,6 +102,17 @@ pub struct Walk {
     /// The File menu's title and the find field's cue after Japanese was
     /// chosen in the settings window.
     pub file_menu_title: Option<String>,
+    /// The Row column's header after that.
+    pub row_header: Option<String>,
+    /// Grid column 1's header after hiding the first field, and after
+    /// showing every column again.
+    pub header_after_hide: Option<String>,
+    pub header_after_show: Option<String>,
+    /// The file column a click on grid column 1 sorts while the first
+    /// field is hidden, counted from 1.
+    pub sort_column_after_hidden_click: Option<usize>,
+    /// Matches of a search with Match case on.
+    pub match_case_hits: Option<u64>,
     pub find_cue: Option<String>,
     pub error: Option<String>,
 }
@@ -144,6 +158,9 @@ impl Walk {
                 "\"zoom_after\":{},\"rows_grew\":{},\"theme_after\":{},",
                 "\"surface_after_theme\":{},",
                 "\"settings_rows\":{},\"file_menu_title\":{},\"find_cue\":{},",
+                "\"row_header\":{},\"header_after_hide\":{},\"header_after_show\":{},",
+                "\"sort_column_after_hidden_click\":{},",
+                "\"match_case_hits\":{},",
                 "\"error\":{}}}"
             ),
             json_text(self.status_after_load.as_deref()),
@@ -164,6 +181,11 @@ impl Walk {
             json_number(self.settings_rows),
             json_text(self.file_menu_title.as_deref()),
             json_text(self.find_cue.as_deref()),
+            json_text(self.row_header.as_deref()),
+            json_text(self.header_after_hide.as_deref()),
+            json_text(self.header_after_show.as_deref()),
+            json_number(self.sort_column_after_hidden_click),
+            json_number(self.match_case_hits),
             json_text(self.error.as_deref()),
         )
     }
@@ -227,8 +249,18 @@ impl App {
             }
             Stage::ClosingTab if self.docs.len() == 1 => {
                 self.walk.documents_after_close = Some(self.docs.len());
-                self.begin(Stage::Settings);
-                later(zoom_theme_and_settings);
+                self.begin(Stage::MatchCase);
+                later(hide_and_show_then_match_case);
+            }
+            Stage::MatchCase => {
+                if let Some(hits) = doc.finished_search_hits() {
+                    self.walk.match_case_hits = Some(hits);
+                    self.begin(Stage::Settings);
+                    later(|| {
+                        crate::app::run_command(Command::MatchCase);
+                        zoom_theme_and_settings();
+                    });
+                }
             }
             _ => {}
         }
@@ -463,14 +495,48 @@ fn zoom_theme_and_settings() {
             .and_then(|bar| bar.itemAtIndex(1))
             .map(|item| item.title().to_string());
         let cue = controls.find.placeholderString().map(|cue| cue.to_string());
+        let row_header = controls.grid.header_title(0);
         let _ = with_app(|app| {
             app.walk.file_menu_title = title;
+            app.walk.row_header = row_header;
             app.walk.find_cue = cue;
             app.walk.stage = Stage::Done;
             println!("{}", app.walk.to_json());
         });
         DispatchQueue::main().exec_async(|| quit(0));
     });
+}
+
+/// Hides the first field from its header menu and shows it again, then
+/// turns Match case on and searches for an upper-case text no cell holds.
+fn hide_and_show_then_match_case() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for the column steps");
+    };
+    crate::app::header_menu_command(1, crate::app::COLUMN_HIDE);
+    let hidden = controls.grid.header_title(1);
+    // A click on grid column 1 now sorts the second field; the sort is
+    // cancelled at once.
+    click_header(1);
+    let sorted = with_app(|app| {
+        app.docs.first().and_then(|doc| {
+            doc.sort
+                .as_ref()
+                .and_then(|sort| sort.request)
+                .map(|request| request.column + 1)
+        })
+    })
+    .flatten();
+    crate::app::header_menu_command(2, crate::app::SORT_CANCEL);
+    crate::app::header_menu_command(1, crate::app::COLUMN_SHOW_ALL);
+    let shown = controls.grid.header_title(1);
+    let _ = with_app(|app| {
+        app.walk.header_after_hide = hidden;
+        app.walk.sort_column_after_hidden_click = sorted;
+        app.walk.header_after_show = shown;
+    });
+    crate::app::run_command(Command::MatchCase);
+    submit(&controls.find, &format!("R{FIND_ROW}_C7"));
 }
 
 fn open_second_file() {
@@ -513,6 +579,9 @@ mod tests {
                 "\"zoom_after\":null,\"rows_grew\":null,\"theme_after\":null,",
                 "\"surface_after_theme\":null,",
                 "\"settings_rows\":null,\"file_menu_title\":null,\"find_cue\":null,",
+                "\"row_header\":null,\"header_after_hide\":null,\"header_after_show\":null,",
+                "\"sort_column_after_hidden_click\":null,",
+                "\"match_case_hits\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )
         );

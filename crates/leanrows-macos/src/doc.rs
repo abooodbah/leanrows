@@ -11,8 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatch2::DispatchQueue;
 use leanrows_core::{SortPhase, SortRequest};
-use leanrows_shell::columns::HiddenColumns;
+use leanrows_shell::columns::{
+    ColumnView, HiddenColumns, column_title, hidden_status, hide_refusal,
+};
 use leanrows_shell::document_engine::CellEncoding;
+use leanrows_shell::document_engine::UiColumnLayout;
 use leanrows_shell::find::{
     ActiveFind, MAX_COPY_BYTES, MAX_FIND_UTF16_UNITS, RevealedMatch, find_requested,
     parse_one_based_row, query_match_to_reveal, query_mode_description,
@@ -74,7 +77,9 @@ pub struct Doc {
     /// The find match last scrolled to. Every event repeats the current
     /// match; it is revealed only when it changes, as on Windows.
     revealed: Option<RevealedMatch>,
-    /// Hidden data columns: none yet on macOS. The status strip names them.
+    /// The file's columns, as the worker last reported them.
+    layout: Option<UiColumnLayout>,
+    /// Hidden data columns; the status strip names them.
     pub hidden: HiddenColumns,
     /// The latest worker event, for the status strip in another language.
     latest: Option<WorkerEvent>,
@@ -223,6 +228,7 @@ impl Doc {
             sort: None,
             active_find: None,
             revealed: None,
+            layout: None,
             hidden: HiddenColumns::NONE,
             latest: None,
             active_row: None,
@@ -261,12 +267,12 @@ impl Doc {
         self.sort = None;
         self.active_find = None;
         self.revealed = None;
+        self.layout = None;
         self.hidden = HiddenColumns::NONE;
         self.latest = None;
         self.active_row = None;
-        self.grid.set_shape(0, 0);
+        self.grid.set_view(0, ColumnView::EMPTY);
         self.grid.set_cache(Arc::default());
-        self.grid.set_sort(None);
         self.grid.set_active_row(None);
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
@@ -302,10 +308,11 @@ impl Doc {
             return outcome;
         }
         if let Some(columns) = event.columns {
+            self.layout = Some(columns);
             self.data_columns = usize::from(columns.data_columns());
         }
         self.rows = event.progress.available_rows;
-        self.grid.set_shape(self.rows, self.data_columns);
+        self.grid.set_view(self.rows, self.column_view());
         self.grid.set_cache(Arc::clone(&event.cache));
         self.cached = CachedRange {
             first: event.cache_first_row,
@@ -430,12 +437,12 @@ impl Doc {
             self.set_status(&failed(strings().status_copy_failed, &english().copy_range));
             return;
         };
-        let Some(text) = self.grid.row_text(row) else {
-            self.set_status(&failed(
-                strings().status_copy_failed,
-                &english().copy_not_cached,
-            ));
-            return;
+        let text = match self.grid.row_text(row) {
+            Ok(text) => text,
+            Err(error) => {
+                self.set_status(&failed(strings().status_copy_failed, &error));
+                return;
+            }
         };
         if text.len() > MAX_COPY_BYTES {
             self.set_status(&failed(
@@ -487,21 +494,102 @@ impl Doc {
         }
     }
 
+    /// The stored matches of this window's search once it has finished.
+    #[must_use]
+    pub fn finished_search_hits(&self) -> Option<u64> {
+        let active = self.active_find.as_ref()?;
+        let query = self.latest.as_ref()?.query.as_ref()?;
+        (query.query_serial == active.query_serial
+            && query.phase == leanrows_shell::worker::WorkerQueryPhase::Complete)
+            .then_some(query.stored_hits)
+    }
+
+    /// The file's columns as the grid shows them now.
+    #[must_use]
+    pub fn column_view(&self) -> ColumnView {
+        ColumnView::new(
+            self.layout,
+            self.hidden,
+            self.sort.as_ref().and_then(|sort| sort.committed),
+        )
+    }
+
+    /// Hides data column `column` (counted from 1) from this window's view,
+    /// as the Windows and GTK header menus do. The worker stops decoding it.
+    pub fn hide_column(&mut self, column: usize) {
+        let view = self.column_view();
+        let mut hidden = self.hidden;
+        let status = match view.kind {
+            None => translate_message(english().column_open_first),
+            Some(_) if !hidden.hide(column, view.data_columns) => {
+                translate_message(hide_refusal(self.hidden, view.data_columns, column))
+            }
+            Some(kind) => {
+                self.hidden = hidden;
+                if let Some(worker) = &self.worker {
+                    worker.set_hidden_columns(hidden);
+                }
+                let sorted_by_it = view.sorted.is_some_and(|sort| sort.column + 1 == column);
+                hidden_status(&column_title(kind, column), sorted_by_it)
+            }
+        };
+        self.show_columns();
+        self.set_status(&status);
+    }
+
+    /// Shows every column again. Rows fetched while columns were hidden do
+    /// not hold them, so they are asked for again.
+    pub fn show_all_columns(&mut self) {
+        let status = if self.hidden.is_empty() {
+            strings().column_all_shown.to_owned()
+        } else {
+            self.hidden = HiddenColumns::NONE;
+            if let Some(worker) = &self.worker {
+                worker.set_hidden_columns(HiddenColumns::NONE);
+            }
+            let skipped = self
+                .latest
+                .as_ref()
+                .is_some_and(|event| !event.cache.skipped().is_empty());
+            if skipped {
+                self.cached = CachedRange::default();
+                self.pending = None;
+            }
+            fill(
+                strings().column_showing_all,
+                &[("count", &self.column_view().data_columns)],
+            )
+        };
+        self.show_columns();
+        self.set_status(&status);
+    }
+
+    /// Gives the grid this window's columns and asks for missing rows.
+    fn show_columns(&mut self) {
+        self.grid.set_view(self.rows, self.column_view());
+        self.ensure_viewport();
+    }
+
     /// Starts a new search for the find field's text, or moves to the next
     /// or previous match of the current one, with the shared limits and
-    /// status words.
-    pub fn find(&mut self, direction: QueryDirection) {
+    /// status words. `case_sensitive` is the Match case setting; changing it
+    /// starts a new search.
+    pub fn find(&mut self, direction: QueryDirection, case_sensitive: bool) {
         let template = match direction {
             QueryDirection::Next => strings().status_find_next_failed,
             QueryDirection::Previous => strings().status_find_previous_failed,
         };
-        match self.start_or_navigate_find(direction) {
+        match self.start_or_navigate_find(direction, case_sensitive) {
             Ok(status) => self.set_status(&status),
             Err(error) => self.set_status(&failed(template, &error)),
         }
     }
 
-    fn start_or_navigate_find(&mut self, direction: QueryDirection) -> Result<String, String> {
+    fn start_or_navigate_find(
+        &mut self,
+        direction: QueryDirection,
+        case_sensitive: bool,
+    ) -> Result<String, String> {
         let text = self.find.stringValue().to_string();
         if text.is_empty() {
             return Err(english().find_empty.to_owned());
@@ -510,7 +598,6 @@ impl Doc {
             return Err(english().find_too_long.to_owned());
         }
         let needle = text.into_bytes();
-        let case_sensitive = false;
         let worker = self
             .worker
             .as_ref()

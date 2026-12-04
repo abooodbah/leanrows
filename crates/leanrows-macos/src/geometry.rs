@@ -173,16 +173,6 @@ pub fn row_number_width(rows: u64) -> f64 {
     (f64::from(digits.clamp(4, 12)) * 9.0 + 24.0).clamp(64.0, 140.0)
 }
 
-/// The header text: "Row", then "Column 1", "Column 2", and so on.
-#[must_use]
-pub fn column_title(column: usize) -> String {
-    if column == 0 {
-        "Row".to_owned()
-    } else {
-        format!("Column {column}")
-    }
-}
-
 #[allow(clippy::cast_precision_loss, reason = "row counts stay far below 2^53")]
 const fn u64_to_f64(value: u64) -> f64 {
     value as f64
@@ -215,8 +205,7 @@ fn f64_to_usize(value: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        DATA_COLUMN_WIDTH, Geometry, MIN_ROW_HEIGHT, VisibleRows, column_title, row_height,
-        row_number_width,
+        DATA_COLUMN_WIDTH, Geometry, MIN_ROW_HEIGHT, VisibleRows, row_height, row_number_width,
     };
 
     const TEN_MILLION: u64 = 10_000_000;
@@ -321,11 +310,5 @@ mod tests {
             None
         );
         assert_eq!(geometry.column_at(-1.0, 0.0), None);
-    }
-
-    #[test]
-    fn titles_name_the_row_and_each_column() {
-        assert_eq!(column_title(0), "Row");
-        assert_eq!(column_title(3), "Column 3");
     }
 }
