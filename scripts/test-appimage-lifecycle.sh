@@ -137,7 +137,10 @@ echo "glibc $glibc_floor passes the C library check"
 
 echo "== 3. install the distribution's GTK 4 and glib-networking"
 install "${libraries[@]}" > /tmp/libraries.log 2>&1 || { tail -20 /tmp/libraries.log; fail "the libraries did not install"; }
-gtk_link=$(ls /usr/lib/x86_64-linux-gnu/libgtk-4.so.1 /usr/lib64/libgtk-4.so.1 /usr/lib/libgtk-4.so.1 2> /dev/null | head -n 1)
+gtk_link=""
+for candidate in /usr/lib/x86_64-linux-gnu/libgtk-4.so.1 /usr/lib64/libgtk-4.so.1 /usr/lib/libgtk-4.so.1; do
+  if [ -e "$candidate" ]; then gtk_link=$candidate; break; fi
+done
 [ -n "$gtk_link" ] || fail "libgtk-4.so.1 is not in a standard directory after the install"
 gtk_file=$(readlink -f -- "$gtk_link")
 echo "GTK library: $gtk_link -> ${gtk_file##*/}"
