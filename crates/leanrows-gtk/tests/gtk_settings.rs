@@ -470,6 +470,13 @@ fn words_with_everything_built(app: &mut App, files: &[PathBuf; 2]) -> Result<Ve
     }
     app.send("key <Control>g")?;
     app.run("key F1", "key")?;
+    words_with_goto_shown(app)
+}
+
+/// Every word the window shows with the Go to row box shown again: after
+/// a choice in the panel the box is no longer shown.
+fn words_with_goto_shown(app: &mut App) -> Result<Vec<String>, String> {
+    app.send("key <Control>g")?;
     app.words()
 }
 
@@ -509,7 +516,7 @@ fn a_language_switch_shows_what_a_launch_in_that_language_shows() -> Result<(), 
         let switched = live.run(&format!("choose language {choice}"), "choose")?;
         assert_eq!(text(&switched, "language"), language.tag(), "{switched}");
         assert_eq!(text(&switched, "language_radio"), choice, "{switched}");
-        let live_words = live.words()?;
+        let live_words = words_with_goto_shown(&mut live)?;
         live.finish()?;
         assert_eq!(
             live_words, cold_words,
