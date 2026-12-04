@@ -4,6 +4,7 @@ members = [
     "crates/leanrows-core",
     "crates/leanrows-gtk",
     "crates/leanrows-linux-bootstrap",
+    "crates/leanrows-macos",
     "crates/leanrows-shell",
     "crates/leanrows-spike",
     "crates/leanrows-win32",
