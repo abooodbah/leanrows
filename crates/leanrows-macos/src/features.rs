@@ -14,7 +14,8 @@ use leanrows_core::{SortDirection, SortPhase};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSSearchField, NSTextField, NSWindow,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem, NSSearchField,
+    NSTextField, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 
@@ -22,8 +23,8 @@ use leanrows_shell::localization::{around, strings};
 
 use crate::app::{App, open_path, quit, run_after, with_app};
 use crate::grid_view::GridView;
-use crate::menus::{ENCODING_TAG_BASE, SEPARATOR_TAG_BASE};
-use crate::shortcuts::Command;
+use crate::menus::{ENCODING_TAG_BASE, SEPARATOR_TAG_BASE, tag_of};
+use crate::shortcuts::{Command, LEFT_ARROW_KEY, RIGHT_ARROW_KEY};
 use leanrows_core::{Separator, TextEncoding};
 
 /// The row the find step searches for, counted from 0.
@@ -37,6 +38,7 @@ const STEP_LIMIT: Duration = Duration::from_mins(1);
 pub enum Stage {
     #[default]
     Loading,
+    OneSheetKey,
     Finding,
     SortingAscending,
     SortingDescending,
@@ -50,6 +52,8 @@ pub enum Stage {
     Reloading,
     Workbook,
     NextSheet,
+    PreviousSheet,
+    SheetKeyInFind,
     ClosingWorkbook,
     Settings,
     Done,
@@ -59,6 +63,7 @@ impl Stage {
     const fn name(self) -> &'static str {
         match self {
             Self::Loading => "loading the first file",
+            Self::OneSheetKey => "Option-Right on a file with one sheet",
             Self::Finding => "find",
             Self::SortingAscending => "the ascending header sort",
             Self::SortingDescending => "the descending header sort",
@@ -71,7 +76,9 @@ impl Stage {
             Self::Encoding => "Encoding > Windows-1252",
             Self::Reloading => "Reload",
             Self::Workbook => "opening the workbook",
-            Self::NextSheet => "Next sheet",
+            Self::NextSheet => "Option-Right on the workbook",
+            Self::PreviousSheet => "Option-Left on the workbook",
+            Self::SheetKeyInFind => "Option-Left in the find field",
             Self::ClosingWorkbook => "closing the workbook",
             Self::Settings => "zoom, theme, settings and language",
             Self::Done => "done",
@@ -141,10 +148,30 @@ pub struct Walk {
     pub encoding_after_choice: Option<String>,
     /// Whether Reload kept both choices.
     pub choices_kept_on_reload: Option<bool>,
-    /// The workbook's shown sheet, counted from 1, before and after Next
-    /// sheet.
+    /// On the first file, which has one sheet: whether Option-Right left
+    /// the file and the columns as they were, whether the File menu's Next
+    /// sheet was on, and whether a plain Right arrow, sent the same way,
+    /// scrolled the columns, which shows the keys reach the rows.
+    pub one_sheet_key_kept: Option<bool>,
+    pub next_sheet_on_one_sheet: Option<bool>,
+    pub right_arrow_scrolled: Option<bool>,
+    /// The File menu's key equivalents for Next and Previous sheet: the
+    /// key's character in hex, then the modifier mask.
+    pub sheet_menu_keys: Option<String>,
+    /// Whether Next sheet was on with the workbook's rows holding the
+    /// keyboard.
+    pub next_sheet_on_workbook: Option<bool>,
+    /// The workbook's shown sheet, counted from 1, before Option-Right,
+    /// after it, and after Option-Left.
     pub sheet_before_next: Option<usize>,
     pub sheet_after_next: Option<usize>,
+    pub sheet_after_previous: Option<usize>,
+    /// In the workbook's find field: whether Next sheet was on, whether a
+    /// menu item took Option-Left (when none does, the field gets it), and
+    /// the shown sheet after it.
+    pub next_sheet_on_in_find: Option<bool>,
+    pub menu_took_key_in_find: Option<bool>,
+    pub sheet_kept_in_find: Option<usize>,
     /// The serial a step waits to see replaced.
     waiting_for_serial: u64,
     pub find_cue: Option<String>,
@@ -197,7 +224,12 @@ impl Walk {
                 "\"sort_column_after_hidden_click\":{},",
                 "\"match_case_hits\":{},\"columns_after_semicolon\":{},",
                 "\"encoding_after_choice\":{},\"choices_kept_on_reload\":{},",
-                "\"sheet_before_next\":{},\"sheet_after_next\":{},",
+                "\"one_sheet_key_kept\":{},\"next_sheet_on_one_sheet\":{},",
+                "\"right_arrow_scrolled\":{},",
+                "\"sheet_menu_keys\":{},\"next_sheet_on_workbook\":{},",
+                "\"sheet_before_next\":{},\"sheet_after_next\":{},\"sheet_after_previous\":{},",
+                "\"next_sheet_on_in_find\":{},\"menu_took_key_in_find\":{},",
+                "\"sheet_kept_in_find\":{},",
                 "\"error\":{}}}"
             ),
             json_text(self.status_after_load.as_deref()),
@@ -228,8 +260,17 @@ impl Walk {
             json_number(self.columns_after_semicolon),
             json_text(self.encoding_after_choice.as_deref()),
             json_number(self.choices_kept_on_reload),
+            json_number(self.one_sheet_key_kept),
+            json_number(self.next_sheet_on_one_sheet),
+            json_number(self.right_arrow_scrolled),
+            json_text(self.sheet_menu_keys.as_deref()),
+            json_number(self.next_sheet_on_workbook),
             json_number(self.sheet_before_next),
             json_number(self.sheet_after_next),
+            json_number(self.sheet_after_previous),
+            json_number(self.next_sheet_on_in_find),
+            json_number(self.menu_took_key_in_find),
+            json_number(self.sheet_kept_in_find),
             json_text(self.error.as_deref()),
         )
     }
@@ -246,8 +287,8 @@ impl App {
         match self.walk.stage {
             Stage::Loading if doc.scan_complete && doc.rows > 0 => {
                 self.walk.status_after_load = Some(doc.status_text());
-                self.begin(Stage::Finding);
-                later(find_by_keyboard);
+                self.begin(Stage::OneSheetKey);
+                later(option_right_on_one_sheet);
             }
             Stage::Finding if doc.active_row.is_some() => {
                 self.walk.find_row = doc.active_row;
@@ -372,7 +413,7 @@ impl App {
                     self.walk.sheet_before_next = Some(position + 1);
                     self.walk.waiting_for_serial = book.serial;
                     self.begin(Stage::NextSheet);
-                    later(|| crate::app::run_command(Command::NextSheet));
+                    later(option_right_on_the_workbook_rows);
                 }
             }
             Stage::NextSheet => {
@@ -381,8 +422,22 @@ impl App {
                     && let Some((position, _)) = book.choices().sheets
                 {
                     self.walk.sheet_after_next = Some(position + 1);
-                    self.begin(Stage::ClosingWorkbook);
-                    later(close_last_window);
+                    self.walk.waiting_for_serial = book.serial;
+                    self.begin(Stage::PreviousSheet);
+                    // Wherever the keyboard is once the sheet opened.
+                    later(|| {
+                        let _ = option_arrow_on(1, false);
+                    });
+                }
+            }
+            Stage::PreviousSheet => {
+                if let Some(book) = self.docs.get(1)
+                    && book.serial != self.walk.waiting_for_serial
+                    && let Some((position, _)) = book.choices().sheets
+                {
+                    self.walk.sheet_after_previous = Some(position + 1);
+                    self.begin(Stage::SheetKeyInFind);
+                    later(option_left_in_find);
                 }
             }
             Stage::ClosingWorkbook if self.docs.len() == 1 => {
@@ -699,6 +754,187 @@ fn open_second_file() {
     open_path(&path);
 }
 
+/// ⌥← or ⌥→ as the keyboard sends it, to document `index`'s window, routed
+/// as `AppKit` routes a key press: the menu bar's key equivalents first,
+/// then, if no item took it, the window, which hands it to its first
+/// responder. Arrow keys carry the function and keypad flags. Returns
+/// whether a menu item took the key.
+fn option_arrow_on(index: usize, forward: bool) -> bool {
+    arrow_on(index, forward, true)
+}
+
+/// The Left or Right arrow, with Option when `option`, routed as
+/// [`option_arrow_on`] routes it.
+fn arrow_on(index: usize, forward: bool, option: bool) -> bool {
+    let Some((mtm, window)) =
+        with_app(|app| app.docs.get(index).map(|doc| (app.mtm, doc.window.clone()))).flatten()
+    else {
+        fail_walk("no window for the Option key");
+        return false;
+    };
+    let (code, key) = if forward {
+        (0x7C, RIGHT_ARROW_KEY)
+    } else {
+        (0x7B, LEFT_ARROW_KEY)
+    };
+    let characters = NSString::from_str(key);
+    let option = if option {
+        NSEventModifierFlags::Option.0
+    } else {
+        0
+    };
+    let flags = NSEventModifierFlags(
+        option | NSEventModifierFlags::NumericPad.0 | NSEventModifierFlags::Function.0,
+    );
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        &characters,
+        &characters,
+        false,
+        code,
+    );
+    let Some(event) = event else {
+        fail_walk("could not make a key event");
+        return false;
+    };
+    let took = NSApplication::sharedApplication(mtm)
+        .mainMenu()
+        .is_some_and(|menu| menu.performKeyEquivalent(&event));
+    if !took {
+        window.sendEvent(&event);
+    }
+    took
+}
+
+/// The File menu's item for `command`, checked by the menu's own
+/// validation as when it opens or takes a key.
+fn file_menu_item(mtm: MainThreadMarker, command: Command) -> Option<Retained<NSMenuItem>> {
+    let file = NSApplication::sharedApplication(mtm)
+        .mainMenu()?
+        .itemAtIndex(1)?
+        .submenu()?;
+    file.update();
+    file.itemWithTag(tag_of(command))
+}
+
+fn next_sheet_on(mtm: MainThreadMarker) -> Option<bool> {
+    file_menu_item(mtm, Command::NextSheet).map(|item| item.isEnabled())
+}
+
+/// The key equivalent of `command`'s File menu item: the character in hex
+/// and the modifier mask.
+fn menu_key(mtm: MainThreadMarker, command: Command) -> String {
+    file_menu_item(mtm, command).map_or_else(String::new, |item| {
+        let key = item.keyEquivalent().to_string();
+        let hex: Vec<String> = key
+            .chars()
+            .map(|c| format!("{:04X}", u32::from(c)))
+            .collect();
+        format!("{}+{}", hex.join(""), item.keyEquivalentModifierMask().0)
+    })
+}
+
+/// The first file has one sheet: Option-Right with its rows holding the
+/// keyboard must open nothing and leave the columns where they were.
+fn option_right_on_one_sheet() {
+    let Some(controls) = controls() else {
+        return fail_walk("no window for the one-sheet key");
+    };
+    controls.window.makeFirstResponder(Some(&controls.grid));
+    let next_on = next_sheet_on(controls.mtm);
+    let before = with_app(|app| app.docs.first().map(|doc| doc.serial)).flatten();
+    let offset = controls.grid.columns_offset();
+    let _ = option_arrow_on(0, true);
+    run_after(Duration::from_millis(300), move || {
+        let after = with_app(|app| {
+            app.docs
+                .first()
+                .map(|doc| (doc.serial, doc.grid.columns_offset()))
+        })
+        .flatten();
+        let kept = before.is_some_and(|serial| after == Some((serial, offset)));
+        let _ = with_app(|app| {
+            app.walk.one_sheet_key_kept = Some(kept);
+            app.walk.next_sheet_on_one_sheet = next_on;
+        });
+        // The same route with a plain Right arrow scrolls the columns.
+        let _ = arrow_on(0, true, false);
+        run_after(Duration::from_millis(300), move || {
+            let scrolled = with_app(|app| app.docs.first().map(|doc| doc.grid.columns_offset()))
+                .flatten()
+                .is_some_and(|now| now > offset);
+            let _ = arrow_on(0, false, false);
+            let _ = with_app(|app| {
+                app.walk.right_arrow_scrolled = Some(scrolled);
+                app.begin(Stage::Finding);
+            });
+            later(find_by_keyboard);
+        });
+    });
+}
+
+/// The workbook's rows take the keyboard, then Option-Right.
+fn option_right_on_the_workbook_rows() {
+    let Some((mtm, window, grid)) = with_app(|app| {
+        app.docs
+            .get(1)
+            .map(|doc| (app.mtm, doc.window.clone(), doc.grid.clone()))
+    })
+    .flatten() else {
+        return fail_walk("no workbook window");
+    };
+    window.makeFirstResponder(Some(&grid));
+    let keys = format!(
+        "{} {}",
+        menu_key(mtm, Command::NextSheet),
+        menu_key(mtm, Command::PreviousSheet)
+    );
+    let on = next_sheet_on(mtm);
+    let _ = with_app(|app| {
+        app.walk.sheet_menu_keys = Some(keys);
+        app.walk.next_sheet_on_workbook = on;
+    });
+    let _ = option_arrow_on(1, true);
+}
+
+/// The workbook's find field has the keyboard: Next sheet must be off, no
+/// menu item may take Option-Left, so the field gets it, and no sheet may
+/// open.
+fn option_left_in_find() {
+    let Some((mtm, window, find)) = with_app(|app| {
+        app.docs
+            .get(1)
+            .map(|doc| (app.mtm, doc.window.clone(), doc.find.clone()))
+    })
+    .flatten() else {
+        return fail_walk("no workbook window");
+    };
+    find.setStringValue(&NSString::from_str("ab cd"));
+    window.makeFirstResponder(Some(&find));
+    let on = next_sheet_on(mtm);
+    let before = with_app(|app| app.docs.get(1).map(|doc| doc.serial)).flatten();
+    let took = option_arrow_on(1, false);
+    run_after(Duration::from_millis(500), move || {
+        let _ = with_app(|app| {
+            app.walk.next_sheet_on_in_find = on;
+            app.walk.menu_took_key_in_find = Some(took);
+            if let Some(book) = app.docs.get(1)
+                && Some(book.serial) == before
+            {
+                app.walk.sheet_kept_in_find =
+                    book.choices().sheets.map(|(position, _)| position + 1);
+            }
+            app.begin(Stage::ClosingWorkbook);
+        });
+        later(close_last_window);
+    });
+}
+
 fn close_last_window() {
     let Some(window) = with_app(|app| app.docs.last().map(|doc| doc.window.clone())).flatten()
     else {
@@ -737,7 +973,12 @@ mod tests {
                 "\"sort_column_after_hidden_click\":null,",
                 "\"match_case_hits\":null,\"columns_after_semicolon\":null,",
                 "\"encoding_after_choice\":null,\"choices_kept_on_reload\":null,",
-                "\"sheet_before_next\":null,\"sheet_after_next\":null,",
+                "\"one_sheet_key_kept\":null,\"next_sheet_on_one_sheet\":null,",
+                "\"right_arrow_scrolled\":null,",
+                "\"sheet_menu_keys\":null,\"next_sheet_on_workbook\":null,",
+                "\"sheet_before_next\":null,\"sheet_after_next\":null,\"sheet_after_previous\":null,",
+                "\"next_sheet_on_in_find\":null,\"menu_took_key_in_find\":null,",
+                "\"sheet_kept_in_find\":null,",
                 "\"error\":\"go to row did not \\\"finish\\\"\"}"
             )
         );

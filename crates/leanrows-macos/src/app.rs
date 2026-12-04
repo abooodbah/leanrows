@@ -169,6 +169,13 @@ mod delegate {
         }
 
         impl Delegate {
+            /// Next and Previous sheet are on only while they can act; every
+            /// other item stays on, as before.
+            #[unsafe(method(validateMenuItem:))]
+            fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+                super::menu_item_acts(item.tag())
+            }
+
             #[unsafe(method(menuCommand:))]
             fn menu_command(&self, sender: Option<&AnyObject>) {
                 if let Some(tag) = super::tag_of_sender(sender) {
@@ -388,16 +395,50 @@ fn with_doc<R>(id: u32, body: impl FnOnce(&mut Doc) -> R) -> Option<Option<R>> {
 
 /// Runs `body` with the document of the key window, or the first one.
 fn with_key_doc(body: impl FnOnce(&mut Doc)) {
-    let _ = with_app(|app| {
+    let _ = key_doc_value(body);
+}
+
+/// What `body` gives for the document of the key window, or the first one;
+/// `None` when there is no document or the app is busy.
+fn key_doc_value<R>(body: impl FnOnce(&mut Doc) -> R) -> Option<R> {
+    with_app(|app| {
         let key = app
             .docs
             .iter()
             .position(|doc| doc.window.isKeyWindow())
             .or_else(|| (!app.docs.is_empty()).then_some(0));
-        if let Some(index) = key {
-            body(&mut app.docs[index]);
-        }
-    });
+        key.map(|index| body(&mut app.docs[index]))
+    })
+    .flatten()
+}
+
+/// Whether the menu item with `tag` can act now.
+fn menu_item_acts(tag: isize) -> bool {
+    match command_for_tag(tag) {
+        Some(Command::NextSheet | Command::PreviousSheet) => sheet_keys_act(),
+        _ => true,
+    }
+}
+
+/// Whether Next and Previous sheet act now: the key window's file is a
+/// workbook with more than one shown sheet, and no text field has the
+/// keyboard. In a text field, ⌥← and ⌥→ move by word, so the items are
+/// off and the menu bar leaves the keys to the field.
+pub(crate) fn sheet_keys_act() -> bool {
+    key_doc_value(|doc| doc.can_switch_sheet() && !doc.text_field_has_keyboard()).unwrap_or(false)
+}
+
+/// ⌥← or ⌥→ in the rows, when the menu bar did not take it. It opens the
+/// sheet if the items can act, and is taken either way, so the columns do
+/// not scroll and nothing beeps.
+pub(crate) fn sheet_key(forward: bool) {
+    if sheet_keys_act() {
+        run_command(if forward {
+            Command::NextSheet
+        } else {
+            Command::PreviousSheet
+        });
+    }
 }
 
 fn find_from_field() {

@@ -23,6 +23,7 @@ pub enum Modifiers {
     Shift,
     Control,
     ControlShift,
+    Option,
 }
 
 /// What a menu command does. Each has one menu item; some have more keys.
@@ -135,6 +136,8 @@ const fn row(windows: &'static str, keys: &'static [MacKey]) -> MacKeys {
 pub const F3_KEY: &str = "\u{F706}";
 pub const F5_KEY: &str = "\u{F708}";
 pub const F1_KEY: &str = "\u{F704}";
+pub const LEFT_ARROW_KEY: &str = "\u{F702}";
+pub const RIGHT_ARROW_KEY: &str = "\u{F703}";
 const TAB_KEY: &str = "\t";
 
 /// The macOS keys for each shared row, in the shared list's order. Command
@@ -152,10 +155,26 @@ pub const MAC_KEYS: [MacKeys; SHARED.len()] = [
             menu("F5", Command::Reload, F5_KEY, Modifiers::None),
         ],
     ),
-    // The sheet keys are not wired on the Mac yet, so the settings window
-    // does not list them.
-    row("Alt+Page Down", &[]),
-    row("Alt+Page Up", &[]),
+    // Option and the arrow keys, as Excel for Mac moves between sheets;
+    // the grid's own arrows have no Option.
+    row(
+        "Alt+Page Down",
+        &[menu(
+            "⌥→",
+            Command::NextSheet,
+            RIGHT_ARROW_KEY,
+            Modifiers::Option,
+        )],
+    ),
+    row(
+        "Alt+Page Up",
+        &[menu(
+            "⌥←",
+            Command::PreviousSheet,
+            LEFT_ARROW_KEY,
+            Modifiers::Option,
+        )],
+    ),
     row(
         "Ctrl+C",
         &[menu("⌘C", Command::CopyRows, "c", Modifiers::Command)],

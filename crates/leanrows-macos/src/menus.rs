@@ -11,8 +11,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu,
-    NSMenuItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
+    NSMenu, NSMenuItem,
 };
 use objc2_foundation::{MainThreadMarker, NSString};
 
@@ -146,7 +146,79 @@ const fn flags(modifiers: Modifiers) -> NSEventModifierFlags {
         Modifiers::ControlShift => {
             NSEventModifierFlags(NSEventModifierFlags::Control.0 | NSEventModifierFlags::Shift.0)
         }
+        Modifiers::Option => NSEventModifierFlags::Option,
     }
+}
+
+/// The key the table gives `command`'s own menu item, if any.
+fn shown_key(command: Command) -> Option<MenuKey> {
+    menu_keys()
+        .into_iter()
+        .find(|(key, shown)| *shown && key.command == command)
+        .map(|(key, _)| key)
+}
+
+/// Whether `event` is a key the table gives Next or Previous sheet: the
+/// same character with the same modifiers and no others.
+fn is_sheet_key(event: &NSEvent) -> bool {
+    let held = event.modifierFlags().0
+        & (NSEventModifierFlags::Command.0
+            | NSEventModifierFlags::Shift.0
+            | NSEventModifierFlags::Control.0
+            | NSEventModifierFlags::Option.0);
+    let typed = event
+        .charactersIgnoringModifiers()
+        .map(|characters| characters.to_string());
+    menu_keys().into_iter().any(|(key, _)| {
+        placed_with_choices(key.command)
+            && flags(key.modifiers).0 == held
+            && typed.as_deref() == Some(key.key)
+    })
+}
+
+#[allow(unsafe_code)]
+mod bar {
+    use objc2::rc::Retained;
+    use objc2::{MainThreadOnly, define_class, msg_send};
+    use objc2_app_kit::{NSEvent, NSMenu};
+    use objc2_foundation::{MainThreadMarker, NSObject};
+
+    define_class!(
+        // SAFETY: NSMenu may be subclassed, its initializer is called in
+        // `MenuBar::new`, and `MenuBar` does not implement `Drop`.
+        #[unsafe(super(NSMenu, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        pub struct MenuBar;
+
+        impl MenuBar {
+            /// The menu bar answers Next and Previous sheet's keys only
+            /// while the items can act. Otherwise it declines them, even
+            /// though the items are off, which would take the key and
+            /// beep: the window's first responder gets them, so a text
+            /// field moves by word and the rows take them quietly.
+            #[unsafe(method(performKeyEquivalent:))]
+            fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+                let declined = super::is_sheet_key(event) && !crate::app::sheet_keys_act();
+                // SAFETY: `performKeyEquivalent:` takes one NSEvent and
+                // returns a BOOL.
+                !declined && unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            }
+        }
+    );
+
+    impl MenuBar {
+        pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: `init` is NSMenu's initializer.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+}
+
+/// Commands whose items sit with the Separator and Encoding choices, which
+/// [`add_choice_items`] places, keys and all.
+const fn placed_with_choices(command: Command) -> bool {
+    matches!(command, Command::NextSheet | Command::PreviousSheet)
 }
 
 /// Builds the menu bar and puts it in place. `target` receives
@@ -154,7 +226,7 @@ const fn flags(modifiers: Modifiers) -> NSEventModifierFlags {
 /// when it opens (`menuNeedsUpdate:`). `match_case` checks Match case.
 pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, match_case: bool) {
     let text = strings();
-    let bar = NSMenu::new(mtm);
+    let bar = bar::MenuBar::new(mtm);
     let app_menu = submenu(mtm, &bar, "LeanRows");
     let file = submenu(mtm, &bar, text.group_file);
     let rows = submenu(mtm, &bar, text.group_rows);
@@ -176,6 +248,9 @@ pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, matc
             key,
             modifiers,
         } = key;
+        if placed_with_choices(command) {
+            continue;
+        }
         let item = add_item(
             mtm,
             menu_for(group_of(command)),
@@ -231,7 +306,7 @@ pub fn install(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode, matc
     );
     let application = NSApplication::sharedApplication(mtm);
     application.setWindowsMenu(Some(&window));
-    application.setMainMenu(Some(&bar));
+    application.setMainMenu(Some(&**bar));
 }
 
 /// Match case at the end of the Find menu, and the Columns menu: Hide
@@ -315,14 +390,18 @@ fn add_choice_items(mtm: MainThreadMarker, target: &AnyObject, theme: ThemeMode,
         item.setSubmenu(Some(&menu));
     }
     for command in [Command::NextSheet, Command::PreviousSheet] {
+        let key = shown_key(command);
         let item = add_item(
             mtm,
             file,
             &title_of(command, theme),
             Some(sel!(menuCommand:)),
-            "",
+            key.map_or("", |key| key.key),
             Some(target),
         );
+        if let Some(key) = key {
+            item.setKeyEquivalentModifierMask(flags(key.modifiers));
+        }
         item.setTag(tag_of(command));
     }
 }
