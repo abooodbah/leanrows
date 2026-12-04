@@ -1948,6 +1948,13 @@ fn open_active_marker_if_idle(path: &Path) -> io::Result<ActiveMarkerState> {
     match open_active_marker_exclusive(path) {
         Ok(handle) => Ok(ActiveMarkerState::Idle(handle)),
         Err(error) if is_windows_sharing_violation(&error) => Ok(ActiveMarkerState::Live),
+        // Windows answers "Access is denied" for a marker whose delete is
+        // pending (its worker is removing it without the startup lock) and
+        // for one it may not write. Both count as live: the marker is left
+        // alone and recovery waits for a later start.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Ok(ActiveMarkerState::Live)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ActiveMarkerState::Vanished),
         Err(error) => Err(error),
     }
@@ -2057,6 +2064,10 @@ fn remove_owned_active_marker(directory: &Path, path: &Path) -> io::Result<()> {
         // startup lock, so it can win the race against stale-marker cleanup.
         // The marker is gone either way.
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        // On Windows the same race can find its delete still pending, and
+        // the removal is refused with "Access is denied". It is going too.
+        #[cfg(windows)]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         result => result,
     }
 }
