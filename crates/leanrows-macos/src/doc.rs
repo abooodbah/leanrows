@@ -26,7 +26,6 @@ use leanrows_shell::find::{
 use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::platform::portable_platform;
 use leanrows_shell::sorting::next_header_sort;
-use leanrows_shell::status::worker_status;
 use leanrows_shell::worker::{QueryDirection, Worker, WorkerEvent, WorkerResult, WorkerSortState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -39,6 +38,7 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 
 use crate::grid_view::GridView;
+use crate::status_words::{self, failed};
 use crate::viewport::{CachedRange, pending_after_answer, viewport_request};
 
 const TOP_BAR: f64 = 40.0;
@@ -312,6 +312,16 @@ impl Doc {
         self.status.setStringValue(&NSString::from_str(text));
     }
 
+    /// Shows `event` in the status strip: what the Windows and GTK strips
+    /// say, with Cancel sort where this app offers it.
+    fn show_event_status(&self, event: &WorkerEvent) {
+        self.set_status(&status_words::event_status(
+            event,
+            self.active_find.as_ref(),
+            self.hidden,
+        ));
+    }
+
     /// Applies one worker event and keeps it as the latest. Stale events
     /// are ignored.
     pub fn apply(&mut self, event: WorkerEvent) -> EventOutcome {
@@ -319,12 +329,7 @@ impl Doc {
         if event.serial != self.serial {
             return outcome;
         }
-        // The status strip says what the Windows and GTK strips say.
-        self.set_status(&worker_status(
-            &event,
-            self.active_find.as_ref(),
-            self.hidden,
-        ));
+        self.show_event_status(&event);
         if let WorkerResult::Failed { message } = &event.result {
             self.last_error = Some(translate_message(message));
             self.latest = Some(event);
@@ -445,7 +450,7 @@ impl Doc {
             source_bytes: 0,
             error: None,
         });
-        self.set_status(strings().sort_preparing);
+        self.set_status(status_words::sort_preparing());
     }
 
     /// A click on display row `row` makes it the active row, which Copy
@@ -469,10 +474,7 @@ impl Doc {
             }
         };
         if text.len() > MAX_COPY_BYTES {
-            self.set_status(&failed(
-                strings().status_copy_failed,
-                &english().copy_too_large,
-            ));
+            self.set_status(&status_words::copy_too_large());
             return;
         }
         let pasteboard = NSPasteboard::generalPasteboard();
@@ -553,11 +555,7 @@ impl Doc {
         self.goto
             .setPlaceholderString(Some(&NSString::from_str(&field_cue(strings().goto_label))));
         if let Some(event) = &self.latest {
-            self.set_status(&worker_status(
-                event,
-                self.active_find.as_ref(),
-                self.hidden,
-            ));
+            self.show_event_status(event);
         }
     }
 
@@ -744,15 +742,6 @@ impl Doc {
             ))
         }
     }
-}
-
-/// A failure template filled with the translated error, as the shared
-/// status strip fills its own.
-fn failed(template: &str, error: &dyn std::fmt::Display) -> String {
-    fill(
-        template,
-        &[("error", &translate_message(&error.to_string()))],
-    )
 }
 
 /// A Windows field label as a placeholder: without the access-key
