@@ -13,6 +13,45 @@ pub const FRAME_WORK_BUDGET_MICROS: u64 = 16_600;
 /// (`ON_SCREEN_BUDGET_MICROS`).
 pub const ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
 
+/// The physical footprint at each of the three points, in bytes: after the
+/// first rows, after the index and a cache trim, and back at the top. It is
+/// the Linux port's limit (`X11_PSS_BUDGET_BYTES` in
+/// `leanrows-gtk/src/budget.rs`), on the macOS figure Activity Monitor shows
+/// as Memory.
+pub const FOOTPRINT_BUDGET_BYTES: u64 = 25 * 1024 * 1024;
+
+/// The memory gate: the median run's footprint at most
+/// [`FOOTPRINT_BUDGET_BYTES`] at each point, as the GTK gate judges PSS.
+///
+/// # Errors
+///
+/// Names the first point whose median is over the limit, or that has no
+/// runs.
+pub fn memory_gate(
+    first_paint: &[u64],
+    after_index: &[u64],
+    back_at_top: &[u64],
+) -> Result<(), String> {
+    for (point, runs) in [
+        ("after the first rows", first_paint),
+        ("after the index and a trim", after_index),
+        ("back at the top", back_at_top),
+    ] {
+        let mut values = runs.to_vec();
+        match median(&mut values) {
+            Some(value) if value <= FOOTPRINT_BUDGET_BYTES => {}
+            Some(value) => {
+                return Err(format!(
+                    "the median footprint {point} is {value} bytes, over the \
+                     {FOOTPRINT_BUDGET_BYTES}-byte budget"
+                ));
+            }
+            None => return Err(format!("no footprint {point}")),
+        }
+    }
+    Ok(())
+}
+
 /// One launch's measurements. `None` marks a point the launch never reached.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Measurement {
@@ -131,7 +170,7 @@ pub fn median(values: &mut [u64]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Measurement, median, scroll_gate};
+    use super::{FOOTPRINT_BUDGET_BYTES, Measurement, median, memory_gate, scroll_gate};
 
     #[test]
     fn a_measurement_is_one_json_line_with_nulls_for_missing_points() {
@@ -155,6 +194,33 @@ mod tests {
         assert_eq!(scroll_gate(16_600, 33_300), Ok(()));
         assert!(scroll_gate(16_601, 1).is_err_and(|e| e.contains("drawing")));
         assert!(scroll_gate(1, 33_301).is_err_and(|e| e.contains("to show")));
+    }
+
+    #[test]
+    fn the_memory_gate_is_25_mib_at_each_point_on_the_median() {
+        assert_eq!(FOOTPRINT_BUDGET_BYTES, 26_214_400);
+        let at = FOOTPRINT_BUDGET_BYTES;
+        let over = at + 1;
+        let low = 1;
+        // Three of five runs at the limit: the median is at it, and passes.
+        let median_at = [at, at, at, u64::MAX, low];
+        assert_eq!(memory_gate(&median_at, &median_at, &median_at), Ok(()));
+        // One byte over in the median run of any point fails, naming it.
+        let median_over = [over, over, over, low, low];
+        assert!(
+            memory_gate(&median_over, &median_at, &median_at)
+                .is_err_and(|error| error.contains("after the first rows"))
+        );
+        assert!(
+            memory_gate(&median_at, &median_over, &median_at)
+                .is_err_and(|error| error.contains("after the index"))
+        );
+        assert!(
+            memory_gate(&median_at, &median_at, &median_over)
+                .is_err_and(|error| error.contains("back at the top"))
+        );
+        // No runs is no evidence.
+        assert!(memory_gate(&[], &median_at, &median_at).is_err());
     }
 
     #[test]
