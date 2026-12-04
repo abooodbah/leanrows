@@ -221,8 +221,6 @@ impl SettingsPanel {
             keys.add_css_class("lr-keys");
             keys.set_xalign(0.0);
             keys.set_width_chars(12);
-            keys.set_wrap(true);
-            keys.set_max_width_chars(16);
             let action = gtk4::Label::new(Some(shortcut.action(text)));
             action.set_xalign(0.0);
             action.set_wrap(true);
