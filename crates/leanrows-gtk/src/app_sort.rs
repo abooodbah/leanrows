@@ -39,7 +39,7 @@ const HEADER_MENU_GESTURE: &str = "lr-header-menu";
 
 /// The More menu entries that run a shortcut's command, with the keys the
 /// menu shows beside them.
-const COMMAND_ACTIONS: [(&str, Command, &str); 12] = [
+const COMMAND_ACTIONS: [(&str, Command, &str); 14] = [
     ("open", Command::Open, "<Control>o"),
     ("reload", Command::Reload, "F5"),
     ("close-tab", Command::CloseTab, "<Control>w"),
@@ -52,6 +52,8 @@ const COMMAND_ACTIONS: [(&str, Command, &str); 12] = [
     ("zoom-in", Command::ZoomIn, "<Control>plus"),
     ("zoom-out", Command::ZoomOut, "<Control>minus"),
     ("zoom-reset", Command::ZoomReset, "<Control>0"),
+    ("settings", Command::Settings, "<Control>slash"),
+    ("change-theme", Command::ChangeTheme, ""),
 ];
 
 /// One More menu entry: its words with the Windows mnemonic mark, its
@@ -86,6 +88,8 @@ fn command_label(command: Command) -> &'static str {
         Command::ZoomOut => text.menu_zoom_out,
         Command::ZoomReset => text.menu_actual_size,
         Command::NextTab | Command::PreviousTab | Command::Tab(_) => text.menu_next_tab,
+        Command::Settings => text.menu_settings,
+        Command::ChangeTheme => text.menu_theme,
     }
 }
 
@@ -301,7 +305,7 @@ impl Shell {
 
     /// The More menu, in the Windows menu's order: files, tabs and sheets
     /// with the Separator and Encoding choices; copy, Find, Go to row, the
-    /// sort and the columns; then zoom.
+    /// sort and the columns; then settings, zoom and the theme.
     fn more_menu_model(&self) -> gio::Menu {
         let text = strings();
         let columns = self.tabs.borrow().active().column_view();
@@ -365,9 +369,16 @@ impl Shell {
         edit.append_item(&menu_item(text.menu_match_case, "match-case", None, ""));
 
         let zoom = gio::Menu::new();
-        for name in ["zoom-in", "zoom-out", "zoom-reset"] {
+        for name in ["settings", "zoom-in", "zoom-out", "zoom-reset"] {
             zoom.append_item(&command_item(name));
         }
+        let theme = self.settings.chosen.get().theme;
+        zoom.append_item(&menu_item(
+            &fill(text.menu_theme, &[("theme", &theme.label())]),
+            "change-theme",
+            None,
+            "",
+        ));
         let menu = gio::Menu::new();
         menu.append_section(None, &files);
         menu.append_section(None, &edit);

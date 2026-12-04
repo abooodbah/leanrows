@@ -32,10 +32,13 @@ use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult, WorkerSortState}
 
 #[path = "app_find.rs"]
 mod find;
+#[path = "app_settings.rs"]
+mod settings;
 #[path = "app_sort.rs"]
 mod sort;
 
 use find::TabFind;
+use settings::SettingsState;
 
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
@@ -82,6 +85,10 @@ pub fn run() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    // Before any word is made: the welcome tab below takes its words from
+    // the language the saved choice or the system asks for.
+    let settings = SettingsState::load();
+
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if matches!(
         arguments.mode,
@@ -114,6 +121,7 @@ pub fn run() -> ExitCode {
         waiting: RefCell::new(None),
         painted_since_change: Cell::new(false),
         probe: RefCell::new(Probe::default()),
+        settings,
         exit_code: Cell::new(0),
     });
     SHELL.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&shell)));
@@ -353,6 +361,8 @@ enum Waiting {
     TabsReport(String),
     /// The Find test's report, named after its command.
     FindReport(String),
+    /// The settings test's report, named after its command.
+    SettingsReport(String),
 }
 
 /// Whether an SVG loader was mapped at each PSS reading.
@@ -438,6 +448,8 @@ struct Shell {
     /// Whether a frame was drawn since the active tab last changed.
     painted_since_change: Cell<bool>,
     probe: RefCell<Probe>,
+    /// The theme, zoom and language choices and the settings panel.
+    settings: SettingsState,
     exit_code: Cell<u8>,
 }
 
@@ -540,6 +552,7 @@ impl Shell {
         *self.chrome.borrow_mut() = Some(Rc::clone(&chrome));
         *self.window.borrow_mut() = Some(window.clone());
         self.wire_sort_controls(&chrome);
+        self.install_settings(&window);
         self.show_active();
         window.present();
         self.focus_content();
@@ -624,6 +637,7 @@ impl Shell {
             | Command::ZoomIn
             | Command::ZoomOut
             | Command::ZoomReset => self.run_find_command(command),
+            Command::ChangeTheme | Command::Settings => self.run_settings_command(command),
         }
     }
 
@@ -1154,8 +1168,7 @@ impl Shell {
             }
             return;
         }
-        if self.run_find_test_command(verb, argument) || self.run_sort_test_command(verb, argument)
-        {
+        if self.run_part_test_command(verb, argument) {
             return;
         }
         match verb {
@@ -1243,6 +1256,14 @@ impl Shell {
         }
     }
 
+    /// Runs a test command of the Find, sort or settings files. Returns
+    /// `false` for a verb none of them knows.
+    fn run_part_test_command(self: &Rc<Self>, verb: &str, argument: &str) -> bool {
+        self.run_find_test_command(verb, argument)
+            || self.run_sort_test_command(verb, argument)
+            || self.run_settings_test_command(verb, argument)
+    }
+
     /// Runs the shortcut bound to `trigger` as a key press would. Returns
     /// whether one is bound.
     fn press(&self, trigger: &str) -> bool {
@@ -1323,6 +1344,10 @@ impl Shell {
             Waiting::FindReport(reply) => {
                 self.waiting.borrow_mut().take();
                 self.print_find_report(&reply);
+            }
+            Waiting::SettingsReport(reply) => {
+                self.waiting.borrow_mut().take();
+                self.print_settings_report(&reply);
             }
         }
     }

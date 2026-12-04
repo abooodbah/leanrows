@@ -401,6 +401,7 @@ impl Shell {
         if let Some(grid) = self.grid() {
             grid.set_zoom(zoom);
             self.set_status(&fill(strings().status_zoom, &[("percent", &grid.zoom())]));
+            self.remember_zoom(grid.zoom());
             self.ensure_viewport();
         }
     }

@@ -2,7 +2,8 @@
 //!
 //! The modules that do not use GTK (arguments, grid layout, viewport
 //! requests, frame records, the smoke JSON, PSS and maps reading, the
-//! bundled icon names and the budget rule) build on every target, so their
+//! bundled icon names, the budget rule, the settings file and the theme
+//! CSS) build on every target, so their
 //! tests run on Windows and macOS too. The window, the grid widget and the
 //! application are Linux only.
 
@@ -18,7 +19,9 @@ pub mod icons;
 pub mod ink;
 pub mod keys;
 pub mod memory;
+pub mod settings_file;
 pub mod smoke;
+pub mod theme_css;
 pub mod viewport;
 
 #[cfg(target_os = "linux")]
@@ -29,6 +32,8 @@ mod chrome;
 mod grid_accessible;
 #[cfg(target_os = "linux")]
 mod grid_widget;
+#[cfg(target_os = "linux")]
+mod settings_panel;
 
 #[cfg(target_os = "linux")]
 pub use app::{APPLICATION_ID, run};
