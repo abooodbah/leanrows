@@ -661,6 +661,13 @@ impl Shell {
             return;
         };
         let (minimum, _, _, _) = root.measure(gtk4::Orientation::Horizontal, -1);
+        let panel_width = self
+            .settings
+            .panel
+            .borrow()
+            .as_ref()
+            .filter(|panel| panel.root.is_visible())
+            .map_or(0, |panel| panel.root.width());
         let mut labels = Vec::new();
         collect_labels(&root, &mut labels);
         let entries: Vec<String> = labels
@@ -672,7 +679,7 @@ impl Shell {
                     "{{\"text\":\"{}\",\"natural\":{natural},\"width\":{},\"ellipsized\":{},\"wraps\":{},\"unknown_glyphs\":{},\"families\":\"{}\"}}",
                     escape_json(&label.text()),
                     label.width(),
-                    label.ellipsize() != gtk4::pango::EllipsizeMode::None,
+                    layout.is_ellipsized(),
                     label.wraps(),
                     layout.unknown_glyphs_count(),
                     escape_json(&families(&layout).join(";")),
@@ -680,7 +687,7 @@ impl Shell {
             })
             .collect();
         println!(
-            "{{\"schema\":\"leanrows.gtk-label-widths\",\"version\":1,\"reply\":\"label-widths\",\"language\":\"{}\",\"window_width\":{},\"minimum_width\":{minimum},\"labels\":[{}]}}",
+            "{{\"schema\":\"leanrows.gtk-label-widths\",\"version\":1,\"reply\":\"label-widths\",\"language\":\"{}\",\"window_width\":{},\"minimum_width\":{minimum},\"panel_width\":{panel_width},\"labels\":[{}]}}",
             current().tag(),
             root.width(),
             entries.join(",")

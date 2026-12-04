@@ -41,9 +41,9 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A small file to open in the language checks.
 const SMALL_CSV: &str = "name,count\nalpha,1\nbeta,2\n";
 
-/// The width the window opens at, `app.rs`'s `default_width`: every
-/// language's words fit in it.
-const DEFAULT_WIDTH: u64 = 1000;
+/// The settings panel's width, `settings_panel.rs`'s `PANEL_WIDTH`, as the
+/// Windows panel's. Its words wrap to fit it in every language.
+const PANEL_WIDTH: u64 = 320;
 
 /// A running `--tabs-test` window.
 struct App {
@@ -859,22 +859,21 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
         app.until("the panel", |line| flag(line, "panel_visible"))?;
         let panel = app.run("label-widths", "label-widths")?;
         app.finish()?;
+        // The window's minimum width is printed for the record: the
+        // toolbar shows every button, as the Windows toolbar does from its
+        // wide layout up, so the window may open wider than its default.
         for (state, report) in [("welcome", &welcome), ("panel", &panel)] {
             println!(
                 "{choice} {state}: minimum width {} px",
                 count(report, "minimum_width")
             );
         }
+        assert_eq!(count(&panel, "panel_width"), PANEL_WIDTH, "{choice}: {panel}");
         measured.push((choice, [welcome, panel], config));
     }
     for (choice, reports, config) in &measured {
         let choice = *choice;
         for report in reports {
-            let minimum = count(report, "minimum_width");
-            assert!(
-                minimum <= DEFAULT_WIDTH,
-                "{choice}: the window needs {minimum} px, more than its default {DEFAULT_WIDTH} px: {report}"
-            );
             let labels = json_objects(report, "labels");
             assert!(labels.len() > 10, "{choice}: {report}");
             let mut cjk_families = Vec::new();
@@ -885,9 +884,10 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
                     0,
                     "{choice}: no font has every glyph of {words:?}: {label}"
                 );
-                let fits = flag(label, "ellipsized")
-                    || flag(label, "wraps")
-                    || count(label, "width") >= count(label, "natural");
+                // Pango cut no label short, and a label that does not wrap
+                // has its whole natural width.
+                let fits = !flag(label, "ellipsized")
+                    && (flag(label, "wraps") || count(label, "width") >= count(label, "natural"));
                 assert!(fits, "{choice}: {words:?} is clipped: {label}");
                 if words
                     .chars()
