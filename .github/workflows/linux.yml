@@ -110,6 +110,80 @@ jobs:
             "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" \
             target/release/leanrows-gtk
 
+      # The AppImage is the checked package's files, AppRun and the top-level
+      # entry and icon. It lands next to the .deb, in the same artifact.
+      - name: Build the AppImage
+        run: |
+          bash scripts/package-appimage.sh \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" deb \
+            "$RUNNER_TEMP/appimage-tools"
+
+      # A second build, under a stricter umask, gives the same bytes.
+      - name: The same package gives the same AppImage
+        run: |
+          (umask 077 && bash scripts/package-appimage.sh \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/again-appimage" \
+            "$RUNNER_TEMP/appimage-tools")
+          name="LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
+          cmp "deb/$name" "$RUNNER_TEMP/again-appimage/$name"
+          cmp "deb/$name.sha256" "$RUNNER_TEMP/again-appimage/$name.sha256"
+
+      - name: Check the AppImage
+        run: |
+          bash scripts/test-appimage.sh \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage" "$LEANROWS_VERSION" \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb"
+
+      - name: The check fails on each broken AppImage
+        run: |
+          bash scripts/test-appimage-cases.sh \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage" "$LEANROWS_VERSION" \
+            "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$RUNNER_TEMP/appimage-tools"
+
+      # Another version's name, a copy of the script whose pinned runtime
+      # digest is not the download's, and a Cargo.toml that names no GTK
+      # version must each stop before anything is built.
+      - name: The AppImage script refuses another version, a tool that is not the pinned one and no GTK floor
+        run: |
+          if bash scripts/package-appimage.sh \
+              "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" 0.0.1 "$RUNNER_TEMP/refused-appimage" \
+              "$RUNNER_TEMP/appimage-tools" 2> "$RUNNER_TEMP/version.txt"; then
+            echo "the script packaged version 0.0.1 from the $LEANROWS_VERSION package" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/version.txt"
+          grep -Fq "is not the version 0.0.1 package" "$RUNNER_TEMP/version.txt"
+          copy="$RUNNER_TEMP/pinned"
+          mkdir -p "$copy/crates/leanrows-gtk"
+          cp -r scripts packaging "$copy/"
+          cp crates/leanrows-gtk/Cargo.toml "$copy/crates/leanrows-gtk/"
+          sed -i 's/^runtime_sha256=.*/runtime_sha256="0000000000000000000000000000000000000000000000000000000000000000"/' \
+            "$copy/scripts/package-appimage.sh"
+          # A copy of the tools, since the script deletes a file it refuses.
+          cp -r "$RUNNER_TEMP/appimage-tools" "$RUNNER_TEMP/pinned-tools"
+          if bash "$copy/scripts/package-appimage.sh" \
+              "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/refused-appimage" \
+              "$RUNNER_TEMP/pinned-tools" 2> "$RUNNER_TEMP/pinned.txt"; then
+            echo "the script used a runtime whose digest is not the pinned one" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/pinned.txt"
+          grep -Fq "SHA-256 of https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 does not match the pinned digest" \
+            "$RUNNER_TEMP/pinned.txt"
+          copy="$RUNNER_TEMP/no-floor"
+          mkdir -p "$copy/crates/leanrows-gtk"
+          cp -r scripts packaging "$copy/"
+          sed 's/, features = \["v4_[0-9]*"\]//' crates/leanrows-gtk/Cargo.toml > "$copy/crates/leanrows-gtk/Cargo.toml"
+          if bash "$copy/scripts/package-appimage.sh" \
+              "deb/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb" "$LEANROWS_VERSION" "$RUNNER_TEMP/refused-appimage" \
+              "$RUNNER_TEMP/appimage-tools" 2> "$RUNNER_TEMP/no-floor.txt"; then
+            echo "the script built an AppImage with no GTK floor" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/no-floor.txt"
+          grep -Fq "could not read the GTK floor from crates/leanrows-gtk/Cargo.toml" "$RUNNER_TEMP/no-floor.txt"
+          test ! -e "$RUNNER_TEMP/refused-appimage/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
+
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -141,12 +215,44 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 \
             bash scripts/test-deb-lifecycle.sh "$package"
 
+  # The AppImage on three distributions that never had LeanRows.
+  appimage-lifecycle:
+    name: AppImage in a clean ${{ matrix.image }}
+    needs: deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - fedora:45
+          - archlinux:base-20261129.0.632636
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: leanrows-linux-deb
+          path: deb
+
+      # --privileged gives the container /dev/fuse for the AppImage's mount.
+      - name: Missing libraries, floors, smoke and another LeanRows
+        run: |
+          ls -l deb
+          appimage=$(ls deb/*.AppImage)
+          docker run --rm --privileged -v "$PWD:/w" -w /w "${{ matrix.image }}" \
+            bash scripts/test-appimage-lifecycle.sh "$appimage"
+
   # The files a tagged release gets, checked with read access only before
   # the next job attests and attaches them.
   release-set:
     name: Check the Linux release files
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb, deb-lifecycle]
+    needs: [deb, deb-lifecycle, appimage-lifecycle]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -156,7 +262,7 @@ jobs:
       - name: Check out the release checks
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download the tested package
+      - name: Download the tested packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: leanrows-linux-deb
@@ -184,7 +290,7 @@ jobs:
       - name: Check out the release checks
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download the tested package
+      - name: Download the tested packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: leanrows-linux-deb
@@ -193,12 +299,14 @@ jobs:
       - name: Require the exact Linux release files
         run: pwsh -NoProfile -File ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts
 
-      # Records that this exact package was built by this workflow from this
-      # tag, so a download can be checked with `gh attestation verify`.
-      - name: Attest build provenance of the package
+      # Records that these exact packages were built by this workflow from
+      # this tag, so a download can be checked with `gh attestation verify`.
+      - name: Attest build provenance of the packages
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: artifacts/*.deb
+          subject-path: |
+            artifacts/*.deb
+            artifacts/*.AppImage
 
       - name: Wait for the release the Windows workflow publishes
         env:
@@ -218,4 +326,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" \
-            artifacts/*.deb artifacts/*.deb.sha256
+            artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256

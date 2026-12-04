@@ -1,0 +1,117 @@
+#!/bin/sh
+# Entry point of the LeanRows AppImage. The AppImage carries LeanRows only;
+# GTK 4 comes from the system, as it does for the .deb. Before it starts
+# LeanRows, this script checks that a new enough C library and GTK 4 are
+# present, so that a system without them gets a message that names the
+# packages to install instead of a loader error or nothing at all.
+#
+# scripts/package-appimage.sh fills in the two @...@ values.
+
+here=${APPDIR:-$(dirname -- "$(readlink -f -- "$0")")}
+glibc_floor=@GLIBC_FLOOR@
+gtk_floor=@GTK_FLOOR@
+gtk_library=libgtk-4.so.1
+
+# True when version $1 is at least version $2, comparing MAJOR.MINOR only.
+at_least() {
+  have_major=${1%%.*}
+  have_minor=${1#*.}
+  have_minor=${have_minor%%[!0-9]*}
+  need_major=${2%%.*}
+  need_minor=${2#*.}
+  need_minor=${need_minor%%[!0-9]*}
+  [ "$have_major" -gt "$need_major" ] ||
+    { [ "$have_major" -eq "$need_major" ] && [ "${have_minor:-0}" -ge "$need_minor" ]; }
+}
+
+# Prints the path the dynamic loader would find for library $1, or nothing.
+# The usual directories are checked first; the loader cache only when they
+# do not have it.
+find_library() {
+  saved_ifs=$IFS
+  IFS=:
+  for directory in ${LD_LIBRARY_PATH:-} /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu \
+      /usr/lib64 /lib64 /usr/lib /lib; do
+    if [ -n "$directory" ] && [ -e "$directory/$1" ]; then
+      IFS=$saved_ifs
+      printf '%s\n' "$directory/$1"
+      return 0
+    fi
+  done
+  IFS=$saved_ifs
+  for ldconfig in /sbin/ldconfig /usr/sbin/ldconfig /usr/bin/ldconfig; do
+    if [ -x "$ldconfig" ]; then
+      "$ldconfig" -p 2>/dev/null | sed -n "s/^[[:space:]]*$1 .*=> //p" | head -n 1
+      return 0
+    fi
+  done
+}
+
+# GTK installs libgtk-4.so.1 as a link to libgtk-4.so.1.<minor * 100>.<micro>,
+# so 4.14.2 is libgtk-4.so.1.1400.2. Prints 4.<minor>, or nothing when the
+# file is named some other way.
+gtk_version() {
+  file=$(readlink -f -- "$1" 2>/dev/null)
+  case ${file##*/} in
+    "$gtk_library".[0-9]*.[0-9]*)
+      encoded=${file##*/"$gtk_library".}
+      encoded=${encoded%%.*}
+      case $encoded in
+        *[!0-9]*) ;;
+        *) printf '4.%s\n' $((encoded / 100)) ;;
+      esac
+      ;;
+  esac
+}
+
+install_hint="Install them with your package manager, then start LeanRows again:
+  Ubuntu, Debian:  sudo apt install libgtk-4-1 glib-networking
+  Fedora:          sudo dnf install gtk4 glib-networking
+  Arch Linux:      sudo pacman -S gtk4 glib-networking
+  openSUSE:        sudo zypper install libgtk-4-1 glib-networking
+(glib-networking is for the update check only.)"
+
+problem=""
+glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null)
+glibc=${glibc#glibc }
+case $glibc in
+  [0-9]*.[0-9]*)
+    if ! at_least "$glibc" "$glibc_floor"; then
+      problem="LeanRows needs the GNU C library $glibc_floor or newer; this system has $glibc."
+    fi
+    ;;
+esac
+
+if [ -z "$problem" ]; then
+  gtk_path=$(find_library "$gtk_library")
+  if [ -z "$gtk_path" ]; then
+    problem="LeanRows uses GTK 4 from your system, and $gtk_library was not found.
+
+$install_hint"
+  else
+    gtk=$(gtk_version "$gtk_path")
+    if [ -n "$gtk" ] && ! at_least "$gtk" "$gtk_floor"; then
+      problem="LeanRows needs GTK $gtk_floor or newer; this system has GTK $gtk.
+
+$install_hint"
+    fi
+  fi
+fi
+
+if [ -n "$problem" ]; then
+  printf '%s\n' "$problem" >&2
+  # Started from a file manager there is no terminal to read, so show the
+  # message with the first desktop tool that exists.
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    if command -v zenity >/dev/null 2>&1; then
+      zenity --error --title=LeanRows --no-wrap --text="$problem" >/dev/null 2>&1
+    elif command -v kdialog >/dev/null 2>&1; then
+      kdialog --title LeanRows --error "$problem" >/dev/null 2>&1
+    elif command -v notify-send >/dev/null 2>&1; then
+      notify-send --app-name=LeanRows "LeanRows cannot start" "$problem" >/dev/null 2>&1
+    fi
+  fi
+  exit 127
+fi
+
+exec "$here/usr/bin/leanrows" "$@"
