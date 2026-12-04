@@ -1060,7 +1060,31 @@ function Test-LinuxReleaseSet {
         [string]$Version
     )
 
-    # Not written yet.
+    $root = [System.IO.Path]::GetFullPath($Directory)
+    $names = @(Get-ChildItem -LiteralPath $root -File | ForEach-Object { $_.Name })
+
+    # Each package and the checksum file that names it.
+    $packages = [ordered]@{
+        "LeanRows-v$Version-linux-x86_64-preview.deb" = "LeanRows-v$Version-linux-x86_64-preview.deb.sha256"
+    }
+    foreach ($package in $packages.GetEnumerator()) {
+        Assert-True -Condition ($names -ccontains $package.Key) `
+            -Message "The release is missing $($package.Key)."
+        Assert-True -Condition ($names -ccontains $package.Value) `
+            -Message "The release is missing $($package.Value)."
+        $line = [System.IO.File]::ReadAllText((Join-Path $root $package.Value)).Trim()
+        $match = [regex]::Match($line, '^(?<hash>[0-9a-f]{64})  (?<file>[^\\/\r\n]+)$')
+        Assert-True -Condition ($match.Success -and $match.Groups['file'].Value -ceq $package.Key) `
+            -Message "$($package.Value) does not name $($package.Key)."
+        $actualHash = (Get-FileHash -LiteralPath (Join-Path $root $package.Key) -Algorithm SHA256).Hash
+        Assert-True -Condition ($actualHash -eq $match.Groups['hash'].Value) `
+            -Message "$($package.Key) does not match $($package.Value)."
+    }
+
+    $expected = @($packages.Keys) + @($packages.Values)
+    $extra = @($names | Where-Object { $expected -cnotcontains $_ } | Sort-Object)
+    Assert-True -Condition ($extra.Count -eq 0) `
+        -Message "The release folder holds files linux.yml does not attach: $($extra -join ', ')."
 }
 
 # The Linux set check on folders built here: the right set passes, and each
