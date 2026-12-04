@@ -803,6 +803,7 @@ function Test-WorkflowContract {
     Assert-True -Condition (-not $jobs['release-artifacts'].Contains('write')) `
         -Message 'The release artifact set job must not have write permissions.'
     foreach ($contract in @(
+        $tagGate,
         'needs: release-artifacts',
         'name: leanrows-windows-x64',
         'name: leanrows-linux-deb',
