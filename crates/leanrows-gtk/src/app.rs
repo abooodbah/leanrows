@@ -2,8 +2,9 @@
 //! each tab bound to its own shared worker.
 //!
 //! A launch while a window is open hands its files to that window over
-//! D-Bus (the single-instance rule of `GApplication`). The test modes run as their
-//! own instance, so a window already open cannot take their file.
+//! D-Bus (the single-instance rule of `GApplication`). The test modes, and a
+//! launch with update check hooks, run as their own instance, so a window
+//! already open cannot take their file.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -36,9 +37,12 @@ mod find;
 mod settings;
 #[path = "app_sort.rs"]
 mod sort;
+#[path = "app_update.rs"]
+mod update;
 
 use find::TabFind;
 use settings::SettingsState;
+use update::UpdateState;
 
 use crate::args::{Mode, USAGE, parse_arguments};
 use crate::budget::DisplayBackend;
@@ -90,10 +94,7 @@ pub fn run() -> ExitCode {
     let settings = SettingsState::load();
 
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
-    if matches!(
-        arguments.mode,
-        Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
-    ) {
+    if arguments.runs_alone() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = gtk4::Application::new(Some(APPLICATION_ID), flags);
@@ -122,6 +123,7 @@ pub fn run() -> ExitCode {
         painted_since_change: Cell::new(false),
         probe: RefCell::new(Probe::default()),
         settings,
+        update: UpdateState::new(&arguments),
         exit_code: Cell::new(0),
     });
     SHELL.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&shell)));
@@ -450,6 +452,8 @@ struct Shell {
     probe: RefCell<Probe>,
     /// The theme, zoom and language choices and the settings panel.
     settings: SettingsState,
+    /// The optional update check.
+    update: UpdateState,
     exit_code: Cell<u8>,
 }
 
@@ -1135,6 +1139,9 @@ impl Shell {
     fn after_paint(self: &Rc<Self>) {
         self.ensure_viewport();
         self.painted_since_change.set(true);
+        // The update check may start once the window's first frame is
+        // drawn.
+        self.update_page_shown();
         let Some(grid) = self.grid() else {
             return;
         };
@@ -1256,12 +1263,13 @@ impl Shell {
         }
     }
 
-    /// Runs a test command of the Find, sort or settings files. Returns
-    /// `false` for a verb none of them knows.
+    /// Runs a test command of the Find, sort, settings or update files.
+    /// Returns `false` for a verb none of them knows.
     fn run_part_test_command(self: &Rc<Self>, verb: &str, argument: &str) -> bool {
         self.run_find_test_command(verb, argument)
             || self.run_sort_test_command(verb, argument)
             || self.run_settings_test_command(verb, argument)
+            || self.run_update_test_command(verb, argument)
     }
 
     /// Runs the shortcut bound to `trigger` as a key press would. Returns

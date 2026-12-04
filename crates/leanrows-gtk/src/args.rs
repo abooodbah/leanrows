@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::update_check::{HookError, LaunchPlan, UpdateHooks, launch_plan};
+
 /// What a launch does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Mode {
@@ -36,6 +38,33 @@ pub struct Arguments {
     pub paths: Vec<PathBuf>,
     /// `--gpu`: let GTK choose its renderer.
     pub gpu: bool,
+    /// The update check's test hooks (`--update-check-*`).
+    pub update: UpdateHooks,
+}
+
+impl Arguments {
+    /// Whether the launch runs as its own instance rather than handing its
+    /// files to a window already open: every test mode but the handover
+    /// test, and any launch with an update check hook, so a hook never
+    /// reaches the reader's window.
+    #[must_use]
+    pub fn runs_alone(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::DocumentSmoke | Mode::Measure | Mode::AccessibilityTest | Mode::TabsTest
+        ) || self.update.given
+    }
+
+    /// What the update check may do in this launch. The smoke and measure
+    /// launches are smoke tests and never check; every other test mode is
+    /// test mode, which checks only against a test address and keeps its
+    /// values out of the reader's settings.
+    #[must_use]
+    pub fn update_plan(&self) -> LaunchPlan {
+        let smoke_test = matches!(self.mode, Mode::DocumentSmoke | Mode::Measure);
+        let test_mode = !smoke_test && self.mode != Mode::Window;
+        launch_plan(smoke_test, test_mode, &self.update)
+    }
 }
 
 /// A command line the shell cannot read.
@@ -43,15 +72,15 @@ pub struct Arguments {
 pub struct UsageError;
 
 /// The usage text printed for a command line the shell cannot read.
-pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test | --tabs-test] [--] [FILE...]";
+pub const USAGE: &str = "usage: leanrows-gtk [--gpu] [--document-smoke-test | --measure-test | --handover-test | --accessibility-test | --tabs-test] [--update-check-url=http://127.0.0.1:PORT/PATH] [--update-check-now=SECONDS] [--update-check-store=NAME] [--] [FILE...]";
 
 /// Reads the arguments after the program name. Files may follow `--` when
 /// their names start with `--`. The smoke and measure modes take exactly one
 /// file; the handover and tabs tests take none.
 ///
 /// # Errors
-/// Returns [`UsageError`] for an unknown option, two modes, or the wrong
-/// number of files for the mode.
+/// Returns [`UsageError`] for an unknown option, an update check hook it
+/// cannot read, two modes, or the wrong number of files for the mode.
 pub fn parse_arguments(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Arguments, UsageError> {
@@ -77,6 +106,10 @@ pub fn parse_arguments(
             Some("--handover-test") => Mode::HandoverTest,
             Some("--accessibility-test") => Mode::AccessibilityTest,
             Some("--tabs-test") => Mode::TabsTest,
+            Some(text) if text.starts_with("--update-check-") => {
+                parsed.update.read(text).map_err(|HookError| UsageError)?;
+                continue;
+            }
             Some(text) if text.starts_with("--") => return Err(UsageError),
             _ => {
                 parsed.paths.push(PathBuf::from(argument));
@@ -176,9 +209,98 @@ mod tests {
     #[test]
     fn unknown_options_and_two_modes_are_refused() {
         assert_eq!(parse(&["--bogus"]), Err(UsageError));
+        assert_eq!(parse(&["--update-check-soon"]), Err(UsageError));
+        assert_eq!(parse(&["--update-check-now=later"]), Err(UsageError));
         assert_eq!(
             parse(&["--document-smoke-test", "--measure-test", "rows.csv"]),
             Err(UsageError)
         );
+    }
+
+    #[test]
+    fn update_check_hooks_are_read_with_any_mode_and_files_after_them() {
+        let parsed = parse(&[
+            "--tabs-test",
+            "--update-check-url=http://127.0.0.1:8080/latest",
+            "--update-check-now=1764547200",
+            "--update-check-store=qa-1",
+        ]);
+        assert!(parsed.as_ref().is_ok_and(|parsed| {
+            parsed.mode == Mode::TabsTest
+                && parsed.update.given
+                && parsed.update.now == Some(1_764_547_200)
+                && parsed.update.store.as_deref() == Some("qa-1")
+                && parsed
+                    .update
+                    .url
+                    .as_ref()
+                    .is_some_and(|url| url.port == 8080)
+        }));
+        let file = parse(&["--update-check-now=5", "rows.csv"]);
+        assert!(
+            file.is_ok_and(
+                |parsed| parsed.paths == [PathBuf::from("rows.csv")] && parsed.update.given
+            )
+        );
+        // After `--` a hook's text is a file name.
+        let named = parse(&["--", "--update-check-now=5"]);
+        assert!(named.is_ok_and(|parsed| !parsed.update.given
+            && parsed.paths == [PathBuf::from("--update-check-now=5")]));
+        assert!(parse(&["rows.csv"]).is_ok_and(|parsed| !parsed.update.given));
+    }
+
+    #[test]
+    fn only_a_window_launch_without_hooks_may_ask_github_or_read_the_settings() {
+        use leanrows_shell::update::UpdateValues;
+
+        use crate::update_check::Endpoint;
+
+        let plan = |arguments: &[&str]| parse(arguments).map(|parsed| parsed.update_plan());
+        let window = plan(&["rows.csv"]);
+        assert!(
+            window
+                .as_ref()
+                .is_ok_and(|plan| plan.endpoint == Some(Endpoint::GitHub)
+                    && plan.rules.values == UpdateValues::UserSettings)
+        );
+        for arguments in [
+            &["--document-smoke-test", "rows.csv"][..],
+            &["--measure-test", "rows.csv"][..],
+            &["--handover-test"][..],
+            &["--accessibility-test", "rows.csv"][..],
+            &["--tabs-test"][..],
+        ] {
+            let test = plan(arguments);
+            assert!(
+                test.as_ref().is_ok_and(
+                    |plan| plan.endpoint.is_none() && plan.rules.values == UpdateValues::Memory
+                ),
+                "{arguments:?}: {test:?}"
+            );
+        }
+        // A test address: checked in a test launch, never in a smoke test.
+        let url = "--update-check-url=http://127.0.0.1:9/latest";
+        assert!(plan(&["--tabs-test", url]).is_ok_and(|plan| plan.rules.may_check));
+        assert!(plan(&["--handover-test", url]).is_ok_and(|plan| plan.rules.may_check));
+        for smoke in ["--document-smoke-test", "--measure-test"] {
+            assert!(
+                plan(&[smoke, url, "rows.csv"]).is_ok_and(|plan| !plan.rules.may_check),
+                "{smoke}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_modes_and_hooked_launches_run_alone_and_the_handover_test_does_not() {
+        let alone = |arguments: &[&str]| parse(arguments).is_ok_and(|parsed| parsed.runs_alone());
+        assert!(!alone(&[]));
+        assert!(!alone(&["rows.csv"]));
+        assert!(!alone(&["--handover-test"]));
+        assert!(alone(&["--document-smoke-test", "rows.csv"]));
+        assert!(alone(&["--measure-test", "rows.csv"]));
+        assert!(alone(&["--accessibility-test", "rows.csv"]));
+        assert!(alone(&["--tabs-test"]));
+        assert!(alone(&["--update-check-store=qa"]));
+        assert!(alone(&["--update-check-now=5", "rows.csv"]));
     }
 }

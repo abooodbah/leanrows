@@ -379,6 +379,7 @@ impl Shell {
         if let Some(panel) = self.settings.panel.borrow().as_ref() {
             panel.relabel();
         }
+        self.relabel_update_notice();
         self.show_theme_name();
         if let Some(grid) = self.grid() {
             grid.queue_draw();
@@ -471,6 +472,7 @@ impl Shell {
         }
         chrome.body.append(&panel.root);
         *self.settings.panel.borrow_mut() = Some(Rc::clone(&panel));
+        self.wire_update_check(&panel);
         panel
     }
 

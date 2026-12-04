@@ -69,60 +69,109 @@ impl ReaderSettings {
     /// reads back as these choices.
     #[must_use]
     pub fn write_into(self, existing: &str) -> String {
-        let values = [
-            ("Theme", self.theme.name().to_owned()),
-            ("Zoom", self.zoom.to_string()),
-            ("Language", self.language.name().to_owned()),
-        ];
-        let mut written = [false; 3];
-        let mut out = String::with_capacity(existing.len() + 64);
-        let mut in_reader = false;
-        let mut saw_reader = false;
-        // Blank lines and comments in the Reader group wait until the next
-        // key, so the keys this adds go after the group's last key rather
-        // than after the blank line before the next group.
-        let mut waiting: Vec<&str> = Vec::new();
-        for line in existing.lines() {
-            match entry(line) {
-                Line::Group(name) => {
-                    if in_reader {
-                        append_missing(&mut out, &values, &mut written);
-                        flush(&mut out, &mut waiting);
-                    }
-                    in_reader = name == READER_GROUP;
-                    saw_reader |= in_reader;
+        set_keys(
+            existing,
+            READER_GROUP,
+            &[
+                ("Theme", self.theme.name().to_owned()),
+                ("Zoom", self.zoom.to_string()),
+                ("Language", self.language.name().to_owned()),
+            ],
+        )
+    }
+}
+
+/// `existing`, a settings file as it is, with `values` written into its
+/// `group`, which is added at the end when the file has none. Every other
+/// line stays as it was; a key written twice keeps its first line and
+/// loses the others, so the file reads back as these values.
+#[must_use]
+pub fn set_keys(existing: &str, group: &str, values: &[(&str, String)]) -> String {
+    let mut written = vec![false; values.len()];
+    let mut out = String::with_capacity(existing.len() + 64);
+    let mut in_group = false;
+    let mut saw_group = false;
+    // Blank lines and comments in the group wait until the next key, so the
+    // keys this adds go after the group's last key rather than after the
+    // blank line before the next group.
+    let mut waiting: Vec<&str> = Vec::new();
+    for line in existing.lines() {
+        match entry(line) {
+            Line::Group(name) => {
+                if in_group {
+                    append_missing(&mut out, values, &mut written);
+                    flush(&mut out, &mut waiting);
                 }
-                Line::Other if in_reader => {
-                    waiting.push(line);
+                in_group = name == group;
+                saw_group |= in_group;
+            }
+            Line::Other if in_group => {
+                waiting.push(line);
+                continue;
+            }
+            Line::Key(key, _) if in_group => {
+                flush(&mut out, &mut waiting);
+                if let Some(index) = values.iter().position(|(name, _)| *name == key) {
+                    if !written[index] {
+                        written[index] = true;
+                        push_line(&mut out, &format!("{key}={}", values[index].1));
+                    }
                     continue;
                 }
-                Line::Key(key, _) if in_reader => {
-                    flush(&mut out, &mut waiting);
-                    if let Some(index) = values.iter().position(|(name, _)| *name == key) {
-                        if !written[index] {
-                            written[index] = true;
-                            push_line(&mut out, &format!("{key}={}", values[index].1));
-                        }
-                        continue;
-                    }
-                }
-                Line::Key(..) | Line::Other => {}
             }
-            push_line(&mut out, line);
+            Line::Key(..) | Line::Other => {}
         }
-        if in_reader {
-            append_missing(&mut out, &values, &mut written);
-            flush(&mut out, &mut waiting);
-        }
-        if !saw_reader {
-            if !out.is_empty() && !out.ends_with("\n\n") {
-                out.push('\n');
-            }
-            push_line(&mut out, &format!("[{READER_GROUP}]"));
-            append_missing(&mut out, &values, &mut written);
-        }
-        out
+        push_line(&mut out, line);
     }
+    if in_group {
+        append_missing(&mut out, values, &mut written);
+        flush(&mut out, &mut waiting);
+    }
+    if !saw_group {
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        push_line(&mut out, &format!("[{group}]"));
+        append_missing(&mut out, values, &mut written);
+    }
+    out
+}
+
+/// The value of `key` in `group`, as `GKeyFile` would read it: the first
+/// one, with the spaces around it trimmed.
+#[must_use]
+pub fn group_value<'a>(text: &'a str, group: &str, key: &str) -> Option<&'a str> {
+    let mut in_group = false;
+    for line in text.lines() {
+        match entry(line) {
+            Line::Group(name) => in_group = name == group,
+            Line::Key(name, value) if in_group && name == key => return Some(value),
+            Line::Key(..) | Line::Other => {}
+        }
+    }
+    None
+}
+
+/// Whether `text` is a file `GKeyFile` reads: every line is blank, a
+/// comment, a `[group]` or a `key=value`, and no key comes before the first
+/// group. A file that is not is never written over.
+#[must_use]
+pub fn is_key_file(text: &str) -> bool {
+    let mut in_group = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        match entry(line) {
+            Line::Group(name) if !name.is_empty() && !name.contains(['[', ']']) => {
+                in_group = true;
+            }
+            Line::Key(key, _) if in_group && !key.is_empty() => {}
+            Line::Group(_) | Line::Key(..) | Line::Other => return false,
+        }
+    }
+    true
 }
 
 enum Line<'a> {
@@ -171,10 +220,10 @@ fn parse_zoom(value: &str) -> u32 {
         })
 }
 
-fn append_missing(out: &mut String, values: &[(&str, String); 3], written: &mut [bool; 3]) {
-    for (index, (key, value)) in values.iter().enumerate() {
-        if !written[index] {
-            written[index] = true;
+fn append_missing(out: &mut String, values: &[(&str, String)], written: &mut [bool]) {
+    for ((key, value), done) in values.iter().zip(written.iter_mut()) {
+        if !*done {
+            *done = true;
             push_line(out, &format!("{key}={value}"));
         }
     }

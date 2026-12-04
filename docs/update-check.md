@@ -233,6 +233,70 @@ No test contacts GitHub.
 A real Store-packaged run, and real winget, Scoop and Chocolatey installs,
 need a Windows machine; CI covers the rules for them but not a real install.
 
+## Linux (GTK)
+
+The GTK window uses the same `Session` and rules
+(`crates/leanrows-shell/src/update.rs`); what differs is listed here.
+
+- The tick box and its note sit in the settings panel's Updates group, after
+  the shortcuts and before the version, as on Windows. The notice is a bar
+  under the toolbar with the release page and dismiss buttons.
+- The values are in the `[Updates]` group of `settings.ini`
+  (`$XDG_CONFIG_HOME/leanrows/settings.ini`), with LeanDoc's key names:
+  `Check` (`true` or `false`), `LastCheck` (seconds since 1970) and
+  `Dismissed` (a version). Each is written alone, keeping every other line
+  of the file. A file that is not a key file reads as off and is never
+  written over. Nothing is read at launch: the values are read when the
+  window's first frame is drawn (the welcome screen, or a file opening), or
+  when the settings panel is first opened. So the check is decided at the
+  first frame, which for a launch with a file can come before its first
+  table; Windows waits for the first table, an empty or failed file, or the
+  welcome screen.
+- `--update-check-store=NAME` keeps the values in
+  `$XDG_CONFIG_HOME/leanrows-tests/NAME.ini`, never in the reader's own
+  folder. The name follows the Windows rule. LeanDoc's Linux hook takes a
+  path instead; LeanRows takes a name so a hook cannot point at the
+  reader's own file.
+- Every test mode (`--document-smoke-test`, `--measure-test`,
+  `--handover-test`, `--accessibility-test`, `--tabs-test`) is test mode for
+  the check; the first two are smoke tests and never check. A launch with a
+  hook runs as its own instance.
+- The request is one HTTP/1.1 GET over GIO's `GSocketClient`, written and
+  read in `crates/leanrows-gtk/src/update_check.rs`; no HTTP crate was
+  added. GitHub is asked over TLS with the certificate checked, connecting
+  to `https://api.github.com:443` so GIO's proxy lookup sees an HTTPS
+  address; the test server on 127.0.0.1 over plain HTTP and never through a
+  proxy. TLS and the proxy lookup need `glib-networking` at run time.
+- The whole request has one deadline, `update::TIMEOUT_SECONDS` from its
+  start; at the deadline it is cancelled. Only a whole `200` answer is used,
+  sent with a `Content-Length`, in chunks or until the connection closes; a
+  redirect is not followed; headers over 16 KiB or a body over 1 MiB drop
+  the answer.
+- The release page opens with `GtkUriLauncher`. In a test mode the window
+  reports the address instead of starting a browser.
+- Linux has no install source to tell apart, so the check is always offered.
+
+`crates/leanrows-gtk/tests/gtk_update.rs` is the port of
+`tests/qa/Test-LeanRowsUpdateCheck.ps1`, run under `xvfb-run` in
+`portable.yml` against a fake server on 127.0.0.1 with the clock injected:
+off makes no request and maps no TLS or proxy module; on makes one request
+with exactly `Host`, `User-Agent`, `Accept` and `Connection`, ignores the
+proxy variables for the test address, saves the time and shows the notice;
+the release page button gives the page built from the version; dismissing
+is saved; an hour later none, a day later one more with the dismissed
+version hidden; hooks without an address, a smoke test and a mistyped hook
+make none; the tick box checks at once and unticking hides the notice; a
+check turned off and on again while its answer is on the way keeps nothing
+and is given up at the deadline; and a chunked answer shows the notice while
+the same version, a draft, bad JSON, 403, 429, a redirect, an answer over
+1 MiB and a short answer show nothing. The unit tests in `update_check.rs`
+cover the hooks, the plan, the request bytes, the answer's reading at its
+limits and the stored values.
+
+The GitHub request itself never runs in CI. The screen reader is not told
+when the notice appears: GTK 4.12 has no announcement call
+(`gtk_accessible_announce` is 4.14).
+
 ## Differences from LeanDoc
 
 - LeanRows is a native Win32 window with no web page, so there are no
