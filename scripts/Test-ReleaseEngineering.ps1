@@ -1090,6 +1090,109 @@ function Test-LinuxReleaseSet {
         -Message "The release folder holds files linux.yml does not attach: $($extra -join ', ')."
 }
 
+# From the first release after 0.8.0, the one that adds the Linux packages,
+# the release notes, the README and the site name the AppImage.
+function Test-LinuxReleaseDocs {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Root,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Version
+    )
+
+    if ([version]$Version -le [version]'0.8.0') {
+        return
+    }
+    foreach ($file in @("docs/releases/v$Version.md", 'README.md', 'site/index.html')) {
+        $path = Join-Path $Root $file
+        Assert-True -Condition ([System.IO.File]::Exists($path)) `
+            -Message "$file is missing."
+        Assert-True -Condition ([System.IO.File]::ReadAllText($path).Contains('AppImage')) `
+            -Message "$file does not name the AppImage."
+    }
+}
+
+# The documentation check on folders built here, at 0.8.0, 0.8.1 and 0.9.0.
+function Test-LinuxReleaseDocsCases {
+    $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "leanrows-release-docs-$([guid]::NewGuid().ToString('N'))"
+
+    function New-DocsFolder {
+        param([string]$Name, [string]$Version, [string]$Text)
+        $folder = Join-Path $temporaryRoot $Name
+        foreach ($file in @("docs/releases/v$Version.md", 'README.md', 'site/index.html')) {
+            $path = Join-Path $folder $file
+            [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($path)) | Out-Null
+            [System.IO.File]::WriteAllText($path, $Text)
+        }
+        return $folder
+    }
+
+    function Get-DocsFailure {
+        param([string]$Folder, [string]$Version)
+        try {
+            Test-LinuxReleaseDocs -Root $Folder -Version $Version
+            return ''
+        }
+        catch {
+            return [string]$_.Exception.Message
+        }
+    }
+
+    try {
+        $named = 'Download the .deb or the AppImage.'
+        $cases = [ordered]@{
+            '0.8.0 without the AppImage' = @{ Version = '0.8.0'; Text = 'Windows only.'; Expected = '' }
+            '0.9.0 naming the AppImage' = @{ Version = '0.9.0'; Text = $named; Expected = '' }
+            '0.8.1 without the AppImage' = @{
+                Version = '0.8.1'; Text = 'Windows only.'
+                Expected = 'docs/releases/v0.8.1.md does not name the AppImage.'
+            }
+            '0.9.0 notes without the AppImage' = @{
+                Version = '0.9.0'; Text = $named
+                Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'docs/releases/v0.9.0.md'), 'Linux packages.') }
+                Expected = 'docs/releases/v0.9.0.md does not name the AppImage.'
+            }
+            '0.9.0 README without the AppImage' = @{
+                Version = '0.9.0'; Text = $named
+                Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'README.md'), 'Linux packages.') }
+                Expected = 'README.md does not name the AppImage.'
+            }
+            '0.9.0 site without the AppImage' = @{
+                Version = '0.9.0'; Text = $named
+                Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'site/index.html'), 'Linux packages.') }
+                Expected = 'site/index.html does not name the AppImage.'
+            }
+            '0.9.0 without notes' = @{
+                Version = '0.9.0'; Text = $named
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f 'docs/releases/v0.9.0.md') }
+                Expected = 'docs/releases/v0.9.0.md is missing.'
+            }
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $folder = New-DocsFolder -Name ($case.Key -replace '[^A-Za-z0-9]', '-') `
+                -Version $case.Value.Version -Text $case.Value.Text
+            if ($case.Value.ContainsKey('Break')) {
+                & $case.Value.Break $folder
+            }
+            $failure = Get-DocsFailure -Folder $folder -Version $case.Value.Version
+            if ($case.Value.Expected -eq '') {
+                Assert-True -Condition ($failure -eq '') `
+                    -Message "Linux release docs case '$($case.Key)' should pass; it gave '$failure'."
+            }
+            else {
+                Assert-True -Condition ($failure -eq $case.Value.Expected) `
+                    -Message "Linux release docs case '$($case.Key)' should fail with '$($case.Value.Expected)'; it gave '$failure'."
+            }
+        }
+    }
+    finally {
+        if ([System.IO.Directory]::Exists($temporaryRoot)) {
+            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+        }
+    }
+}
+
 # The Linux set check on folders built here: the right set passes, and each
 # broken set fails with its own message.
 function Test-LinuxReleaseSetCases {
@@ -1472,6 +1575,9 @@ Test-WindowsSourceContract
 Test-WorkflowContract
 Test-StorePackageContract
 Test-LinuxReleaseSetCases
+Test-LinuxReleaseDocsCases
+Test-LinuxReleaseDocs -Root $repositoryRoot `
+    -Version ([string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1')))
 
 if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
     Test-WindowsBinaryMetadata -ApplicationBinary $BinaryPath
