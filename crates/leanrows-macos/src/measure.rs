@@ -131,7 +131,7 @@ pub fn median(values: &mut [u64]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Measurement, median, scroll_gate};
+    use super::{FOOTPRINT_BUDGET_BYTES, Measurement, median, memory_gate, scroll_gate};
 
     #[test]
     fn a_measurement_is_one_json_line_with_nulls_for_missing_points() {
@@ -155,6 +155,33 @@ mod tests {
         assert_eq!(scroll_gate(16_600, 33_300), Ok(()));
         assert!(scroll_gate(16_601, 1).is_err_and(|e| e.contains("drawing")));
         assert!(scroll_gate(1, 33_301).is_err_and(|e| e.contains("to show")));
+    }
+
+    #[test]
+    fn the_memory_gate_is_25_mib_at_each_point_on_the_median() {
+        assert_eq!(FOOTPRINT_BUDGET_BYTES, 26_214_400);
+        let at = FOOTPRINT_BUDGET_BYTES;
+        let over = at + 1;
+        let low = 1;
+        // Three of five runs at the limit: the median is at it, and passes.
+        let median_at = [at, at, at, u64::MAX, low];
+        assert_eq!(memory_gate(&median_at, &median_at, &median_at), Ok(()));
+        // One byte over in the median run of any point fails, naming it.
+        let median_over = [over, over, over, low, low];
+        assert!(
+            memory_gate(&median_over, &median_at, &median_at)
+                .is_err_and(|error| error.contains("after the first rows"))
+        );
+        assert!(
+            memory_gate(&median_at, &median_over, &median_at)
+                .is_err_and(|error| error.contains("after the index"))
+        );
+        assert!(
+            memory_gate(&median_at, &median_at, &median_over)
+                .is_err_and(|error| error.contains("back at the top"))
+        );
+        // No runs is no evidence.
+        assert!(memory_gate(&[], &median_at, &median_at).is_err());
     }
 
     #[test]

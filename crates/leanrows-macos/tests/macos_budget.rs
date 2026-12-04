@@ -19,7 +19,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use leanrows_macos::measure::{median, scroll_gate};
+use leanrows_macos::measure::{
+    FOOTPRINT_BUDGET_BYTES, FRAME_WORK_BUDGET_MICROS, ON_SCREEN_BUDGET_MICROS, median, memory_gate,
+    scroll_gate,
+};
 
 const RUNS: usize = 5;
 
@@ -181,6 +184,26 @@ fn check_fixture(name: &str, rows: u64, columns: u64) -> Result<(), String> {
             ));
         }
     }
+    // Every run is printed above; these say how many single runs were over
+    // a limit the medians are held to.
+    let over =
+        |pick: fn(&Run) -> u64, limit: u64| runs.iter().filter(|run| pick(run) > limit).count();
+    println!(
+        "  runs over a limit: row jump draw {} of {RUNS}, on screen {} of {RUNS}; footprint \
+         after first rows {} of {RUNS}, after the index {} of {RUNS}, back at the top {} of {RUNS}",
+        over(|run| run.row_jump_draw_us, FRAME_WORK_BUDGET_MICROS),
+        over(|run| run.row_jump_on_screen_us, ON_SCREEN_BUDGET_MICROS),
+        over(|run| run.footprint_first_paint, FOOTPRINT_BUDGET_BYTES),
+        over(|run| run.footprint_after_index, FOOTPRINT_BUDGET_BYTES),
+        over(|run| run.footprint_back_at_top, FOOTPRINT_BUDGET_BYTES),
+    );
+    let footprints = |pick: fn(&Run) -> u64| runs.iter().map(pick).collect::<Vec<_>>();
+    memory_gate(
+        &footprints(|run| run.footprint_first_paint),
+        &footprints(|run| run.footprint_after_index),
+        &footprints(|run| run.footprint_back_at_top),
+    )
+    .map_err(|error| format!("{name}: {error}"))?;
     scroll_gate(draw, on_screen).map_err(|error| format!("{name}: {error}"))
 }
 
