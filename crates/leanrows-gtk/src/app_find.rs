@@ -288,7 +288,7 @@ impl Shell {
         let (row, _) = grid.active_cell();
         goto.entry.set_text(&row.saturating_add(1).to_string());
         goto.show_error(None);
-        goto.popover.popup();
+        goto.popup_under(&chrome.more);
         goto.entry.grab_focus();
         goto.entry.select_region(0, -1);
     }
@@ -297,7 +297,7 @@ impl Shell {
         if let Some(goto) = self.goto.borrow().as_ref() {
             return Rc::clone(goto);
         }
-        let goto = Rc::new(GotoBox::new(&chrome.goto));
+        let goto = Rc::new(GotoBox::new(&chrome.toolbar));
         let weak = Rc::downgrade(self);
         goto.entry.connect_activate(move |_| {
             if let Some(shell) = weak.upgrade() {
@@ -466,6 +466,11 @@ impl Shell {
         let (rows, columns) = grid.shape();
         let (active_row, active_col) = grid.active_cell();
         let goto = self.goto.borrow().clone();
+        let goto_anchor = match goto.as_ref() {
+            None => "none",
+            Some(goto) if goto.points_at(&chrome.more) => "more",
+            Some(_) => "other",
+        };
         let (goto_open, goto_text, goto_error) =
             goto.map_or((false, String::new(), String::new()), |goto| {
                 (
@@ -488,7 +493,7 @@ impl Shell {
                 i64::try_from(reveal.hit_index).unwrap_or(i64::MAX)
             });
         println!(
-            "{{\"schema\":\"leanrows.gtk-find\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"focus\":\"{}\",\"find_text\":\"{}\",\"match_case\":{},\"composing\":{},\"active_row\":{active_row},\"active_column\":{active_col},\"rows\":{rows},\"columns\":{columns},\"zoom\":{},\"row_height\":{},\"column_width\":{},\"goto_open\":{goto_open},\"goto_text\":\"{}\",\"goto_error\":\"{}\",\"toplevels\":{},\"revealed_hit\":{revealed}}}",
+            "{{\"schema\":\"leanrows.gtk-find\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"focus\":\"{}\",\"find_text\":\"{}\",\"match_case\":{},\"composing\":{},\"active_row\":{active_row},\"active_column\":{active_col},\"rows\":{rows},\"columns\":{columns},\"zoom\":{},\"row_height\":{},\"column_width\":{},\"goto_open\":{goto_open},\"goto_text\":\"{}\",\"goto_error\":\"{}\",\"goto_anchor\":\"{goto_anchor}\",\"toplevels\":{},\"revealed_hit\":{revealed}}}",
             escape_json(reply),
             escape_json(&chrome.status.text()),
             self.focus_name(),
