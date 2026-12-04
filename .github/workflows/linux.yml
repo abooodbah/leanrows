@@ -69,6 +69,27 @@ jobs:
       - name: Build the Debian package
         run: bash scripts/package-linux.sh target/release/leanrows-gtk "$LEANROWS_VERSION" deb
 
+      - name: The package script refuses another version and an undated one
+        run: |
+          if bash scripts/package-linux.sh target/release/leanrows-gtk 0.0.1 "$RUNNER_TEMP/refused" 2> "$RUNNER_TEMP/refused.txt"; then
+            echo "the script packaged version 0.0.1" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/refused.txt"
+          grep -Fq "package version '0.0.1' does not match workspace version" "$RUNNER_TEMP/refused.txt"
+          # A copy of the sources whose CHANGELOG.md has no heading for this version.
+          copy="$RUNNER_TEMP/undated"
+          mkdir -p "$copy"
+          cp -r scripts packaging branding Cargo.toml LICENSE "$copy/"
+          grep -v "^## \[$LEANROWS_VERSION\] - " CHANGELOG.md > "$copy/CHANGELOG.md"
+          if bash "$copy/scripts/package-linux.sh" target/release/leanrows-gtk "$LEANROWS_VERSION" "$RUNNER_TEMP/refused" 2> "$RUNNER_TEMP/undated.txt"; then
+            echo "the script packaged a version CHANGELOG.md does not date" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/undated.txt"
+          grep -Fq "CHANGELOG.md has no '## [$LEANROWS_VERSION] - YYYY-MM-DD' heading" "$RUNNER_TEMP/undated.txt"
+          test ! -e "$RUNNER_TEMP/refused/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.deb"
+
       - name: Check the package
         run: |
           bash scripts/test-deb-package.sh \

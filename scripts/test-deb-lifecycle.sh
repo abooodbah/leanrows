@@ -3,9 +3,11 @@
 #   1. apt installs it, so every dependency must come from the Ubuntu archive;
 #   2. the installed binary links, and GIO's TLS module is there for the
 #      update check;
-#   3. with the tools a desktop has (shared-mime-info, GIO's command line),
-#      .jsonl files have the package's type and LeanRows is offered for its
-#      four file types;
+#   3. with the tools a desktop has (shared-mime-info, desktop-file-utils,
+#      GIO's command line), .jsonl files have the package's type and
+#      LeanRows is offered for its four file types. GIO reads the offers
+#      from the mimeinfo.cache that desktop-file-utils writes, so without
+#      it none is offered;
 #   4. the installed binary passes the document smoke on a CSV and an Excel
 #      fixture under Xvfb and a D-Bus session;
 #   5. apt purges it: dpkg forgets it, none of its files is left, and the
@@ -54,8 +56,8 @@ modules=$(dpkg -L glib-networking | grep -E '/gio/modules/libgiognutls\.so$' || 
 echo "TLS module: $modules"
 
 echo "== a desktop's tools (for the test only)"
-apt-get install -y --no-install-recommends shared-mime-info libglib2.0-bin xvfb xauth dbus-x11 \
-  > /tmp/tools.log 2>&1 || { tail -20 /tmp/tools.log; fail "the test tools did not install"; }
+apt-get install -y --no-install-recommends shared-mime-info desktop-file-utils libglib2.0-bin \
+  xvfb xauth dbus-x11 > /tmp/tools.log 2>&1 || { tail -20 /tmp/tools.log; fail "the test tools did not install"; }
 sample=$(mktemp -d)
 printf '{"a":1}\n' > "$sample/sample.jsonl"
 printf '{"a":1}\n' > "$sample/sample.ndjson"
