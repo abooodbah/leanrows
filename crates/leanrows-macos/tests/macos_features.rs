@@ -111,6 +111,12 @@ fn find_sort_go_to_and_tabs_work_from_the_keyboard_and_header() -> Result<(), St
         found => Err(format!("{key}: expected {expected}, found {found:?}")),
     };
     check("error", "null")?;
+    // The status strip once the file is indexed: the shared status words,
+    // with every placeholder filled.
+    let status = value(line, "status_after_load").unwrap_or_default();
+    if !status.contains("1000000 rows") || status.contains('{') {
+        return Err(format!("status_after_load: {status:?}"));
+    }
     check("find_focused", "true")?;
     check("find_row", "500000")?;
     check("ascending_first", "r0_c0")?;
