@@ -773,8 +773,9 @@ function Test-WorkflowContract {
             -Message "Workflow contract missing: $($requirement.Key)"
     }
 
-    # linux.yml builds the Debian package on the tag, checks the files, and
-    # adds them to the release windows.yml publishes, as macos.yml does.
+    # linux.yml builds the Debian package and the AppImage on the tag, checks
+    # the files, and adds them to the release windows.yml publishes, as
+    # macos.yml does.
     $linuxWorkflow = [System.IO.File]::ReadAllText(
         (Join-Path $repositoryRoot '.github/workflows/linux.yml'))
     $linuxTriggers = [regex]::Match($linuxWorkflow, '(?ms)^on:\r?\n(?<body>.*?)(?=^\S)').Groups['body'].Value
@@ -788,13 +789,13 @@ function Test-WorkflowContract {
     }
     $tagGate = "if: startsWith(github.ref, 'refs/tags/v')"
     $releaseSet = 'pwsh -NoProfile -File ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./artifacts'
-    foreach ($name in @('release-set', 'github-release')) {
+    foreach ($name in @('appimage-lifecycle', 'release-set', 'github-release')) {
         Assert-True -Condition $linuxJobs.ContainsKey($name) `
             -Message "linux.yml is missing the $name job."
     }
     foreach ($contract in @(
         $tagGate,
-        'needs: [deb, deb-lifecycle]',
+        'needs: [deb, deb-lifecycle, appimage-lifecycle]',
         'contents: read',
         'name: leanrows-linux-deb',
         $releaseSet
@@ -812,16 +813,16 @@ function Test-WorkflowContract {
         'attestations: write',
         'name: leanrows-linux-deb',
         'gh release view "${{ github.ref_name }}"',
-        'artifacts/*.deb artifacts/*.deb.sha256'
+        'artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256'
     )) {
         Assert-True -Condition $linuxJobs['github-release'].Contains($contract) `
             -Message "The Linux release job is missing: $contract"
     }
     Assert-Matches -Text $linuxJobs['github-release'] `
         -Pattern ('(?s)' + [regex]::Escape($releaseSet) +
-            '.*?actions/attest-build-provenance@[0-9a-f]{40}.*?subject-path: artifacts/\*\.deb\s' +
+            '.*?actions/attest-build-provenance@[0-9a-f]{40}.*?subject-path: \|\r?\n\s+artifacts/\*\.deb\r?\n\s+artifacts/\*\.AppImage\s' +
             '.*?gh release view.*?gh release upload') `
-        -Message 'The Linux release job must check the files, attest the .deb, wait for the release, then upload.'
+        -Message 'The Linux release job must check the files, attest the .deb and the AppImage, wait for the release, then upload.'
 
     $shellSmokeStep = [regex]::Match(
         $workflow,
@@ -1067,6 +1068,7 @@ function Test-LinuxReleaseSet {
     # Each package and the checksum file that names it.
     $packages = [ordered]@{
         "LeanRows-v$Version-linux-x86_64-preview.deb" = "LeanRows-v$Version-linux-x86_64-preview.deb.sha256"
+        "LeanRows-v$Version-linux-x86_64-preview.AppImage" = "LeanRows-v$Version-linux-x86_64-preview.AppImage.sha256"
     }
     foreach ($package in $packages.GetEnumerator()) {
         Assert-True -Condition ($names -ccontains $package.Key) `
@@ -1093,16 +1095,19 @@ function Test-LinuxReleaseSet {
 function Test-LinuxReleaseSetCases {
     $version = [string](& (Join-Path $PSScriptRoot 'Get-WorkspaceVersion.ps1'))
     $deb = "LeanRows-v$version-linux-x86_64-preview.deb"
+    $appImage = "LeanRows-v$version-linux-x86_64-preview.AppImage"
     $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "leanrows-release-set-$([guid]::NewGuid().ToString('N'))"
 
     function New-ReleaseFolder {
         param([string]$Name)
         $folder = Join-Path $temporaryRoot $Name
         [System.IO.Directory]::CreateDirectory($folder) | Out-Null
-        $path = Join-Path $folder $deb
-        [System.IO.File]::WriteAllText($path, "contents of $deb")
-        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-        [System.IO.File]::WriteAllText((Join-Path $folder "$deb.sha256"), "$hash  $deb`n")
+        foreach ($package in @($deb, $appImage)) {
+            $path = Join-Path $folder $package
+            [System.IO.File]::WriteAllText($path, "contents of $package")
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText((Join-Path $folder "$package.sha256"), "$hash  $package`n")
+        }
         return $folder
     }
 
@@ -1141,6 +1146,25 @@ function Test-LinuxReleaseSetCases {
             '.deb changed after its checksum' = @{
                 Break = { param($f) [System.IO.File]::AppendAllText((Join-Path $f $deb), 'changed') }
                 Expected = "$deb does not match $deb.sha256."
+            }
+            'missing AppImage' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f $appImage) }
+                Expected = "The release is missing $appImage."
+            }
+            'missing AppImage checksum' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f "$appImage.sha256") }
+                Expected = "The release is missing $appImage.sha256."
+            }
+            'AppImage changed after its checksum' = @{
+                Break = { param($f) [System.IO.File]::AppendAllText((Join-Path $f $appImage), 'changed') }
+                Expected = "$appImage does not match $appImage.sha256."
+            }
+            'AppImage checksum names the .deb' = @{
+                Break = {
+                    param($f)
+                    Copy-Item -LiteralPath (Join-Path $f "$deb.sha256") -Destination (Join-Path $f "$appImage.sha256") -Force
+                }
+                Expected = "$appImage.sha256 does not name $appImage."
             }
             'checksum names another file' = @{
                 Break = {
