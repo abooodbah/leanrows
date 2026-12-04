@@ -33,7 +33,6 @@
     <mediatype>text/csv</mediatype>
     <mediatype>text/tab-separated-values</mediatype>
     <mediatype>application/jsonl</mediatype>
-    <mediatype>application/vnd.openxmlformats-officedocument.spreadsheetml.sheet</mediatype>
   </provides>
   <supports>
     <control>pointing</control>

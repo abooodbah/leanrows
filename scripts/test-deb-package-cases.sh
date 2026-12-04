@@ -69,11 +69,12 @@ group_writable() { chmod 775 "$1/usr/bin/leanrows"; }
 other_binary() { printf '\0' >> "$1/usr/bin/leanrows"; }
 same_tree() { :; }
 desktop_file() { sed -i "$2" "$1/usr/share/applications/$app_id.desktop"; }
-no_xlsx() { desktop_file "$1" 's#application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;##'; }
+xlsx_type() { desktop_file "$1" 's#^MimeType=.*#&application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;#'; }
 other_exec() { desktop_file "$1" 's#^Exec=.*#Exec=leanrows-gtk %F#'; }
 bad_key() { desktop_file "$1" 's#^Terminal=false#Terminal=maybe#'; }
 metainfo() { sed -i "$2" "$1/usr/share/metainfo/$app_id.metainfo.xml"; }
 no_jsonl_media() { metainfo "$1" '\#<mediatype>application/jsonl</mediatype>#d'; }
+xlsx_media() { metainfo "$1" 's#<mediatype>application/jsonl</mediatype>#&<mediatype>application/vnd.openxmlformats-officedocument.spreadsheetml.sheet</mediatype>#'; }
 old_release() { metainfo "$1" "s#<release version=\"$version\"#<release version=\"0.0.1\"#"; }
 other_date() { metainfo "$1" "s#\(<release version=\"$version\" date=\"\)[0-9-]*#\11999-01-01#"; }
 no_ndjson() { sed -i '\#<glob pattern="\*\.ndjson"/>#d' "$1/usr/share/mime/packages/$app_id.xml"; }
@@ -87,10 +88,11 @@ case_ not-root "entries not owned by root" same_tree user
 case_ group-writable "unexpected modes" group_writable
 case_ other-binary "the packaged binary is not" other_binary
 case_ checksum "the checksum does not match" same_tree
-case_ no-xlsx "desktop MimeType is" no_xlsx
+case_ xlsx-type "desktop MimeType is" xlsx_type
 case_ other-exec "desktop Exec is 'leanrows-gtk %F'" other_exec
 case_ invalid-desktop "desktop-file-validate rejects the desktop entry" bad_key
 case_ no-jsonl-media "metainfo media types are" no_jsonl_media
+case_ xlsx-media "metainfo media types are" xlsx_media
 case_ old-release "the newest metainfo release is not $version" old_release
 case_ other-date "is dated 1999-01-01" other_date
 case_ no-ndjson "application/jsonl globs are" no_ndjson
