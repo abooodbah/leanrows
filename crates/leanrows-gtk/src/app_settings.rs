@@ -650,9 +650,11 @@ impl Shell {
         let _ = std::io::Write::flush(&mut std::io::stdout());
     }
 
-    /// The label width check: the window's narrowest width against its
-    /// width, and every shown label's width, its room, the glyphs no font
-    /// had, and the font families Pango drew it with.
+    /// The label width check: the window's narrowest width, the settings
+    /// panel's width, and for every shown label the width of its text as
+    /// Pango lays it out, the width GTK gave it inside its padding, whether
+    /// Pango cut it short, the glyphs no font had, and the font families
+    /// Pango drew it with.
     fn print_label_widths(&self) {
         let Some(window) = self.window.borrow().clone() else {
             return;
@@ -674,7 +676,9 @@ impl Shell {
             .iter()
             .map(|label| {
                 let layout = label.layout();
-                let (_, natural, _, _) = label.measure(gtk4::Orientation::Horizontal, -1);
+                // The text's own width: `measure` counts the CSS padding
+                // too, which `width` does not.
+                let natural = layout.pixel_size().0;
                 format!(
                     "{{\"text\":\"{}\",\"natural\":{natural},\"width\":{},\"ellipsized\":{},\"wraps\":{},\"unknown_glyphs\":{},\"families\":\"{}\"}}",
                     escape_json(&label.text()),
