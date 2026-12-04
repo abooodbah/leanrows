@@ -5,9 +5,10 @@
 #      update check;
 #   3. with the tools a desktop has (shared-mime-info, desktop-file-utils,
 #      GIO's command line), .jsonl files have the package's type and
-#      LeanRows is offered for its four file types. GIO reads the offers
-#      from the mimeinfo.cache that desktop-file-utils writes, so without
-#      it none is offered;
+#      LeanRows is offered for its three file types, CSV, TSV and JSONL,
+#      and not for .xlsx workbooks. GIO reads the offers from the
+#      mimeinfo.cache that desktop-file-utils writes, so without it none
+#      is offered;
 #   4. the installed binary passes the document smoke on a CSV and an Excel
 #      fixture under Xvfb and a D-Bus session;
 #   5. apt purges it: dpkg forgets it, none of its files is left, and the
@@ -26,7 +27,8 @@ package=$(realpath -- "$1")
 root=$(cd "$(dirname "$0")/.." && pwd)
 app_id=io.github.abooodbah.leanrows
 desktop_id="$app_id.desktop"
-types="text/csv text/tab-separated-values application/jsonl application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+types="text/csv text/tab-separated-values application/jsonl"
+workbook=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
 fail() { echo "deb lifecycle: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 
@@ -70,7 +72,8 @@ done
 for type in $types; do
   offered "$type" || { gio mime "$type" >&2 || true; fail "LeanRows is not offered for $type"; }
 done
-echo "file types: .jsonl and .ndjson are application/jsonl; LeanRows is offered for $types"
+if offered "$workbook"; then fail "LeanRows is offered for $workbook"; fi
+echo "file types: .jsonl and .ndjson are application/jsonl; LeanRows is offered for $types, not for $workbook"
 
 echo "== document smoke of the installed binary"
 smoke() {

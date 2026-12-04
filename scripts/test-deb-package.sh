@@ -115,11 +115,12 @@ import struct, sys
 import xml.etree.ElementTree as ET
 
 desktop, metainfo, mime, app_id, version, release_date = sys.argv[1:]
+# CSV, TSV and JSONL only: LeanRows opens .xlsx workbooks from its own
+# Open dialog but does not claim them from the desktop's spreadsheet apps.
 types = {
     "text/csv",
     "text/tab-separated-values",
     "application/jsonl",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 problems = []
 
