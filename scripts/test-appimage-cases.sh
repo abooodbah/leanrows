@@ -89,6 +89,9 @@ no_appdata() { rm "$1/usr/share/metainfo/$app_id.appdata.xml"; }
 other_desktop() { sed -i 's#^Exec=leanrows %F#Exec=leanrows-gtk %F#' "$1/$app_id.desktop"; }
 other_icon() { cp "$1/usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/$app_id.png"; }
 not_executable() { chmod 644 "$1/usr/bin/leanrows"; }
+other_notices() { echo x >> "$1/usr/share/doc/leanrows/THIRD_PARTY_NOTICES.md"; }
+no_runtime_notices() { rm "$1/usr/share/doc/leanrows/RUNTIME_NOTICES.md"; }
+other_runtime_notices() { echo x >> "$1/usr/share/doc/leanrows/RUNTIME_NOTICES.md"; }
 other_dir_icon() { ln -sf "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$1/.DirIcon"; }
 # One byte of the runtime's update-information section, which is zeros
 # when no update information is given, so the runtime still starts.
@@ -109,6 +112,9 @@ case_ other-runtime "the runtime is not the pinned type2-runtime" same_tree othe
 case_ bundled-library "the AppImage bundles a library" bundled_library
 case_ second-elf "the ELF files are not just usr/bin/leanrows" second_elf
 case_ other-binary "the binary is not the package's" other_binary
+case_ other-notices "the notices file is not THIRD_PARTY_NOTICES.md" other_notices
+case_ no-runtime-notices "unexpected files" no_runtime_notices
+case_ other-runtime-notices "the runtime notices are not packaging/appimage/RUNTIME_NOTICES.md" other_runtime_notices
 case_ not-executable "usr/bin/leanrows is not executable" not_executable
 case_ unfilled-floor "AppRun is not packaging/appimage/AppRun" unfilled_floor
 case_ lower-gtk-floor "AppRun is not packaging/appimage/AppRun" lower_gtk_floor

@@ -1413,6 +1413,21 @@ function Test-WindowsBinaryMetadata {
     }
 }
 
+# The package's THIRD_PARTY_NOTICES.md is the repository's, byte for byte.
+function Assert-SameNotices {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PackageRoot
+    )
+
+    $packaged = Join-Path $PackageRoot 'THIRD_PARTY_NOTICES.md'
+    $source = Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md'
+    Assert-True -Condition ([System.IO.File]::Exists($packaged) -and [System.IO.File]::Exists($source) -and
+        (Get-FileHash -LiteralPath $packaged -Algorithm SHA256).Hash -eq
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) `
+        -Message 'The package THIRD_PARTY_NOTICES.md is not the repository THIRD_PARTY_NOTICES.md.'
+}
+
 function Test-SignedPackageContract {
     param(
         [Parameter(Mandatory = $true)]
@@ -1463,6 +1478,7 @@ function Test-SignedPackageContract {
         'leanrows.exe',
         'LICENSE.txt',
         'manifest.json',
+        'THIRD_PARTY_NOTICES.md',
         'uninstall.ps1'
     )
     $actualNames = @(
@@ -1472,6 +1488,7 @@ function Test-SignedPackageContract {
     )
     Assert-True -Condition (($actualNames -join ',') -eq (($expectedNames | Sort-Object) -join ',')) `
         -Message "Signed portable package contains an unexpected file set: $($actualNames -join ', ')"
+    Assert-SameNotices -PackageRoot $packageRoot[0].FullName
     $manifest = Get-Content -LiteralPath (Join-Path $packageRoot[0].FullName 'manifest.json') `
         -Raw | ConvertFrom-Json
     Assert-True -Condition ([string]$manifest.signing_status -eq 'signed') `
@@ -1526,6 +1543,7 @@ function Test-DeterministicPackage {
             'leanrows.exe',
             'LICENSE.txt',
             'manifest.json',
+            'THIRD_PARTY_NOTICES.md',
             'uninstall.ps1',
             'UNSIGNED.txt'
         )
@@ -1536,11 +1554,28 @@ function Test-DeterministicPackage {
         )
         Assert-True -Condition (($actualNames -join ',') -eq (($expectedNames | Sort-Object) -join ',')) `
             -Message "Portable package contains an unexpected file set: $($actualNames -join ', ')"
+        Assert-SameNotices -PackageRoot $packageRoot[0].FullName
 
         $manifest = Get-Content -LiteralPath (Join-Path $packageRoot[0].FullName 'manifest.json') `
             -Raw | ConvertFrom-Json
         Assert-True -Condition ([string]$manifest.signing_status -eq 'unsigned') `
             -Message 'Package manifest must disclose unsigned status.'
+        # uninstall.ps1 refuses an installed manifest that names a file
+        # outside its allow-list, so every file the package installs must be
+        # on it.
+        $uninstallText = [System.IO.File]::ReadAllText(
+            (Join-Path $repositoryRoot 'installer/Uninstall-LeanRows.ps1'))
+        $cleanupBlock = [regex]::Match(
+            $uninstallText,
+            '(?ms)\$allowedInstalledFiles\s*=\s*@\((?<body>.*?)\)')
+        Assert-True -Condition $cleanupBlock.Success -Message 'Uninstaller file allow-list was not found.'
+        $cleanupNames = @([regex]::Matches($cleanupBlock.Groups['body'].Value, "'(?<name>[^']+)'") |
+                ForEach-Object { $_.Groups['name'].Value })
+        $uncleaned = @($manifest.files | Where-Object { $_.install } |
+                ForEach-Object { [string]$_.name } |
+                Where-Object { $cleanupNames -notcontains $_ })
+        Assert-True -Condition ($uncleaned.Count -eq 0) `
+            -Message "The uninstaller's allow-list lacks installed files: $($uncleaned -join ', ')"
         $manifestExtensions = @($manifest.file_associations | Sort-Object)
         Assert-True -Condition (($manifestExtensions -join ',') -eq ($expectedExtensions -join ',')) `
             -Message 'Package manifest association set is not the approved set.'

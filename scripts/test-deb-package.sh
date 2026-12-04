@@ -76,6 +76,7 @@ expected=$(printf '%s\n' \
   ./usr/bin/leanrows \
   "./usr/share/applications/$app_id.desktop" \
   ./usr/share/doc/leanrows/copyright \
+  ./usr/share/doc/leanrows/THIRD_PARTY_NOTICES.md \
   "./usr/share/icons/hicolor/512x512/apps/$app_id.png" \
   "./usr/share/icons/hicolor/scalable/apps/$app_id.svg" \
   "./usr/share/metainfo/$app_id.metainfo.xml" \
@@ -98,6 +99,8 @@ if [ -n "$binary" ]; then
   cmp -s "$binary" "$work/root/usr/bin/leanrows" || fail "the packaged binary is not $binary"
 fi
 cmp -s "$root/LICENSE" "$files/doc/leanrows/copyright" || fail "the copyright file is not LICENSE"
+cmp -s "$root/THIRD_PARTY_NOTICES.md" "$files/doc/leanrows/THIRD_PARTY_NOTICES.md" ||
+  fail "the notices file is not THIRD_PARTY_NOTICES.md"
 cmp -s "$root/branding/leanrows-icon.svg" "$files/icons/hicolor/scalable/apps/$app_id.svg" ||
   fail "the scalable icon is not branding/leanrows-icon.svg"
 cmp -s "$root/branding/leanrows-icon.png" "$files/icons/hicolor/512x512/apps/$app_id.png" ||

@@ -68,6 +68,7 @@ extra_file() { mkdir -p "$1/usr/share/leanrows"; echo x > "$1/usr/share/leanrows
 group_writable() { chmod 775 "$1/usr/bin/leanrows"; }
 other_binary() { printf '\0' >> "$1/usr/bin/leanrows"; }
 same_tree() { :; }
+other_notices() { echo x >> "$1/usr/share/doc/leanrows/THIRD_PARTY_NOTICES.md"; }
 desktop_file() { sed -i "$2" "$1/usr/share/applications/$app_id.desktop"; }
 xlsx_type() { desktop_file "$1" 's#^MimeType=.*#&application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;#'; }
 other_exec() { desktop_file "$1" 's#^Exec=.*#Exec=leanrows-gtk %F#'; }
@@ -87,6 +88,7 @@ case_ extra-file "unexpected files" extra_file
 case_ not-root "entries not owned by root" same_tree user
 case_ group-writable "unexpected modes" group_writable
 case_ other-binary "the packaged binary is not" other_binary
+case_ other-notices "the notices file is not THIRD_PARTY_NOTICES.md" other_notices
 case_ checksum "the checksum does not match" same_tree
 case_ xlsx-type "desktop MimeType is" xlsx_type
 case_ other-exec "desktop Exec is 'leanrows-gtk %F'" other_exec

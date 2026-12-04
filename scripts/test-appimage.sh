@@ -67,16 +67,21 @@ elves=$(cd "$appdir" && find . -type f -exec sh -c 'head -c 4 "$1" | grep -q "^.
 $elves"
 
 # Then exactly the package's files, the metadata under its AppImage name,
-# and the four files an AppImage has at the top.
+# the runtime's notices, and the four files an AppImage has at the top.
 expected=$( (cd "$work/deb" && find . ! -type d) |
   sed "s#^\./usr/share/metainfo/$app_id\.metainfo\.xml\$#./usr/share/metainfo/$app_id.appdata.xml#"
-  printf '%s\n' ./AppRun "./$app_id.desktop" "./$app_id.png" ./.DirIcon)
+  printf '%s\n' ./usr/share/doc/leanrows/RUNTIME_NOTICES.md \
+    ./AppRun "./$app_id.desktop" "./$app_id.png" ./.DirIcon)
 expected=$(printf '%s\n' "$expected" | sort)
 found=$(cd "$appdir" && find . ! -type d | sort)
 [ "$found" = "$expected" ] || fail "unexpected files:
 $(diff <(printf '%s\n' "$expected") <(printf '%s\n' "$found") || true)"
 
 cmp -s "$work/deb/usr/bin/leanrows" "$appdir/usr/bin/leanrows" || fail "the binary is not the package's"
+cmp -s "$root/THIRD_PARTY_NOTICES.md" "$appdir/usr/share/doc/leanrows/THIRD_PARTY_NOTICES.md" ||
+  fail "the notices file is not THIRD_PARTY_NOTICES.md"
+cmp -s "$root/packaging/appimage/RUNTIME_NOTICES.md" "$appdir/usr/share/doc/leanrows/RUNTIME_NOTICES.md" ||
+  fail "the runtime notices are not packaging/appimage/RUNTIME_NOTICES.md"
 [ -x "$appdir/usr/bin/leanrows" ] || fail "usr/bin/leanrows is not executable"
 
 # AppRun is packaging/appimage/AppRun with the C library floor the binary
