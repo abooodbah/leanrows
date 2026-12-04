@@ -13,6 +13,45 @@ pub const FRAME_WORK_BUDGET_MICROS: u64 = 16_600;
 /// (`ON_SCREEN_BUDGET_MICROS`).
 pub const ON_SCREEN_BUDGET_MICROS: u64 = 33_300;
 
+/// The physical footprint at each of the three points, in bytes: after the
+/// first rows, after the index and a cache trim, and back at the top. It is
+/// the Linux port's limit (`X11_PSS_BUDGET_BYTES` in
+/// `leanrows-gtk/src/budget.rs`), on the macOS figure Activity Monitor shows
+/// as Memory.
+pub const FOOTPRINT_BUDGET_BYTES: u64 = 25 * 1024 * 1024;
+
+/// The memory gate: the median run's footprint at most
+/// [`FOOTPRINT_BUDGET_BYTES`] at each point, as the GTK gate judges PSS.
+///
+/// # Errors
+///
+/// Names the first point whose median is over the limit, or that has no
+/// runs.
+pub fn memory_gate(
+    first_paint: &[u64],
+    after_index: &[u64],
+    back_at_top: &[u64],
+) -> Result<(), String> {
+    for (point, runs) in [
+        ("after the first rows", first_paint),
+        ("after the index and a trim", after_index),
+        ("back at the top", back_at_top),
+    ] {
+        let mut values = runs.to_vec();
+        match median(&mut values) {
+            Some(value) if value <= FOOTPRINT_BUDGET_BYTES => {}
+            Some(value) => {
+                return Err(format!(
+                    "the median footprint {point} is {value} bytes, over the \
+                     {FOOTPRINT_BUDGET_BYTES}-byte budget"
+                ));
+            }
+            None => return Err(format!("no footprint {point}")),
+        }
+    }
+    Ok(())
+}
+
 /// One launch's measurements. `None` marks a point the launch never reached.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Measurement {

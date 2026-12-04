@@ -3,9 +3,11 @@
 //! `shuffled-10000000.csv` and `wide_1m_64cols.csv`.
 //!
 //! Each fixture is opened five times with `--measure-test`. Every run is
-//! printed, then the medians. The medians must meet the scroll gate of the
-//! GTK app: drawing work at most 16.6 ms and the row jump on screen within
-//! 33.3 ms. Memory has no gate yet; the numbers are printed.
+//! printed, then the medians and how many runs went over each limit. The
+//! medians must meet the scroll gate of the GTK app, drawing work at most
+//! 16.6 ms and the row jump on screen within 33.3 ms, and the memory gate:
+//! a physical footprint of at most 25 MiB after the first rows, after the
+//! index and a trim, and back at the top.
 //!
 //! These need a logged-in macOS session and the fixtures in
 //! `LEANROWS_MACOS_FIXTURES`, so they are ignored by default:
