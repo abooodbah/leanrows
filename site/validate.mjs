@@ -588,6 +588,16 @@ for (const host of externalHosts) {
   }
 }
 
+// Since v0.9.0 LeanRows ships for Windows, Linux and macOS (previews); the page must not say Windows only.
+requireMatch(html, /<title>LeanRows: free large CSV and log file viewer for Windows, Linux and macOS<\/title>/, "the page title must name Windows, Linux and macOS");
+requireMatch(html, /<meta property="og:title" content="LeanRows: free large CSV and log file viewer for Windows, Linux and macOS">/, "og:title must name Windows, Linux and macOS");
+requireMatch(html, /<span class="hero-line">Open huge CSV files on Windows, Linux and macOS<\/span>/, "the hero heading must name Windows, Linux and macOS");
+if (/Windows x64 · Read only/.test(html)) failures.push("the eyebrow must not say Windows x64 only");
+if (/A free, read-only Windows viewer/.test(html)) failures.push("the JSON-LD description must not say Windows only");
+const taskPage = await readFile(resolve(siteRoot, "open-csv-too-large-for-excel/index.html"), "utf8");
+if (/run on macOS or Linux/.test(taskPage)) failures.push("the task page must not say LeanRows does not run on macOS or Linux");
+requireMatch(taskPage, /previews for Linux and macOS/, "the task page must say Linux and macOS previews exist");
+
 if (failures.length > 0) {
   console.error("LeanRows site validation failed:");
   for (const failure of failures) console.error(`- ${failure}`);
