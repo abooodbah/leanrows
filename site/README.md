@@ -54,6 +54,21 @@ or accessibility testing.
   `D0D24FCA9730BE6C7A0E1385AAB5CB6F08C8D495A595FC32E4066F583BC88A8D`
   and `artifacts/qa/v0.2.0-final-frozen-pass/qa-receipt.json`. Do not present
   this pre-commit evidence as tagged or publicly verified.
+- The download sizes under the download buttons (`download-size`) are the
+  latest release's asset sizes from `gh release view <tag> --json assets`, in
+  decimal units: whole KB below 1,000,000 bytes, otherwise MB to one decimal
+  place. Update them, and the byte counts in `validate.mjs`, with each release.
+- `assets/leanrows-macos.png` (1024x768, 171,848 bytes) is the unchanged
+  `leanrows-macos-capture` artifact of the macOS job of the v0.9.0 tag run
+  (macOS workflow run 47486534916): the whole runner screen, with the binary
+  run outside its app bundle. The README's macOS section shows it too.
+- `one-row-too-many/` makes its sample in the browser from
+  `one-row-too-many/sample.mjs`; `scripts/make-one-row-too-many.mjs` writes
+  the same file, and `validate.mjs` regenerates it and checks its line count,
+  byte count and SHA-256 against the page.
+- Every fact on `for-it/` comes from the README, `installer/README.md`,
+  `docs/update-check.md`, `docs/VALIDATION_STATUS.md`, the release notes or
+  the code they cite. Update it when any of those change.
 - The architecture visual is intentionally labeled as an explanatory diagram.
   The separate application figure is a real 1180x720 capture of LeanRows built
   from `main` in the Light theme on a `windows-latest` runner (Screenshots

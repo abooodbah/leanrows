@@ -1,6 +1,7 @@
-# LeanRows: a free large CSV viewer for Windows
+# Open CSV files too big for Excel, on Windows, Linux and macOS
 
-**Open CSV files too big for Excel, without loading them into memory.**
+**LeanRows is a free, read-only large CSV viewer. It reads the file without
+loading it into memory. The Linux and macOS builds are previews.**
 
 [简体中文](#简体中文) · [日本語](#日本語) · [Website](https://abooodbah.github.io/leanrows/) · [Microsoft Store](https://apps.microsoft.com/detail/9NMV8GKJXSN0) · [Releases](https://github.com/abooodbah/leanrows/releases) ([feed](https://github.com/abooodbah/leanrows/releases.atom)) · [All Lean apps](https://abooodbah.github.io/)
 
@@ -151,6 +152,13 @@ silicon, with the Intel build under Rosetta. It opens the same files as the
 Windows app, with tabs, sorting, find with Match case, go to row, hidden
 columns, the separator, encoding and sheet choices, zoom, five themes,
 English, Simplified Chinese and Japanese, and VoiceOver.
+
+![The LeanRows preview for macOS with a generated CSV of 10 million rows open, on a GitHub Actions macOS 15 runner](site/assets/leanrows-macos.png)
+
+The capture above is the macOS job of the v0.9.0 tag run
+([run 47486534916](https://github.com/abooodbah/leanrows/actions/runs/47486534916)):
+the whole runner screen, with the program run outside its app bundle, so the
+menu bar names it `leanrows-macos`.
 
 It is a preview: the app is signed ad hoc, not with an Apple Developer ID, and
 it is not notarized, and it has not yet been checked on a real Mac. If you try
@@ -539,11 +547,11 @@ as a file system error, comes in the language Windows uses.
 
 ### 简体中文
 
-LeanRows 是一款免费的大型 CSV 查看器，适用于 Windows。无需把文件全部载入内存即可打开超出 Excel 行数上限的 CSV、TSV、JSONL、日志和 .xlsx 文件，并且只读，不会修改文件。界面支持简体中文：系统显示语言为简体中文时自动使用简体中文，也可以在“设置”的“语言”中选择“跟随系统”、English、简体中文或日本語。安装：`winget install abooodbah.LeanRows`。其余说明见上方的英文文档。
+LeanRows 是一款免费的大型 CSV 查看器，适用于 Windows，另有 Linux 和 macOS 预览版。无需把文件全部载入内存即可打开超出 Excel 行数上限的 CSV、TSV、JSONL、日志和 .xlsx 文件，并且只读，不会修改文件。界面支持简体中文：系统显示语言为简体中文时自动使用简体中文，也可以在“设置”的“语言”中选择“跟随系统”、English、简体中文或日本語。安装：`winget install abooodbah.LeanRows`。其余说明见上方的英文文档。
 
 ### 日本語
 
-LeanRows は Windows 向けの無料の大きな CSV ビューアーです。ファイル全体をメモリに読み込まずに、Excel の行数の上限を超える CSV、TSV、JSONL、ログ、.xlsx ファイルを開けます。読み取り専用で、ファイルを変更することはありません。画面は日本語に対応しています。Windows の表示言語が日本語のときは自動で日本語になります。「設定」の「言語」で、「システム」、English、简体中文、日本語から選ぶこともできます。インストール：`winget install abooodbah.LeanRows`。そのほかの説明は上の英語のドキュメントを参照してください。
+LeanRows は Windows 向けの無料の大きな CSV ビューアーです。Linux と macOS 向けのプレビュー版もあります。ファイル全体をメモリに読み込まずに、Excel の行数の上限を超える CSV、TSV、JSONL、ログ、.xlsx ファイルを開けます。読み取り専用で、ファイルを変更することはありません。画面は日本語に対応しています。Windows の表示言語が日本語のときは自動で日本語になります。「設定」の「言語」で、「システム」、English、简体中文、日本語から選ぶこともできます。インストール：`winget install abooodbah.LeanRows`。そのほかの説明は上の英語のドキュメントを参照してください。
 
 ## Build from source
 

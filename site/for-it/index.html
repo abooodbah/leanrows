@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta
+      name="description"
+      content="LeanRows for IT: checksums and build attestations, Microsoft Store and winget ids, prerequisites, where settings and scratch files are kept, network behaviour, and install and uninstall commands."
+    >
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="LeanRows for IT">
+    <meta
+      property="og:description"
+      content="Checksums and build attestations, Microsoft Store and winget ids, prerequisites, settings and scratch locations, network behaviour, and install and uninstall commands."
+    >
+    <meta property="og:url" content="https://abooodbah.github.io/leanrows/for-it/">
+    <meta property="og:image" content="https://abooodbah.github.io/leanrows/assets/social-preview.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="https://abooodbah.github.io/leanrows/for-it/">
+    <link rel="icon" href="../assets/leanrows-icon.svg" type="image/svg+xml">
+    <link rel="icon" href="../assets/leanrows-icon.png" type="image/png">
+    <link rel="stylesheet" href="../styles.css">
+    <title>LeanRows for IT</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+      <div class="shell header-inner">
+        <a class="brand" href="../" aria-label="LeanRows home">
+          <img src="../assets/leanrows-icon.svg" width="32" height="32" alt="">
+          <span>LeanRows</span>
+        </a>
+        <nav aria-label="Primary navigation">
+          <a href="../">LeanRows</a>
+          <a href="../#faq">FAQ</a>
+          <a href="https://github.com/abooodbah/leanrows">Source</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <article class="section task-page">
+        <div class="shell task-copy">
+          <p class="eyebrow">For IT · Version 0.9.0</p>
+          <h1>LeanRows for IT</h1>
+          <p>
+            LeanRows is a free, read-only viewer for large CSV, TSV, JSON Lines, log
+            and Excel <code>.xlsx</code> files. This page lists what an administrator
+            usually needs before allowing it: how to check a download, the package
+            ids, what it needs, where it keeps its files, what it sends over the
+            network, and how to install and remove it without prompts. The
+            Windows build is the main one; the Linux and macOS builds are previews.
+          </p>
+
+          <h2>Package ids</h2>
+          <ul class="task-list">
+            <li>Microsoft Store: product id <code>9NMV8GKJXSN0</code>
+              (<a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Store listing</a>).</li>
+            <li>winget: <code>abooodbah.LeanRows</code> (the portable ZIP from GitHub), or
+              <code>9NMV8GKJXSN0</code> from the <code>msstore</code> source (the Store build).</li>
+            <li>Chocolatey: <code>leanrows</code>
+              (<a href="https://community.chocolatey.org/packages/leanrows">package page</a>).</li>
+            <li>Scoop: <code>lean/leanrows</code>, from the bucket
+              <code>https://github.com/abooodbah/scoop-bucket</code>.</li>
+            <li>Homebrew (macOS preview): <code>abooodbah/tap/leanrows</code>.</li>
+          </ul>
+
+          <h2>Check a download</h2>
+          <p>
+            Every package on the
+            <a href="https://github.com/abooodbah/leanrows/releases/latest">GitHub release</a>
+            has a <code>.sha256</code> file next to it. Compare the package with it:
+          </p>
+          <pre><code>Get-FileHash .\LeanRows-v0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
+sha256sum -c LeanRows-v0.9.0-linux-x86_64-preview.deb.sha256
+sha256sum -c LeanRows-v0.9.0-linux-x86_64-preview.AppImage.sha256
+shasum -a 256 -c LeanRows-v0.9.0-macos-universal-preview.sha256</code></pre>
+          <p>
+            The Windows and macOS checksum files drop the <code>.zip</code> from the
+            name; the Linux ones keep <code>.deb</code> and <code>.AppImage</code>.
+            Releases after 0.6.1 also carry a build provenance attestation for each
+            package: a record, signed through GitHub, that the file was built by this
+            repository's release workflow from the tagged source. With the
+            <a href="https://cli.github.com/">GitHub CLI</a>:
+          </p>
+          <pre><code>gh attestation verify LeanRows-v0.9.0-windows-x64-unsigned.zip --repo abooodbah/leanrows</code></pre>
+          <p>
+            This shows where a file was built. It is not code signing. The Windows
+            ZIP is not Authenticode-signed, so Windows may show a SmartScreen
+            warning for it. The Store build is signed by Microsoft. The macOS app is
+            signed ad hoc and is not notarized.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <caption>SHA-256 of the 0.9.0 packages</caption>
+              <thead>
+                <tr><th scope="col">File</th><th scope="col">Bytes</th><th scope="col">SHA-256</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>LeanRows-v0.9.0-windows-x64-unsigned.zip</code></td><td>645,569</td><td><code>d523d07f3118ead35269180e7545ec3da38f8aead5ba7056a32367ebd1cd5da0</code></td></tr>
+                <tr><td><code>LeanRows-v0.9.0-linux-x86_64-preview.deb</code></td><td>753,640</td><td><code>2905728b5bdf7a17c3f809bdb2b6ffc5c8546e75859e024114e503b285913a2b</code></td></tr>
+                <tr><td><code>LeanRows-v0.9.0-linux-x86_64-preview.AppImage</code></td><td>1,858,040</td><td><code>8b3a52cc201ef3d7410932dfc6aeaf85a8953eef9b251c6908f4a97d26683509</code></td></tr>
+                <tr><td><code>LeanRows-v0.9.0-macos-universal-preview.zip</code></td><td>1,345,032</td><td><code>e03dd8475126441cfccc236735709b159eadae59af43417ea58a29844c9bc912</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2>Prerequisites</h2>
+          <ul class="task-list">
+            <li>Windows: Windows 10 or 11 on x64. The Store package asks for Windows 10
+              version 10.0.17763.0 or later. LeanRows draws with Win32 controls: it needs
+              no WebView2 or other browser engine, no runtime, and no administrator
+              rights.</li>
+            <li>Linux (preview): x86-64, GTK 4.12 or newer and the GNU C library 2.34 or
+              newer. The <code>.deb</code> is for Ubuntu 24.04 or newer and asks for GTK 4 and
+              <code>glib-networking</code>, which the update check uses for HTTPS.</li>
+            <li>macOS (preview): macOS 11 or later, on Apple silicon or Intel.</li>
+          </ul>
+
+          <h2>Where settings and scratch files are kept</h2>
+          <p>
+            LeanRows opens files with a read-only handle and never writes beside them.
+            It refuses UNC and other remote paths. Outside its own folder it keeps
+            only the following. On Windows these are the locations of the ZIP,
+            winget, Scoop and Chocolatey builds.
+          </p>
+          <ul class="task-list">
+            <li>Windows settings: registry values under <code>HKCU\Software\LeanRows</code>:
+              <code>Theme</code>, <code>ZoomPercent</code>, <code>Language</code>, and, for
+              the update check, <code>UpdateCheck</code>, <code>UpdateCheckLast</code> and
+              <code>UpdateDismissed</code>. The optional installer also keeps the file
+              defaults it replaced under <code>HKCU\Software\LeanRows\InstallState</code>.</li>
+            <li>Windows scratch data: <code>%LOCALAPPDATA%\LeanRows</code>, with search
+              results in <code>query-cache</code> (at most 64 MiB) and sort data in
+              <code>sort-cache</code> (at most 8 GiB). Search scratch files are removed after use, and sort data when the file is closed or reloaded.</li>
+            <li>Linux settings: <code>~/.config/leanrows/settings.ini</code>. Scratch data:
+              <code>~/.cache/leanrows</code>. Both follow <code>$XDG_CONFIG_HOME</code> and
+              <code>$XDG_CACHE_HOME</code> when they are set.</li>
+            <li>macOS settings: the user defaults domain <code>io.github.abooodbah.LeanRows</code>
+              (<code>~/Library/Preferences/io.github.abooodbah.LeanRows.plist</code>). Scratch
+              data: <code>~/Library/Caches/LeanRows</code>.</li>
+          </ul>
+
+          <h2>Network</h2>
+          <p>
+            LeanRows has no telemetry, account or cloud service. Its only network
+            request is an optional update check, off by default. When a user turns
+            it on in Settings, LeanRows sends at most one request a day, after the
+            first table is shown:
+          </p>
+          <pre><code>GET https://api.github.com/repos/abooodbah/leanrows/releases/latest
+User-Agent: LeanRows-update-check
+Accept: application/vnd.github+json</code></pre>
+          <p>
+            Nothing about the user or the files is sent, no cookie is kept, a
+            redirect is not followed, and nothing is downloaded. On Windows the request
+            goes through WinHTTP with the system proxy settings; where a PAC or WPAD
+            setup is in use, Windows may fetch the proxy script for it. LeanRows makes
+            the request only when <code>UpdateCheck</code> is 1; a missing value reads
+            as off. The
+            Microsoft Store build has no update check. The Linux preview has the same
+            check, saved as <code>Check</code> in the <code>[Updates]</code> group of
+            <code>settings.ini</code>. The macOS app makes no network request: it has no
+            update check, and its CI job checks that it opens no socket.
+          </p>
+
+          <h2>Install and remove without prompts</h2>
+          <p>Windows, with winget, the portable ZIP from GitHub:</p>
+          <pre><code>winget install abooodbah.LeanRows</code></pre>
+          <p>Or the Store build:</p>
+          <pre><code>winget install --id 9NMV8GKJXSN0 --source msstore</code></pre>
+          <p>
+            The portable ZIP runs as extracted. It also carries a per-user installer.
+            From the extracted folder, <code>.\install.ps1 -ValidateOnly</code> checks the
+            package manifest and file hashes without changing anything, and
+            <code>.\install.ps1</code> copies LeanRows to
+            <code>%LOCALAPPDATA%\Programs\LeanRows</code>, adds a Start menu shortcut and
+            an Installed apps entry, and registers it for <code>.csv</code>,
+            <code>.tsv</code>, <code>.jsonl</code>, <code>.ndjson</code> and
+            <code>.log</code>. Where a user has a protected Windows default for one of
+            these, it is kept. The installer needs no administrator rights, and with
+            PowerShell's default confirmation setting neither script asks a question.
+            Remove it with:
+          </p>
+          <pre><code>.\install.ps1 -ValidateOnly
+.\install.ps1
+&amp; "$env:LOCALAPPDATA\Programs\LeanRows\uninstall.ps1"</code></pre>
+          <p>
+            The uninstaller restores the file defaults it replaced, unless the user
+            has chosen another one since, and removes only the files listed in the
+            installed manifest. It leaves the settings and scratch data above, which
+            you can delete with:
+          </p>
+          <pre><code>Remove-Item -Path 'HKCU:\Software\LeanRows' -Recurse
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\LeanRows" -Recurse</code></pre>
+          <p>Chocolatey, from an administrator shell:</p>
+          <pre><code>choco install leanrows -y
+choco uninstall leanrows</code></pre>
+          <p>Linux (preview):</p>
+          <pre><code>sudo apt install ./LeanRows-v0.9.0-linux-x86_64-preview.deb
+sudo apt purge leanrows</code></pre>
+          <p>macOS (preview):</p>
+          <pre><code>brew install --cask abooodbah/tap/leanrows</code></pre>
+
+          <h2>Microsoft Store build and allow lists</h2>
+          <p>
+            The Store build is an MSIX package. For an AppLocker packaged app rule or
+            another allow list, its identity is:
+          </p>
+          <ul class="task-list">
+            <li>Package name: <code>LeanAppsStudio.LeanRows</code></li>
+            <li>Publisher: <code>CN=458105B3-C316-480B-BF11-629FB6061AE2</code></li>
+            <li>Publisher display name: Lean Apps Studio</li>
+            <li>Executable: <code>leanrows.exe</code>, with the command alias
+              <code>leanrows.exe</code></li>
+          </ul>
+          <p>
+            Its only capability is <code>runFullTrust</code>. It registers the same five
+            file types as the ZIP's installer, and Windows installs, updates and
+            removes it.
+          </p>
+
+          <h2>Sources</h2>
+          <p>
+            Each fact on this page comes from the LeanRows
+            <a href="https://github.com/abooodbah/leanrows">repository</a>: the
+            <a href="https://github.com/abooodbah/leanrows#readme">README</a>, the
+            <a href="https://github.com/abooodbah/leanrows/blob/main/installer/README.md">installer contract</a>,
+            the <a href="https://github.com/abooodbah/leanrows/blob/main/docs/update-check.md">update check</a>
+            description, the
+            <a href="https://github.com/abooodbah/leanrows/blob/main/docs/VALIDATION_STATUS.md">validation status</a>
+            and the
+            <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.9.0.md">0.9.0 release notes</a>.
+            To report a security problem, see the
+            <a href="https://github.com/abooodbah/leanrows/security">security policy</a>.
+          </p>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-grid">
+        <div class="footer-brand">
+          <img src="../assets/leanrows-icon.svg" width="28" height="28" alt="">
+          <p><strong>LeanRows</strong><span>Large row files, kept lean.</span></p>
+        </div>
+        <nav aria-label="Project links">
+          <a href="../">LeanRows</a>
+          <a href="https://github.com/abooodbah/leanrows">GitHub</a>
+          <a href="https://abooodbah.github.io/leanmark/">LeanMark</a>
+          <a href="https://abooodbah.github.io/leandoc/">LeanDoc</a>
+          <a href="https://abooodbah.github.io/">All Lean apps</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

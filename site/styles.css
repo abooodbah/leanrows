@@ -1185,6 +1185,91 @@ pre {
   line-height: 1.6;
 }
 
+.task-list {
+  padding-left: var(--space-6);
+  color: var(--text-secondary);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+.task-list li + li {
+  margin-top: var(--space-2);
+}
+
+.task-copy code {
+  overflow-wrap: anywhere;
+}
+
+.table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.table-wrap caption {
+  margin-bottom: var(--space-2);
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.table-wrap th,
+.table-wrap td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+/* The one-row-too-many sample: a plain button, not the release action. */
+.sample-action {
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid var(--accent-500);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sample-action:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.sample-status:empty {
+  display: none;
+}
+
+/* Download size under each download button. */
+.download-size {
+  font-variant-numeric: tabular-nums;
+}
+
+.platform-capture {
+  margin: var(--space-6) 0 0;
+}
+
+.platform-capture img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.platform-capture figcaption {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
 .footer-badge {
   display: flex;
   flex-wrap: wrap;

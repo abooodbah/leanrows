@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta
+      name="description"
+      content="A CSV file with 1,048,577 rows, one more than an Excel worksheet holds, made in your browser, with its SHA-256. What Excel does with the extra row, and why it matters."
+    >
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="One row too many: a CSV file one row longer than Excel">
+    <meta
+      property="og:description"
+      content="A CSV file with 1,048,577 rows, one more than an Excel worksheet holds, made in your browser, with its SHA-256."
+    >
+    <meta property="og:url" content="https://abooodbah.github.io/leanrows/one-row-too-many/">
+    <meta property="og:image" content="https://abooodbah.github.io/leanrows/assets/social-preview.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="https://abooodbah.github.io/leanrows/one-row-too-many/">
+    <link rel="icon" href="../assets/leanrows-icon.svg" type="image/svg+xml">
+    <link rel="icon" href="../assets/leanrows-icon.png" type="image/png">
+    <link rel="stylesheet" href="../styles.css">
+    <title>One row too many: a CSV file one row longer than Excel</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+      <div class="shell header-inner">
+        <a class="brand" href="../" aria-label="LeanRows home">
+          <img src="../assets/leanrows-icon.svg" width="32" height="32" alt="">
+          <span>LeanRows</span>
+        </a>
+        <nav aria-label="Primary navigation">
+          <a href="../">LeanRows</a>
+          <a href="../#faq">FAQ</a>
+          <a href="https://github.com/abooodbah/leanrows">Source</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <article class="section task-page">
+        <div class="shell task-copy">
+          <p class="eyebrow">Sample file · Excel row limit</p>
+          <h1>One row too many</h1>
+          <p>
+            An Excel worksheet has 1,048,576 rows. This page makes a CSV file with
+            1,048,577 rows, one more, so you can see for yourself what happens to the
+            last one.
+          </p>
+
+          <h2>The file</h2>
+          <p>
+            The file has no header line. Each of its 1,048,577 lines is a data row: a
+            row number, a comma, and the text <code>Row N of 1048577</code>. The last
+            line adds <code>This is the row past the Excel limit.</code> The text is
+            ASCII, and every line ends with a line feed. A header line would be one more
+            line, and Excel would then leave out two data rows instead of one.
+          </p>
+          <ul class="task-list">
+            <li>Name: <code>one-row-too-many.csv</code></li>
+            <li>Size: 30,283,718 bytes, 1,048,577 lines</li>
+            <li>SHA-256: <code id="expected-sha256">8cc1f3a8fb2fc9ca32a91265215ed6a0e8ab040120ba2f502645ff4928461c05</code></li>
+          </ul>
+          <p>
+            The file is made in your browser. Nothing is sent or fetched: the page
+            makes no network request to do it. After it is made, the page
+            computes its SHA-256 and compares it with the value above.
+          </p>
+          <p>
+            <button type="button" class="sample-action" id="make-sample">Make the file</button>
+          </p>
+          <p id="sample-status" class="sample-status" role="status" aria-live="polite"></p>
+          <p>
+            To make the same file without a browser, clone the
+            <a href="https://github.com/abooodbah/leanrows">LeanRows repository</a> and run
+            this with Node.js. It uses the page's own code and prints the same size,
+            line count and SHA-256:
+          </p>
+          <pre><code>node scripts/make-one-row-too-many.mjs</code></pre>
+          <p>
+            To check a copy on Windows, run
+            <code>Get-FileHash .\one-row-too-many.csv -Algorithm SHA256</code>; on Linux,
+            <code>sha256sum one-row-too-many.csv</code>; on macOS,
+            <code>shasum -a 256 one-row-too-many.csv</code>.
+          </p>
+
+          <h2>What Excel does with it</h2>
+          <p>
+            When a CSV file has more rows than a worksheet, Excel loads the rows that
+            fit and leaves the rest out, with a warning when the file opens. Excel 2016
+            said <q>File not loaded completely</q>, as shown in a Microsoft
+            <a href="https://learn.microsoft.com/en-us/archive/blogs/josebda/loading-csvtext-files-with-more-than-a-million-rows-into-excel">2017 blog post</a>.
+            Microsoft's current
+            <a href="https://support.microsoft.com/en-us/office/what-to-do-if-a-data-set-is-too-large-for-the-excel-grid-976e6a34-9756-48f4-828c-ca80b3d0e15c">support page</a>
+            gives the message as <q>This data set is too large for the Excel grid. If you
+            save this workbook, you'll lose data that wasn't loaded.</q>
+          </p>
+          <p>
+            Opened in Excel for Microsoft 365 (version 16.0.20625.20142) on Windows,
+            this file gave a sheet that ends at row 1,048,576, which holds
+            <code>1048576</code> and <code>Row 1048576 of 1048577</code>. The line
+            that says it is past the limit is not on the sheet, and nothing on the
+            sheet marks where the file was cut.
+          </p>
+
+          <h2>Why it matters</h2>
+          <p>
+            In October 2020, Public Health England said that 15,841 positive COVID-19
+            cases between 25 September and 2 October had not been included in the
+            daily case figures.
+            <a href="https://www.theregister.com/2020/10/05/excel_england_coronavirus_contact_error/">The Register reported</a>
+            that the lab results were stored in the older <code>.xls</code> format,
+            which holds 65,536 rows per sheet, and that records past that limit were
+            left out. The limit there was 65,536 rows, not 1,048,576, but the effect
+            was the same as with this file: the rows past the limit were not there.
+          </p>
+          <p>
+            When a file may be longer than a worksheet, count its lines before
+            opening it in Excel, or use a tool that reads the whole file.
+          </p>
+
+          <h2>LeanRows</h2>
+          <p>
+            LeanRows is a free, read-only viewer for CSV files too big for Excel, for
+            Windows, with previews for Linux and macOS. It reads the file in blocks
+            instead of loading it into memory, and shows the row number of every row.
+            On a GitHub Actions Windows runner, LeanRows 0.9.0 opened a 250 MB CSV of
+            10 million rows and was
+            ready for input after 68 ms, at a peak working set of 16.5 MiB
+            (benchmark run 47483532820, from the
+            <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.9.0.md">0.9.0 release notes</a>).
+          </p>
+          <p>
+            <a class="text-link" href="../">
+              See LeanRows and how to install it <span aria-hidden="true">&rarr;</span>
+            </a>
+          </p>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-grid">
+        <div class="footer-brand">
+          <img src="../assets/leanrows-icon.svg" width="28" height="28" alt="">
+          <p><strong>LeanRows</strong><span>Large row files, kept lean.</span></p>
+        </div>
+        <nav aria-label="Project links">
+          <a href="../">LeanRows</a>
+          <a href="https://github.com/abooodbah/leanrows">GitHub</a>
+          <a href="https://abooodbah.github.io/leanmark/">LeanMark</a>
+          <a href="https://abooodbah.github.io/leandoc/">LeanDoc</a>
+          <a href="https://abooodbah.github.io/">All Lean apps</a>
+        </nav>
+      </div>
+    </footer>
+    <script type="module" src="generate.mjs"></script>
+  </body>
+</html>
