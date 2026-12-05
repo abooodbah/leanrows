@@ -75,26 +75,50 @@ tag.
 
 ## Linux and macOS (portable crates)
 
-`.github/workflows/portable.yml` builds and tests the portable crates on
-`ubuntu-24.04` and `macos-15` and checks that `leanrows --document-smoke-test`
-exits non-zero with the `leanrows-win32` stub message on stderr. LeanRows
-itself still runs only on Windows.
+Since 0.9.0, LeanRows ships previews for Linux (`leanrows-gtk`, as a `.deb`
+and an AppImage) and macOS (`leanrows-macos`, as a universal ZIP), built on
+the same portable crates as the Windows app. `.github/workflows/linux.yml` and
+`.github/workflows/macos.yml` build, check and package them; the 0.9.0 section
+above lists their tag runs.
 
-From CI [run 46787427406](https://github.com/abooodbah/leanrows/actions/runs/46787427406)
-(commit `4f8805f`, identical counts on `ubuntu-24.04` and `macos-15`):
+`.github/workflows/portable.yml` builds and tests the whole workspace on
+`ubuntu-24.04` and `macos-15`, builds `leanrows-app` and `leanrows-spike` in
+release mode, and checks that the Windows app's `leanrows
+--document-smoke-test` exits non-zero with the `leanrows-win32` stub message
+on stderr. Its other jobs run the GTK window's display tests under Xvfb, its
+labels in Chinese and Japanese, and its memory and scroll budget under the
+GNOME (mutter) and KDE (kwin) Wayland compositors.
+
+From CI [run 47488746186](https://github.com/abooodbah/leanrows/actions/runs/47488746186)
+(commit `109b6c2`, main after 0.9.0), `cargo test --workspace --all-targets`:
 
 | Crate | `ubuntu-24.04` | `macos-15` | Notes |
 | --- | --- | --- | --- |
-| `leanrows-app` | 6 passed | 6 passed | Unit tests in `src/main.rs` |
-| `leanrows-core` | 151 passed | 151 passed | 46 lib, 6 `adversarial_engine`, 6 `adversarial_scanning`, 9 `encoding_detection`, 16 `query_engine`, 13 `separator_detection`, 19 `sort_engine`, 24 `xlsx_fixtures`, 12 `xlsx_sort` |
-| `leanrows-spike` | 7 passed | 7 passed | 7 lib, 0 bin |
-| `leanrows-win32` | 134 passed, 2 ignored | 134 passed, 2 ignored | 102 lib, 16 `localization`, 16 `update_check`; Windows-only `native` and recovery/snapshot tests do not compile off Windows |
-| Workspace total | 298 passed, 2 ignored | 298 passed, 2 ignored | Strict Clippy (`-D warnings`) passes on both systems; `cargo fmt --check` passes on `ubuntu-24.04` |
+| `leanrows-app` | 7 passed | 7 passed | Unit tests in `src/main.rs` |
+| `leanrows-core` | 153 passed | 153 passed | 46 lib, 6 `adversarial_engine`, 6 `adversarial_scanning`, 9 `encoding_detection`, 16 `query_engine`, 13 `separator_detection`, 21 `sort_engine`, 24 `xlsx_fixtures`, 12 `xlsx_sort` |
+| `leanrows-gtk` | 137 passed, 45 ignored | 136 passed | 136 lib on both; on `ubuntu-24.04` also 1 `gtk_settings` and 45 display tests ignored here |
+| `leanrows-linux-bootstrap` | 13 passed | 12 passed | lib; the `pre_gtk_env` check (`harness = false`) also passes on both |
+| `leanrows-macos` | 36 passed | 45 passed, 4 ignored | 29 lib on `ubuntu-24.04`, 34 lib on `macos-15`; 3 `row_names`, 3 `shared_shortcuts`, 1 `status_words`; on `macos-15` also 1 `macos_budget`, 1 `macos_features`, 2 `macos_network` |
+| `leanrows-shell` | 205 passed, 2 ignored | 206 passed, 2 ignored | 169 lib on `ubuntu-24.04`, 170 on `macos-15`; 17 `localization`, 3 `mac_words`, 16 `update_check` |
+| `leanrows-spike` | 7 passed | 7 passed | 7 lib |
+| `leanrows-win32` | 0 | 0 | Its tests compile only on Windows |
+| Workspace total | 558 passed, 47 ignored | 566 passed, 6 ignored | Strict Clippy (`-D warnings`) passes on both systems; `cargo fmt --check` passes on `ubuntu-24.04` |
 
-Ignored tests on both systems (2 total, also ignored on Windows by default):
+Ignored in the workspace run, and where they run instead:
 
-- `worker::tests::sort_benchmark_from_environment`: requires `LEANROWS_SORT_BENCHMARK_FILE` and `--ignored`.
-- `worker::tests::xlsx_sorted_page_benchmark_from_environment`: requires `LEANROWS_XLSX_PAGE_BENCHMARK_FILE` and `--ignored`.
+- 45 `leanrows-gtk` tests on `ubuntu-24.04` (4 `gtk_accessibility`, 1
+  `gtk_benchmark`, 2 `gtk_budget`, 9 `gtk_find`, 8 `gtk_settings`, 3
+  `gtk_smoke`, 5 `gtk_sort`, 7 `gtk_tabs`, 6 `gtk_update`): they need a
+  display, and the GTK jobs of the same workflow run them under Xvfb or
+  Wayland. On `macos-15` these test files hold no tests.
+- 4 `leanrows-macos` tests on `macos-15` (2 `macos_budget`, 1
+  `macos_features`, 1 `macos_network`): they need a macOS session, and
+  `.github/workflows/macos.yml` runs them.
+- 2 `leanrows-shell` benchmarks on both systems, also ignored on Windows:
+  `worker::tests::sort_benchmark_from_environment` needs
+  `LEANROWS_SORT_BENCHMARK_FILE`, and
+  `worker::tests::xlsx_sorted_page_benchmark_from_environment` needs
+  `LEANROWS_XLSX_PAGE_BENCHMARK_FILE`.
 
 ## Published v0.7.0 verification
 
