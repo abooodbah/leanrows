@@ -8,7 +8,11 @@
 #   packaging/appimage/RUNTIME_NOTICES.md
 #       must name the AppImage runtime URL and SHA-256 that
 #       scripts/package-appimage.sh pins, so a new runtime is not pinned
-#       without its notices being redone.
+#       without its notices being redone, and every source asset
+#       packaging/appimage/runtime-sources.txt lists.
+#   packaging/appimage/runtime-sources.txt
+#       must be for that same runtime, so a new runtime is not pinned without
+#       its source being redone.
 #
 # cargo-about is downloaded from its pinned release URL and checked against
 # the pinned SHA-256 before it runs. After a dependency change, regenerate
@@ -44,6 +48,19 @@ grep -Fxq -- "- runtime: $runtime_url" "$runtime_notices" ||
   fail "packaging/appimage/RUNTIME_NOTICES.md does not name the pinned runtime $runtime_url"
 grep -Fxq -- "- SHA-256: $runtime_sha256" "$runtime_notices" ||
   fail "packaging/appimage/RUNTIME_NOTICES.md does not name the pinned runtime's SHA-256 $runtime_sha256"
+
+# The runtime's source list is for the pinned runtime, and the notices name
+# every source asset the release attaches.
+runtime_sources="$root/packaging/appimage/runtime-sources.txt"
+[ -f "$runtime_sources" ] || fail "no packaging/appimage/runtime-sources.txt"
+[ "$(sed -n 's/^runtime \([^ ]*\) \([0-9a-f]\{64\}\)$/\1 \2/p' "$runtime_sources")" = "$runtime_url $runtime_sha256" ] ||
+  fail "packaging/appimage/runtime-sources.txt is not for the pinned runtime $runtime_url $runtime_sha256"
+assets=$(sed -n 's/^\(archive\|bundle\) \([^ ]*\) .*$/\2/p' "$runtime_sources")
+[ -n "$assets" ] || fail "packaging/appimage/runtime-sources.txt names no source asset"
+for asset in $assets; do
+  grep -Fq -- "\`$asset\`" "$runtime_notices" ||
+    fail "packaging/appimage/RUNTIME_NOTICES.md does not name the source asset $asset"
+done
 
 for command in curl sha256sum tar; do
   command -v "$command" >/dev/null || fail "$command is not installed"
