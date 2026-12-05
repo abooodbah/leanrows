@@ -522,8 +522,8 @@ for (const [pattern, message] of [
 const readme = await readFile(resolve(siteRoot, "..", "README.md"), "utf8").catch(() => "");
 requireMatch(
   readme,
-  /^# Open CSV files too big for Excel, on Windows, Linux and macOS\r?\n/,
-  "README.md must start with the problem and name Windows, Linux and macOS",
+  /^# LeanRows: open CSV files too big for Excel, on Windows, Linux and macOS\r?\n/,
+  "README.md must start with the product name and the problem, and name Windows, Linux and macOS",
 );
 requireMatch(readme, /Linux 和 macOS/, "the README's Chinese section must name Linux and macOS");
 requireMatch(readme, /Linux と macOS/, "the README's Japanese section must name Linux and macOS");

@@ -1,4 +1,4 @@
-# Open CSV files too big for Excel, on Windows, Linux and macOS
+# LeanRows: open CSV files too big for Excel, on Windows, Linux and macOS
 
 **LeanRows is a free, read-only large CSV viewer. It reads the file without
 loading it into memory. The Linux and macOS builds are previews.**
