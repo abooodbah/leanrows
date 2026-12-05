@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the macOS package that scripts/package-macos.sh wrote, the way a
-# download would be used: the checksum, the metadata, the bundle, both
-# architectures, the ad-hoc signature, and a launch of each slice.
+# download would be used: the checksum, the metadata, the bundle and its
+# notices, both architectures, the ad-hoc signature, and a launch of each
+# slice.
 #
 # Usage: scripts/test-macos-package.sh ARTIFACT_DIRECTORY VERSION FIXTURE
 set -euo pipefail
@@ -14,6 +15,7 @@ artifacts=$1
 version=$2
 fixture=$3
 base="LeanRows-v$version-macos-universal-preview"
+root=$(cd "$(dirname "$0")/.." && pwd)
 fail() { echo "package test: $*" >&2; exit 1; }
 
 # Exactly the three files, named for this version.
@@ -41,10 +43,15 @@ expected=$(printf '%s\n' \
   Contents/MacOS/LeanRows \
   Contents/Resources/LICENSE.txt \
   Contents/Resources/LeanRows.icns \
+  Contents/Resources/THIRD_PARTY_NOTICES.md \
   Contents/_CodeSignature/CodeResources | sort)
 found=$(cd "$app" && find . -type f | sed 's|^\./||' | sort)
 [ "$found" = "$expected" ] || fail "unexpected bundle files:
 $found"
+
+# The third-party notices are the repository's, byte for byte.
+cmp -s "$app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$root/THIRD_PARTY_NOTICES.md" ||
+  fail "the notices file is not THIRD_PARTY_NOTICES.md"
 
 plist="$app/Contents/Info.plist"
 read_plist() { plutil -extract "$1" raw -o - "$plist"; }
