@@ -1,10 +1,14 @@
 # cargo-about's settings for THIRD_PARTY_NOTICES.md. scripts/check-notices.sh
 # regenerates the file and fails when it differs from the committed one.
 #
-# The Windows and Linux packages ship the leanrows binary built for these
-# targets; the dependency graph is cut to them, so crates the macOS build
-# alone uses are not listed.
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+# The Windows, Linux and macOS packages ship programs built for these
+# targets; the dependency graph is cut to them.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
@@ -15,17 +19,9 @@ accepted = [
     "Unicode-3.0",
 ]
 
-# The workspace crates are LeanRows itself, under LICENSE.
+# The workspace crates are LeanRows itself, under LICENSE. Each has
+# `publish = false`, so none is listed.
 private = { ignore = true }
-
-# leanrows-core is the one workspace crate without `publish = false`, so it
-# is listed; its text is LeanRows's own LICENSE.
-[leanrows-core.clarify]
-license = "MIT"
-
-[[leanrows-core.clarify.files]]
-path = "../../LICENSE"
-checksum = "3220f45c5b5af880df18158576a0a818f0b362feda0d61a32ef1d32a790cd4af"
 
 # The windows-rs crates' license-mit is indented, so cargo-about does not
 # recognise it on its own and would print the bare MIT template. Each entry

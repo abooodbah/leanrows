@@ -53,6 +53,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output"
 cp "$binary" "$app/Contents/MacOS/LeanRows"
 chmod 755 "$app/Contents/MacOS/LeanRows"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE.txt"
+cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 # The icon, from the 512-pixel PNG the Windows icon is made from. A
 # 1024-pixel 512@2x image would only be an upscale, so it is left out.
