@@ -6,9 +6,60 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.9.0] - 2026-12-05
 
-- CI now builds and tests the portable crates on Linux and macOS; LeanRows itself still runs only on Windows.
+LeanRows comes to Linux and macOS as previews, attached to the same release as
+the Windows ZIP. On Windows, Alt+Page Down and Alt+Page Up open the next and
+previous sheet of a workbook.
+
+### Added
+
+- Linux preview, for x86-64 with GTK 4.12 or newer and the GNU C library 2.34
+  or newer:
+  - `LeanRows-v0.9.0-linux-x86_64-preview.deb` for Ubuntu 24.04 and other
+    Debian-based systems. It installs `leanrows` and asks for GTK 4 and
+    glib-networking (the update check uses it for HTTPS).
+  - `LeanRows-v0.9.0-linux-x86_64-preview.AppImage` for other distributions.
+    It uses the system's GTK 4; when GTK 4 or the C library is missing or too
+    old, it says which packages to install for Ubuntu and Debian, Fedora, Arch
+    Linux and openSUSE.
+  - The window has tabs, Open and drag and drop, find, go to row, copy, zoom,
+    column sorting, hidden columns, the separator, encoding and sheet menus,
+    the five themes, English, Simplified Chinese and Japanese, keyboard
+    access, and names for screen readers. It runs on X11 and Wayland.
+  - The same optional update check as on Windows, off by default.
+  - Settings are kept in `~/.config/leanrows/settings.ini` and search and sort
+    scratch data in `~/.cache/leanrows` (or under `$XDG_CONFIG_HOME` and
+    `$XDG_CACHE_HOME`).
+  - File managers offer LeanRows for CSV, TSV and JSON Lines files. `.xlsx`
+    workbooks open from the Open dialog or the command line.
+- macOS preview: `LeanRows-v0.9.0-macos-universal-preview.zip` holds
+  `LeanRows.app` for macOS 11 or later, on Apple silicon and Intel Macs.
+  - It is signed ad hoc, not with an Apple Developer ID, and is not
+    notarized, so macOS asks before the first launch. The README gives the
+    steps.
+  - Tabs, header sort, find with Match case, go to row, hidden columns, the
+    separator, encoding and sheet choices, zoom, the five themes, the three
+    languages and VoiceOver. Option-Right and Option-Left open the next and
+    previous sheet.
+  - The macOS app makes no network request: it has no update check. It keeps
+    its settings in the user defaults `io.github.abooodbah.LeanRows` and its
+    scratch data in `~/Library/Caches/LeanRows`.
+- Alt+Page Down and Alt+Page Up open the next and previous sheet of a workbook
+  with more than one sheet, on Windows and Linux. Ctrl+Page Down and Ctrl+Page
+  Up stay the tab keys. The settings list and the More menu show them.
+- Each package carries `THIRD_PARTY_NOTICES.md`, the licences of the Rust
+  crates LeanRows is built from. The AppImage also carries the notices of the
+  AppImage runtime, and the release attaches that runtime's source.
+
+### Fixed
+
+- On Windows, a search that started at the moment another LeanRows search was
+  removing its scratch marker could fail to start. It now starts.
+
+### Measured
+
+The numbers follow from this pull request's runs.
 
 ## [0.8.0] - 2026-12-01
 
@@ -399,6 +450,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.9.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.9.0
 [0.8.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.8.0
 [0.7.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.7.0
 [0.6.1]: https://github.com/abooodbah/leanrows/releases/tag/v0.6.1

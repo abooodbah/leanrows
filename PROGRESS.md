@@ -1,6 +1,6 @@
 # Progress
 
-Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, and 0.8.0. This file is updated with every merge.
+Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, and 0.9.0. This file is updated with every merge.
 
 ## Goal for 0.5.0
 
@@ -120,6 +120,12 @@ measured the same way.
 | 35. Tag `v0.8.0` | | Annotated, on `99d2260`. The tag run published the release with a provenance attestation, deployed the site, and built the Store MSIX. |
 | 36. Store listing and publication record (0.8.0) | this pull request | `store/`, `docs/VALIDATION_STATUS.md` and the site's QA paragraph. |
 | 37. Linux and macOS CI for portable crates | [#69](https://github.com/abooodbah/leanrows/pull/69) | `.github/workflows/portable.yml` on `ubuntu-24.04` and `macos-15`: 298 passed, 2 ignored, release build, non-Windows stub smoke check, strict Clippy clean. |
+| 38. Linux preview (0.9.0) | #74 to #80, #82, #84, #86 to #91, #99 to #101, #104, #109, #114 to #118 | The GTK 4 window on the shared worker, the `.deb` and the AppImage, and their release wiring. |
+| 39. macOS preview (0.9.0) | #93 to #97, #102, #103, #105 to #107, #110, #111, #113 | The AppKit app and its ad-hoc signed universal ZIP, and its release wiring. |
+| 40. Sheet keys (0.9.0) | [#112](https://github.com/abooodbah/leanrows/pull/112) | Alt+Page Down and Alt+Page Up on Windows and Linux; Option-Right and Option-Left on macOS (#113). |
+| 41. Third-party notices (0.9.0) | [#119](https://github.com/abooodbah/leanrows/pull/119), [#120](https://github.com/abooodbah/leanrows/pull/120) | `THIRD_PARTY_NOTICES.md` in every package; the AppImage runtime's notices and source. |
+| 42. Release re-runs | [#121](https://github.com/abooodbah/leanrows/pull/121) | `--clobber` on the Linux and macOS uploads; 30 s for the AppImage unmount. |
+| 43. Version 0.9.0 | this pull request | `docs/releases/v0.9.0.md`. Supersedes #98 (the macOS README and site text). |
 
 ## In progress
 
@@ -127,7 +133,7 @@ measured the same way.
 
 ## Remaining
 
-For 0.8.0: Store certification, and the moderation of winget pull request microsoft/winget-pkgs#494486 and of Chocolatey 0.8.0. Scoop is done.
+For 0.9.0: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.9.0`, and record the published release in `docs/VALIDATION_STATUS.md`. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, and the macOS preview on a real Mac.
 
 ## Known gaps
 

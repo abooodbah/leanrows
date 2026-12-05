@@ -29,6 +29,10 @@ It is strictly read-only, so it cannot alter the file it is inspecting. There is
 no telemetry, and LeanRows makes no network request unless you turn on the
 update check in Settings. The Microsoft Store edition has no update check.
 
+LeanRows 0.9.0 also comes as previews for Linux (a `.deb` and an AppImage) and
+for macOS (a universal ZIP), attached to the same release. See
+[Linux (preview)](#linux-preview) and [macOS (preview)](#macos-preview).
+
 ## Install
 
 Download the portable ZIP from the
@@ -88,6 +92,109 @@ choco upgrade leanrows -y
 A new version reaches Chocolatey once its moderators have approved the package,
 which can take a few days after the GitHub release.
 
+### Linux (preview)
+
+A preview for Linux on x86-64 is attached to the
+[latest release](https://github.com/abooodbah/leanrows/releases/latest) in two
+forms. Both use GTK 4 from your system and need GTK 4.12 or newer and the GNU
+C library 2.34 or newer.
+
+- `LeanRows-v<version>-linux-x86_64-preview.deb`, for Ubuntu 24.04 and other
+  Debian-based systems. It asks for GTK 4 and glib-networking (the update
+  check uses it for HTTPS).
+
+  ```sh
+  sha256sum -c LeanRows-v<version>-linux-x86_64-preview.deb.sha256
+  sudo apt install ./LeanRows-v<version>-linux-x86_64-preview.deb
+  ```
+
+  Remove it with `sudo apt purge leanrows`.
+- `LeanRows-v<version>-linux-x86_64-preview.AppImage`, for other
+  distributions:
+
+  ```sh
+  sha256sum -c LeanRows-v<version>-linux-x86_64-preview.AppImage.sha256
+  chmod +x LeanRows-v<version>-linux-x86_64-preview.AppImage
+  ./LeanRows-v<version>-linux-x86_64-preview.AppImage
+  ```
+
+  When GTK 4 or the C library is missing or too old, it says which packages
+  to install for Ubuntu and Debian, Fedora, Arch Linux and openSUSE. Where
+  FUSE is not available, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+The window has tabs, find, go to row, copy, zoom, column sorting, hidden
+columns, the separator, encoding and sheet menus, the five themes, English,
+Simplified Chinese and Japanese, keyboard access, names for screen readers,
+and the optional update check, off by default. It runs on X11 and Wayland. File
+managers offer it for CSV, TSV and JSON Lines files; `.xlsx` workbooks open
+from its Open dialog.
+
+It is a preview: its tests run in CI under X11 and headless Wayland
+compositors, and the packages are installed and run in clean Ubuntu 24.04,
+Fedora 45 and Arch Linux containers, but it has not been checked on a real
+GNOME or KDE desktop or with the Orca screen reader. It keeps its settings in
+`~/.config/leanrows/settings.ini` and search and sort scratch data in
+`~/.cache/leanrows` (or under `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME`). To
+remove them:
+
+```sh
+rm -rf ~/.config/leanrows ~/.cache/leanrows
+```
+
+### macOS (preview)
+
+A preview of LeanRows for macOS is attached to the
+[latest release](https://github.com/abooodbah/leanrows/releases/latest) as
+`LeanRows-v<version>-macos-universal-preview.zip`. It is built for macOS 11 or
+later, on Apple silicon and Intel Macs. Its tests run on macOS 15 on Apple
+silicon, with the Intel build under Rosetta. It opens the same files as the
+Windows app, with tabs, sorting, find with Match case, go to row, hidden
+columns, the separator, encoding and sheet choices, zoom, five themes,
+English, Simplified Chinese and Japanese, and VoiceOver.
+
+It is a preview: the app is signed ad hoc, not with an Apple Developer ID, and
+it is not notarized, and it has not yet been checked on a real Mac. If you try
+it, please tell us how it went in an
+[issue](https://github.com/abooodbah/leanrows/issues/new/choose).
+
+To install it:
+
+1. Download the ZIP and its `.sha256` file from the release, and check the ZIP:
+
+   ```sh
+   shasum -a 256 -c LeanRows-v<version>-macos-universal-preview.sha256
+   ```
+
+2. Open the ZIP and move `LeanRows.app` to your Applications folder.
+3. Open LeanRows. macOS says it cannot check the app for malicious software,
+   because the app is not notarized. Click **Done**.
+4. Open **System Settings**, then **Privacy & Security**. Below Security, next
+   to the message about LeanRows, click **Open Anyway**, then confirm with your
+   password or Touch ID.
+5. Open LeanRows again and click **Open**. macOS remembers the choice.
+
+On macOS 11 and 12, the same button is in **System Preferences**, **Security &
+Privacy**, **General**. On macOS 14 and earlier, Control-clicking the app and
+choosing **Open** also works. You do not need to turn off Gatekeeper for the
+whole system.
+
+The release attests the ZIP's build. With the GitHub CLI you can check that
+your download was built from this repository by its release workflow:
+
+```sh
+gh attestation verify LeanRows-v<version>-macos-universal-preview.zip --repo abooodbah/leanrows
+```
+
+The macOS app never connects to the network: it has no update check. It saves
+its settings with macOS's user defaults (`io.github.abooodbah.LeanRows`) and
+keeps search and sort scratch data in `~/Library/Caches/LeanRows`. To remove
+everything, delete `LeanRows.app`, then run:
+
+```sh
+defaults delete io.github.abooodbah.LeanRows
+rm -rf ~/Library/Caches/LeanRows
+```
+
 ### Android (closed test)
 
 LeanRows for Android is in a closed test on Google Play before its public release.
@@ -145,19 +252,32 @@ local files easier to inspect without changing them.
 
 ## Download
 
-The official package is attached to the
+The official Windows package is attached to the
 [GitHub release](https://github.com/abooodbah/leanrows/releases/latest) as:
 
 ```text
-LeanRows-v0.8.0-windows-x64-unsigned.zip
-LeanRows-v0.8.0-windows-x64-unsigned.sha256
+LeanRows-v0.9.0-windows-x64-unsigned.zip
+LeanRows-v0.9.0-windows-x64-unsigned.sha256
 ```
 
-LeanRows 0.8 is not Authenticode-signed. Windows may therefore show a security
+The same release carries the previews for Linux and macOS, each with its
+`.sha256` file (see [Linux (preview)](#linux-preview) and
+[macOS (preview)](#macos-preview)):
+
+```text
+LeanRows-v0.9.0-linux-x86_64-preview.deb
+LeanRows-v0.9.0-linux-x86_64-preview.AppImage
+LeanRows-v0.9.0-macos-universal-preview.zip
+```
+
+The `runtime-source-*` files in the release are the source of the runtime the
+AppImage is built with.
+
+LeanRows 0.9 is not Authenticode-signed. Windows may therefore show a security
 warning. Verify the downloaded ZIP before running it:
 
 ```powershell
-Get-FileHash .\LeanRows-v0.8.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-FileHash .\LeanRows-v0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
 ```
 
 The result must match the value in the accompanying `.sha256` file from the
@@ -246,7 +366,7 @@ at the start of a text file is skipped: it is not shown in the first cell,
 and a quote right after it opens the first field. Long records, fields, and
 display strings use bounded previews and are marked when truncated.
 
-LeanRows 0.8 deliberately excludes editing, saving, export, filtering,
+LeanRows 0.9 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
 tail/follow mode, plug-ins, scripts, and arbitrary JSON documents.
 
@@ -387,7 +507,7 @@ Find compares raw bytes: the query is written in the file's encoding, UTF-8
 or Windows-1252, and matched against the file's bytes. When a Windows-1252
 file has no byte for a character of the query, Find says so and does not
 search. Its optional case-insensitive mode folds ASCII letters only; non-ASCII
-bytes remain exact. Regular expressions are not supported in 0.8.
+bytes remain exact. Regular expressions are not supported in 0.9.
 
 The interface provides five themes, the same as LeanMark: System, Light, Dark,
 Dim, and Dusk. Dim and Dusk are softer dark themes. System follows the active
@@ -442,6 +562,7 @@ cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
 - [Architecture](docs/ARCHITECTURE.md)
 - [Acceptance and assurance](docs/ACCEPTANCE.md)
 - [Validation status](docs/VALIDATION_STATUS.md)
+- [LeanRows 0.9.0 release notes](docs/releases/v0.9.0.md)
 - [LeanRows 0.8.0 release notes](docs/releases/v0.8.0.md)
 - [LeanRows 0.7.0 release notes](docs/releases/v0.7.0.md)
 - [LeanRows 0.6.1 release notes](docs/releases/v0.6.1.md)
