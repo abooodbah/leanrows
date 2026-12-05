@@ -187,17 +187,25 @@ smoke() { # LABEL [ENVIRONMENT...]
     printf '%s\n' "$line" | grep -q "\"source_bytes\":$(stat -c %s "$fixture")[,}]" ||
       fail "source_bytes is not the size of $fixture ($label): $line"
   done
-  # The runtime unmounts just after LeanRows exits; allow it 3 seconds.
-  for ((wait = 0; wait < 30; wait++)); do
+  # The runtime unmounts just after LeanRows exits: within 8 ms in each of 216
+  # timed runs on these three images. One run in CI still had the mount after
+  # 3 seconds, so allow 30 and print how long it took.
+  start=$(date +%s%N)
+  for ((wait = 0; wait < 300; wait++)); do
     grep -qs ' /tmp/.mount_' /proc/mounts || pgrep -f 'usr/bin/leanrows' > /dev/null || break
     sleep 0.1
   done
-  if grep -qs ' /tmp/.mount_' /proc/mounts; then fail "the AppImage left its mount behind ($label)"; fi
+  waited=$(( ($(date +%s%N) - start) / 1000000 ))
+  if grep -qs ' /tmp/.mount_' /proc/mounts; then
+    grep ' /tmp/.mount_' /proc/mounts >&2
+    pgrep -af 'AppImage|usr/bin/leanrows' >&2 || true
+    fail "the AppImage left its mount behind after $waited ms ($label)"
+  fi
   if pgrep -f 'usr/bin/leanrows' > /dev/null; then
     pgrep -af 'usr/bin/leanrows' >&2
-    fail "LeanRows is still running ($label)"
+    fail "LeanRows is still running after $waited ms ($label)"
   fi
-  echo "smoke passed: $label"
+  echo "smoke passed: $label (unmounted after $waited ms)"
 }
 
 fake=$(fake_gtk "$(encode "$gtk_floor")" real)

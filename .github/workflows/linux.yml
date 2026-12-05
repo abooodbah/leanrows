@@ -340,5 +340,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" \
+          gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" --clobber \
             artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256 artifacts/runtime-source-*
