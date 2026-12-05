@@ -24,6 +24,10 @@ for (const required of [
   "assets/leanrows-20m-rows.webp",
   "assets/social-preview.png",
   "open-csv-too-large-for-excel/index.html",
+  "one-row-too-many/index.html",
+  "one-row-too-many/sample.mjs",
+  "for-it/index.html",
+  "assets/leanrows-macos.png",
 ]) {
   try {
     const entry = await stat(resolve(siteRoot, required));
@@ -325,33 +329,205 @@ requireMatch(
   "sitemap.xml must list the open-csv-too-large-for-excel task page",
 );
 
-// The task page is plain HTML beside index.html; check its own basics and local references.
-const taskDir = resolve(siteRoot, "open-csv-too-large-for-excel");
-const taskHtml = await readFile(resolve(taskDir, "index.html"), "utf8").catch(() => "");
-requireMatch(taskHtml, /^<!doctype html>/i, "the task page must start with an HTML5 doctype");
-requireMatch(
-  taskHtml,
-  /<link rel="canonical" href="https:\/\/abooodbah\.github\.io\/leanrows\/open-csv-too-large-for-excel\/">/,
-  "the task page must declare its canonical URL",
-);
-requireMatch(taskHtml, /<meta\s+name="description"/i, "the task page needs a meta description");
-if ((taskHtml.match(/<h1\b/gi) ?? []).length !== 1) failures.push("the task page must have exactly one h1");
-for (const match of taskHtml.matchAll(/(?:href|src)="([^"#]+)"/g)) {
-  const value = match[1];
-  if (/^(?:https?:|mailto:|data:)/i.test(value)) continue;
-  let localPath = resolve(taskDir, value.split(/[?#]/, 1)[0]);
-  if (value.endsWith("/")) localPath = resolve(localPath, "index.html");
-  if (!localPath.startsWith(siteRoot)) {
-    failures.push(`task page reference escapes site/: ${value}`);
-    continue;
+for (const page of ["one-row-too-many", "for-it"]) {
+  requireMatch(
+    sitemap,
+    new RegExp(`<loc>https://abooodbah\\.github\\.io/leanrows/${page}/</loc>`),
+    `sitemap.xml must list the ${page} page`,
+  );
+  requireMatch(html, new RegExp(`href="${page}/"`), `the page must link the ${page} page`);
+}
+
+// The pages beside index.html are plain HTML; check their own basics, local
+// references and the hosts they link.
+const pageHosts = {
+  "open-csv-too-large-for-excel": [],
+  // The sources the truncation explanation cites. Plain links; nothing loads from them.
+  "one-row-too-many": ["https://www.theregister.com", "https://learn.microsoft.com", "https://support.microsoft.com"],
+  // The Store listing, the winget manifests and the GitHub CLI manual. Plain links.
+  "for-it": ["https://apps.microsoft.com", "https://cli.github.com", "https://community.chocolatey.org"],
+};
+const subpages = {};
+for (const [page, extraHosts] of Object.entries(pageHosts)) {
+  const taskDir = resolve(siteRoot, page);
+  const taskHtml = await readFile(resolve(taskDir, "index.html"), "utf8").catch(() => "");
+  subpages[page] = taskHtml;
+  requireMatch(taskHtml, /^<!doctype html>/i, `${page}: the page must start with an HTML5 doctype`);
+  requireMatch(
+    taskHtml,
+    new RegExp(`<link rel="canonical" href="https://abooodbah\\.github\\.io/leanrows/${page}/">`),
+    `${page}: the page must declare its canonical URL`,
+  );
+  requireMatch(taskHtml, /<meta\s+name="description"/i, `${page}: the page needs a meta description`);
+  if ((taskHtml.match(/<h1\b/gi) ?? []).length !== 1) failures.push(`${page}: the page must have exactly one h1`);
+  for (const match of taskHtml.matchAll(/(?:href|src)="([^"#]+)"/g)) {
+    const value = match[1];
+    if (/^(?:https?:|mailto:|data:)/i.test(value)) continue;
+    let localPath = resolve(taskDir, value.split(/[?#]/, 1)[0]);
+    if (value.endsWith("/")) localPath = resolve(localPath, "index.html");
+    if (!localPath.startsWith(siteRoot)) {
+      failures.push(`${page}: reference escapes site/: ${value}`);
+      continue;
+    }
+    try {
+      const entry = await stat(localPath);
+      if (!entry.isFile()) failures.push(`${page}: reference is not a file: ${value}`);
+    } catch {
+      failures.push(`${page}: missing local reference: ${value}`);
+    }
   }
-  try {
-    const entry = await stat(localPath);
-    if (!entry.isFile()) failures.push(`task page reference is not a file: ${value}`);
-  } catch {
-    failures.push(`task page has a missing local reference: ${value}`);
+  const allowed = new Set(["https://github.com", "https://abooodbah.github.io", ...extraHosts]);
+  for (const match of taskHtml.matchAll(/(?:href|src)="(https?:\/\/[^"/]+)/g)) {
+    if (!allowed.has(match[1])) failures.push(`${page}: unexpected external host: ${match[1]}`);
   }
 }
+
+// Download sizes next to the download buttons, from the v0.9.0 release
+// assets (gh release view v0.9.0 --json assets). Decimal units: below
+// 1,000,000 bytes in whole KB, otherwise in MB to one decimal place.
+const releaseAssetBytes = {
+  "Windows ZIP": 645569, // LeanRows-v0.9.0-windows-x64-unsigned.zip
+  "Linux .deb": 753640, // LeanRows-v0.9.0-linux-x86_64-preview.deb
+  "Linux AppImage": 1858040, // LeanRows-v0.9.0-linux-x86_64-preview.AppImage
+  "macOS ZIP": 1345032, // LeanRows-v0.9.0-macos-universal-preview.zip
+};
+function downloadSize(bytes) {
+  return bytes < 1000000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1000000).toFixed(1)} MB`;
+}
+for (const [label, bytes] of Object.entries(releaseAssetBytes)) {
+  const size = downloadSize(bytes);
+  requireMatch(
+    html,
+    new RegExp(`<p class="download-size">[^<]*${label.replace(".", "\\.")}, ${size}[^<]*\\(v0\\.9\\.0\\)</p>`),
+    `a download button must show the ${label} size: ${label}, ${size} (v0.9.0)`,
+  );
+}
+
+// The macOS window capture: the macOS job of the v0.9.0 tag run
+// (macos.yml run 47486534916, artifact leanrows-macos-capture), unchanged.
+try {
+  const capture = await readFile(resolve(siteRoot, "assets/leanrows-macos.png"));
+  const expectedBytes = 171848;
+  const expectedSha256 = "e270751766702304503a5647a76548920aeeb44f12fbc4b443de63041e50318e";
+  if (capture.readUInt32BE(16) !== 1024 || capture.readUInt32BE(20) !== 768) {
+    failures.push("assets/leanrows-macos.png must remain the 1024x768 runner capture");
+  }
+  if (capture.length !== expectedBytes) {
+    failures.push(`assets/leanrows-macos.png must remain ${expectedBytes} bytes; found ${capture.length}`);
+  }
+  const sha256 = createHash("sha256").update(capture).digest("hex");
+  if (sha256 !== expectedSha256) {
+    failures.push(`assets/leanrows-macos.png SHA-256 must remain ${expectedSha256}; found ${sha256}`);
+  }
+} catch {
+  // Reported above as a missing required file.
+}
+requireMatch(
+  html,
+  /<section class="section evidence-section" id="macos"[\s\S]*?src="assets\/leanrows-macos\.png"[\s\S]*?<\/section>/,
+  "the macOS section must show the macOS capture",
+);
+
+// The "one row too many" sample. The page, scripts/make-one-row-too-many.mjs
+// and this check share site/one-row-too-many/sample.mjs; regenerate the file
+// here and hold the page to its line count, byte count and SHA-256.
+const sampleHtml = subpages["one-row-too-many"] ?? "";
+const expectedSample = {
+  lines: 1048577,
+  bytes: 30283718,
+  sha256: "8cc1f3a8fb2fc9ca32a91265215ed6a0e8ab040120ba2f502645ff4928461c05",
+};
+try {
+  const sample = await import(new URL("./one-row-too-many/sample.mjs", import.meta.url));
+  const hash = createHash("sha256");
+  let bytes = 0;
+  let lines = 0;
+  for (const text of sample.chunks()) {
+    const data = Buffer.from(text, "ascii");
+    if (data.toString("ascii") !== text) failures.push("the sample must be ASCII only");
+    hash.update(data);
+    bytes += data.length;
+    for (const byte of data) if (byte === 0x0a) lines += 1;
+  }
+  const sha256 = hash.digest("hex");
+  if (lines !== expectedSample.lines) failures.push(`the sample must have ${expectedSample.lines} lines; it has ${lines}`);
+  if (bytes !== expectedSample.bytes) failures.push(`the sample must be ${expectedSample.bytes} bytes; it is ${bytes}`);
+  if (sha256 !== expectedSample.sha256) {
+    failures.push(`the sample SHA-256 must be ${expectedSample.sha256}; it is ${sha256}`);
+  }
+  if (sample.ROW_COUNT !== sample.EXCEL_ROW_LIMIT + 1 || sample.EXCEL_ROW_LIMIT !== 1048576) {
+    failures.push("the sample must be exactly one row longer than Excel's 1,048,576-row worksheet");
+  }
+} catch (error) {
+  failures.push(`the sample module could not be run: ${error.message}`);
+}
+requireMatch(
+  sampleHtml,
+  new RegExp(`<code id="expected-sha256">${expectedSample.sha256}</code>`),
+  "the sample page must show the sample's SHA-256",
+);
+requireMatch(sampleHtml, /30,283,718 bytes/, "the sample page must give the sample's exact size");
+requireMatch(sampleHtml, /1,048,577 lines/, "the sample page must give the sample's exact line count");
+requireMatch(sampleHtml, /no header line/i, "the sample page must say the sample has no header line");
+requireMatch(sampleHtml, /<script type="module" src="generate\.mjs"><\/script>/, "the sample page must load its generator");
+requireMatch(sampleHtml, /node scripts\/make-one-row-too-many\.mjs/, "the sample page must give the command that reproduces the file");
+requireMatch(sampleHtml, /15,841/, "the sample page must give the PHE figure from its source");
+requireMatch(sampleHtml, /65,536/, "the sample page must give the .xls row limit");
+requireMatch(
+  sampleHtml,
+  /href="https:\/\/www\.theregister\.com\/2020\/10\/05\/excel_england_coronavirus_contact_error\/"/,
+  "the sample page must cite its source for the October 2020 case",
+);
+requireMatch(sampleHtml, /File not loaded completely/, "the sample page must quote Excel's older message");
+requireMatch(sampleHtml, /This data set is too large for the Excel grid/, "the sample page must quote Excel's current message");
+requireMatch(
+  sampleHtml,
+  /ready for input after 68 ms, at a peak working set of 16\.5 MiB/,
+  "the sample page must quote the 0.9.0 release notes' measured Windows line",
+);
+for (const file of ["one-row-too-many/index.html", "one-row-too-many/sample.mjs", "one-row-too-many/generate.mjs"]) {
+  const text = await readFile(resolve(siteRoot, file), "utf8").catch(() => "");
+  if (file.endsWith("generate.mjs") && text === "") failures.push(`missing required site file: ${file}`);
+  for (const call of ["fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import("]) {
+    if (text.includes(call)) failures.push(`${file} must make no network request; found ${call}`);
+  }
+}
+
+// The For IT page: the facts an administrator asks for, each traced in the PR
+// that added it to the code or docs.
+const itHtml = subpages["for-it"] ?? "";
+for (const [pattern, message] of [
+  [/<code>winget install abooodbah\.LeanRows<\/code>/, "the winget id"],
+  [/9NMV8GKJXSN0/, "the Microsoft Store id"],
+  [/LeanAppsStudio\.LeanRows/, "the Store package name"],
+  [/CN=458105B3-C316-480B-BF11-629FB6061AE2/, "the Store package publisher"],
+  [/gh attestation verify/, "the attestation check"],
+  [/\.sha256/, "the checksum files"],
+  [/HKCU\\Software\\LeanRows/, "the Windows settings key"],
+  [/%LOCALAPPDATA%\\LeanRows/, "the Windows scratch folder"],
+  [/api\.github\.com/, "the update check's only host"],
+  [/off by default/, "that the update check is off by default"],
+  [/install\.ps1 -ValidateOnly/, "the installer's validate-only mode"],
+  [/uninstall\.ps1/, "the uninstaller"],
+  [/~\/\.config\/leanrows\/settings\.ini/, "the Linux settings file"],
+  [/~\/\.cache\/leanrows/, "the Linux scratch folder"],
+  [/io\.github\.abooodbah\.LeanRows/, "the macOS settings domain"],
+  [/~\/Library\/Caches\/LeanRows/, "the macOS scratch folder"],
+  [/macOS app makes no network request/, "that the macOS app makes no network request"],
+]) {
+  requireMatch(itHtml, pattern, `the For IT page must give ${message}`);
+}
+
+// The README heading starts with the problem and names the three systems.
+const readme = await readFile(resolve(siteRoot, "..", "README.md"), "utf8").catch(() => "");
+requireMatch(
+  readme,
+  /^# Open CSV files too big for Excel, on Windows, Linux and macOS\r?\n/,
+  "README.md must start with the problem and name Windows, Linux and macOS",
+);
+requireMatch(readme, /Linux 和 macOS/, "the README's Chinese section must name Linux and macOS");
+requireMatch(readme, /Linux と macOS/, "the README's Japanese section must name Linux and macOS");
+requireMatch(readme, /site\/assets\/leanrows-macos\.png/, "the README must show the macOS capture");
 
 const primaryCount = (html.match(/class="primary-action"/g) ?? []).length;
 if (primaryCount !== 1) {
