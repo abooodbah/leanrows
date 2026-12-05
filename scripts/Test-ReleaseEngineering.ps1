@@ -831,6 +831,17 @@ function Test-WorkflowContract {
             '.*?gh release view.*?gh release upload') `
         -Message 'The Linux release job must check the files, attest the .deb and the AppImage, wait for the release, then upload.'
 
+    # The Linux and macOS release jobs replace files already attached, so a
+    # re-run after an upload that stopped part way does not fail on them.
+    foreach ($file in @('linux.yml', 'macos.yml')) {
+        $text = [System.IO.File]::ReadAllText((Join-Path $repositoryRoot ".github/workflows/$file"))
+        $uploads = [regex]::Matches($text, '(?m)^\s*gh release upload .*$')
+        Assert-True -Condition ($uploads.Count -eq 1) `
+            -Message "$file must have one gh release upload, not $($uploads.Count)."
+        Assert-True -Condition ($uploads[0].Value -match ' --clobber( |$)') `
+            -Message "$file uploads to the release without --clobber, so a re-run after a partial upload fails."
+    }
+
     $shellSmokeStep = [regex]::Match(
         $workflow,
         '(?ms)^[ ]{6}- name: Smoke-test native control creation\r?\n(?<body>.*?)(?=^[ ]{6}- name:|\z)'
