@@ -61,6 +61,24 @@ requireMatch(html, /href="https:\/\/abooodbah\.github\.io\/leandoc\/"/i, "the pa
 requireMatch(html, /href="https:\/\/abooodbah\.github\.io\/"/, "the page must link the Lean Apps hub");
 requireMatch(
   html,
+  /<section class="section evidence-section" id="linux" aria-labelledby="linux-title">/,
+  "the Linux (preview) section is required",
+);
+requireMatch(html, /Linux \(preview\)/, "the Linux section must say the build is a preview");
+requireMatch(html, /-linux-x86_64-preview\.deb/, "the Linux section must name the .deb");
+requireMatch(html, /-linux-x86_64-preview\.AppImage/, "the Linux section must name the AppImage");
+requireMatch(html, /GTK 4\.12 or\s+newer/, "the Linux section must give the GTK floor");
+requireMatch(
+  html,
+  /<section class="section evidence-section" id="macos" aria-labelledby="macos-title">/,
+  "the macOS (preview) section is required",
+);
+requireMatch(html, /macOS \(preview\)/, "the macOS section must say the build is a preview");
+requireMatch(html, /-macos-universal-preview\.zip/, "the macOS section must name the universal ZIP");
+requireMatch(html, /Open Anyway/, "the macOS section must explain Gatekeeper's Open Anyway");
+requireMatch(html, /Privacy &amp; Security/, "the macOS section must say where Open Anyway is");
+requireMatch(
+  html,
   /<meta\s+name="description"[^>]*Excel \.xlsx/i,
   "the page description must say that LeanRows opens Excel .xlsx workbooks",
 );
@@ -74,8 +92,8 @@ requireMatch(html, /src="assets\/leanrows-app\.png"/i, "the real application cap
 requireMatch(html, /synthetic data/i, "the application capture must be identified as synthetic data");
 requireMatch(
   html,
-  /LeanRows v0.8.0 keeps the virtual owner-data grid/i,
-  "the current interface description must identify v0.8.0 and its owner-data grid",
+  /LeanRows v0.9.0 keeps the virtual owner-data grid/i,
+  "the current interface description must identify v0.9.0 and its owner-data grid",
 );
 requireMatch(
   html,
@@ -220,7 +238,7 @@ if (structuredDataMatch) {
     if (structuredData["@type"] !== "SoftwareApplication") {
       failures.push("JSON-LD must describe a SoftwareApplication");
     }
-    if (structuredData.name !== "LeanRows" || structuredData.softwareVersion !== "0.8.0") {
+    if (structuredData.name !== "LeanRows" || structuredData.softwareVersion !== "0.9.0") {
       failures.push("JSON-LD name and release version must match the product");
     }
     if ("codeRepository" in structuredData) {

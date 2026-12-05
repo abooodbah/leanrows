@@ -410,21 +410,21 @@ dependencies = [
 
 [[package]]
 name = "leanrows-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "leanrows-win32",
 ]
 
 [[package]]
 name = "leanrows-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "miniz_oxide",
 ]
 
 [[package]]
 name = "leanrows-gtk"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "gtk4",
  "leanrows-core",
@@ -434,14 +434,14 @@ dependencies = [
 
 [[package]]
 name = "leanrows-linux-bootstrap"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "leanrows-macos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "dispatch2",
  "leanrows-core",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "leanrows-shell"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "leanrows-core",
  "leanrows-linux-bootstrap",
@@ -465,14 +465,14 @@ dependencies = [
 
 [[package]]
 name = "leanrows-spike"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "leanrows-core",
 ]
 
 [[package]]
 name = "leanrows-win32"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "leanrows-core",
  "leanrows-shell",

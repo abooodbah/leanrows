@@ -36,8 +36,8 @@
         "description": "A free, read-only Windows viewer for large CSV, TSV, JSONL, NDJSON, log, and text files and Excel .xlsx workbooks, including CSV files too big for Excel.",
         "url": "https://abooodbah.github.io/leanrows/",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Windows 10 and Windows 11 (x64)",
-        "softwareVersion": "0.8.0",
+        "operatingSystem": "Windows 10 and Windows 11 (x64); Linux x86-64 and macOS 11 or later (previews)",
+        "softwareVersion": "0.9.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -118,8 +118,10 @@
                 <span aria-hidden="true">→</span>
               </a>
               <p id="release-note">
-                v0.8.0 is an unsigned Windows x64 ZIP. Verify the accompanying
-                <code>.sha256</code> file before running it.
+                v0.9.0 is an unsigned Windows x64 ZIP. Verify the accompanying
+                <code>.sha256</code> file before running it. The same release has
+                previews for <a href="#linux">Linux</a> (a <code>.deb</code> and an
+                AppImage) and <a href="#macos">macOS</a> (a universal ZIP).
                 LeanRows is also in the
                 <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0">Microsoft Store</a>, signed by Microsoft.
               </p>
@@ -219,7 +221,7 @@
               <h2 id="capture-title">Full rows. A calmer frame.</h2>
             </div>
             <p>
-              LeanRows v0.8.0 keeps the virtual owner-data grid below a responsive
+              LeanRows v0.9.0 keeps the virtual owner-data grid below a responsive
               top bar with file context, inline search, and direct actions. Files open
               as tabs in one window, and a later launch hands its file to the window
               that is already running. The theme button cycles through System, Light,
@@ -434,7 +436,7 @@
       <section class="release-note-section" aria-labelledby="release-warning-title">
         <div class="shell release-note-grid">
           <div>
-            <p class="eyebrow">Before installing v0.8.0</p>
+            <p class="eyebrow">Before installing v0.9.0</p>
             <h2 id="release-warning-title">The Windows build is intentionally unsigned.</h2>
           </div>
           <div>
@@ -443,7 +445,7 @@
               matching SHA-256 sidecar from the same GitHub Release, then compare the
               published value before running or installing LeanRows.
             </p>
-            <pre aria-label="PowerShell checksum verification command"><code>Get-FileHash .\LeanRows-v0.8.0-windows-x64-unsigned.zip -Algorithm SHA256</code></pre>
+            <pre aria-label="PowerShell checksum verification command"><code>Get-FileHash .\LeanRows-v0.9.0-windows-x64-unsigned.zip -Algorithm SHA256</code></pre>
             <p>
               LeanRows is also in the winget community repository. winget installs
               the portable ZIP from the GitHub Release after checking its SHA-256
@@ -502,7 +504,7 @@ scoop install lean/leanrows</code></pre>
             </div>
             <div class="faq-item">
               <h3>Do I need to install anything?</h3>
-              <p>No. Extract the portable ZIP and run its single executable (1,319,424 bytes in v0.8.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
+              <p>No. Extract the portable ZIP and run its single executable (1,351,680 bytes in v0.9.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
             </div>
             <div class="faq-item">
               <h3>Can I search and jump to a row?</h3>
@@ -514,7 +516,7 @@ scoop install lean/leanrows</code></pre>
             </div>
             <div class="faq-item">
               <h3>Is there a Mac or Linux version?</h3>
-              <p>Not today. LeanRows runs on Windows 10 and Windows 11, x64.</p>
+              <p>Yes, as previews. The release that has the Windows ZIP also has a <code>.deb</code> and an AppImage for Linux on x86-64, which need GTK 4.12 or newer, and a universal ZIP for macOS 11 or later on Apple silicon and Intel Macs. See <a href="#linux">Linux</a> and <a href="#macos">macOS</a> above.</p>
             </div>
           </div>
         </div>
@@ -544,6 +546,74 @@ scoop install lean/leanrows</code></pre>
             tap Become a tester, and install the app from Google Play. If the
             page says the app is not available yet, Google is still reviewing
             the test; try again a day later.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section evidence-section" id="linux" aria-labelledby="linux-title">
+        <div class="shell evidence-grid">
+          <div>
+            <p class="eyebrow">Linux (preview)</p>
+            <h2 id="linux-title">Try the preview for Linux.</h2>
+          </div>
+          <div class="evidence-copy">
+            <p>
+              A preview of LeanRows for Linux on x86-64 is attached to the latest
+              release as <code>LeanRows-v&lt;version&gt;-linux-x86_64-preview.deb</code>,
+              for Ubuntu 24.04 or newer, and as
+              <code>LeanRows-v&lt;version&gt;-linux-x86_64-preview.AppImage</code>, for other
+              distributions. Both use GTK 4 from your system and need GTK 4.12 or
+              newer and the GNU C library 2.34 or newer. The window has tabs, sorting,
+              find, go to row, hidden columns, zoom, five themes, three languages and
+              screen reader names, on X11 and Wayland.
+            </p>
+            <div class="release-action linux-download">
+              <a class="primary-action linux-action" href="https://github.com/abooodbah/leanrows/releases/latest">
+                Download the preview
+                <span aria-hidden="true">&rarr;</span>
+              </a>
+            </div>
+            <p>
+              Install the <code>.deb</code> with
+              <code>sudo apt install ./LeanRows-v&lt;version&gt;-linux-x86_64-preview.deb</code>,
+              or make the AppImage executable and run it. It has been tested in CI and
+              in clean Ubuntu, Fedora and Arch Linux containers, not yet on a real
+              GNOME or KDE desktop.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section evidence-section" id="macos" aria-labelledby="macos-title">
+        <div class="shell evidence-grid">
+          <div>
+            <p class="eyebrow">macOS (preview)</p>
+            <h2 id="macos-title">Try the preview for macOS.</h2>
+          </div>
+          <div class="evidence-copy">
+            <p>
+              A preview of LeanRows for macOS is attached to the latest release
+              as <code>LeanRows-v&lt;version&gt;-macos-universal-preview.zip</code>. It is
+              built for macOS 11 or later, on Apple silicon and Intel Macs, with tabs,
+              sorting, find with Match case, hidden columns, the separator, encoding
+              and sheet choices, zoom, five themes, three languages and VoiceOver. It
+              never connects to the network.
+            </p>
+            <div class="release-action macos-download">
+              <a class="primary-action macos-action" href="https://github.com/abooodbah/leanrows/releases/latest">
+                Download the preview
+                <span aria-hidden="true">&rarr;</span>
+              </a>
+            </div>
+            <p>
+              The preview is signed ad hoc and is not notarized, so macOS asks
+              before the first launch. Open LeanRows once and click Done. Then
+              open System Settings, Privacy &amp; Security, click Open Anyway
+              next to the message about LeanRows, and confirm. The next launch
+              opens normally. It has not yet been checked on a real Mac; if you
+              try it, please
+              <a href="https://github.com/abooodbah/leanrows/issues/new/choose">tell us how it went</a>.
             </p>
           </div>
         </div>
