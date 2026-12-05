@@ -79,6 +79,11 @@ requireMatch(html, /Open Anyway/, "the macOS section must explain Gatekeeper's O
 requireMatch(html, /Privacy &amp; Security/, "the macOS section must say where Open Anyway is");
 requireMatch(
   html,
+  /brew install --cask abooodbah\/tap\/leanrows/,
+  "the macOS section must give the Homebrew cask by its full name",
+);
+requireMatch(
+  html,
   /<meta\s+name="description"[^>]*Excel \.xlsx/i,
   "the page description must say that LeanRows opens Excel .xlsx workbooks",
 );
