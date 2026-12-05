@@ -805,6 +805,13 @@ function Test-WorkflowContract {
     }
     Assert-True -Condition (-not $linuxJobs['release-set'].Contains('write')) `
         -Message 'The Linux release set job must not have write permissions.'
+    Assert-Matches -Text $linuxJobs['deb'] `
+        -Pattern ('(?s)bash scripts/fetch-runtime-sources\.sh deb ' +
+            '.*?' + [regex]::Escape('pwsh -NoProfile -File ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./deb') +
+            '.*?- name: Upload the package') `
+        -Message 'The Linux package job must fetch the runtime source into deb/, check the release set there, then upload it.'
+    # The pinned source list names at least one asset; the function asserts it.
+    [void](Get-RuntimeSourceAssets)
     foreach ($contract in @(
         $tagGate,
         'needs: release-set',
@@ -813,7 +820,7 @@ function Test-WorkflowContract {
         'attestations: write',
         'name: leanrows-linux-deb',
         'gh release view "${{ github.ref_name }}"',
-        'artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256'
+        'artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256 artifacts/runtime-source-*'
     )) {
         Assert-True -Condition $linuxJobs['github-release'].Contains($contract) `
             -Message "The Linux release job is missing: $contract"
@@ -1053,15 +1060,40 @@ function Test-ChecksumArtifact {
         -Message 'Portable ZIP does not match its SHA-256 file.'
 }
 
+# The AppImage runtime's source assets and their SHA-256, from the archive
+# and bundle lines of packaging/appimage/runtime-sources.txt.
+function Get-RuntimeSourceAssets {
+    $path = Join-Path $repositoryRoot 'packaging/appimage/runtime-sources.txt'
+    Assert-True -Condition ([System.IO.File]::Exists($path)) `
+        -Message 'packaging/appimage/runtime-sources.txt is missing.'
+    $assets = [ordered]@{}
+    foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+        $match = [regex]::Match($line, '^(archive|bundle) (?<name>runtime-source-[^ /\\]+) (?<hash>[0-9a-f]{64})( |$)')
+        if ($match.Success) {
+            $assets[$match.Groups['name'].Value] = $match.Groups['hash'].Value
+        }
+    }
+    Assert-True -Condition ($assets.Count -gt 0) `
+        -Message 'packaging/appimage/runtime-sources.txt names no runtime source asset.'
+    return $assets
+}
+
 function Test-LinuxReleaseSet {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Directory,
 
         [Parameter(Mandatory = $true)]
-        [string]$Version
+        [string]$Version,
+
+        # The runtime source assets and their SHA-256; the pinned ones by
+        # default.
+        [System.Collections.IDictionary]$Sources
     )
 
+    if ($null -eq $Sources) {
+        $Sources = Get-RuntimeSourceAssets
+    }
     $root = [System.IO.Path]::GetFullPath($Directory)
     $names = @(Get-ChildItem -LiteralPath $root -File | ForEach-Object { $_.Name })
 
@@ -1084,7 +1116,16 @@ function Test-LinuxReleaseSet {
             -Message "$($package.Key) does not match $($package.Value)."
     }
 
-    $expected = @($packages.Keys) + @($packages.Values)
+    # The AppImage runtime's corresponding source, each at its pinned digest.
+    foreach ($source in $Sources.GetEnumerator()) {
+        Assert-True -Condition ($names -ccontains $source.Key) `
+            -Message "The release is missing $($source.Key)."
+        $actualHash = (Get-FileHash -LiteralPath (Join-Path $root $source.Key) -Algorithm SHA256).Hash
+        Assert-True -Condition ($actualHash -eq $source.Value) `
+            -Message "$($source.Key) is not the pinned runtime source."
+    }
+
+    $expected = @($packages.Keys) + @($packages.Values) + @($Sources.Keys)
     $extra = @($names | Where-Object { $expected -cnotcontains $_ } | Sort-Object)
     Assert-True -Condition ($extra.Count -eq 0) `
         -Message "The release folder holds files linux.yml does not attach: $($extra -join ', ')."
@@ -1200,6 +1241,14 @@ function Test-LinuxReleaseSetCases {
     $deb = "LeanRows-v$version-linux-x86_64-preview.deb"
     $appImage = "LeanRows-v$version-linux-x86_64-preview.AppImage"
     $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) "leanrows-release-set-$([guid]::NewGuid().ToString('N'))"
+    # Stand-ins for the runtime source assets, with the digests of their
+    # stand-in contents.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $sources = [ordered]@{}
+    foreach ($source in @('runtime-source-one.tar.gz', 'runtime-source-two.tar')) {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes("contents of $source")
+        $sources[$source] = ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+    }
 
     function New-ReleaseFolder {
         param([string]$Name)
@@ -1211,13 +1260,16 @@ function Test-LinuxReleaseSetCases {
             $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText((Join-Path $folder "$package.sha256"), "$hash  $package`n")
         }
+        foreach ($source in $sources.Keys) {
+            [System.IO.File]::WriteAllText((Join-Path $folder $source), "contents of $source")
+        }
         return $folder
     }
 
     function Get-SetFailure {
         param([string]$Folder)
         try {
-            Test-LinuxReleaseSet -Directory $Folder -Version $version
+            Test-LinuxReleaseSet -Directory $Folder -Version $version -Sources $sources
             return ''
         }
         catch {
@@ -1281,6 +1333,14 @@ function Test-LinuxReleaseSetCases {
             'extra file' = @{
                 Break = { param($f) [System.IO.File]::WriteAllText((Join-Path $f 'qa-receipt.json'), '{}') }
                 Expected = 'The release folder holds files linux.yml does not attach: qa-receipt.json.'
+            }
+            'missing runtime source' = @{
+                Break = { param($f) Remove-Item -LiteralPath (Join-Path $f 'runtime-source-two.tar') }
+                Expected = 'The release is missing runtime-source-two.tar.'
+            }
+            'runtime source changed' = @{
+                Break = { param($f) [System.IO.File]::AppendAllText((Join-Path $f 'runtime-source-one.tar.gz'), 'changed') }
+                Expected = 'runtime-source-one.tar.gz is not the pinned runtime source.'
             }
         }
         foreach ($case in $cases.GetEnumerator()) {
@@ -1413,6 +1473,21 @@ function Test-WindowsBinaryMetadata {
     }
 }
 
+# The package's THIRD_PARTY_NOTICES.md is the repository's, byte for byte.
+function Assert-SameNotices {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PackageRoot
+    )
+
+    $packaged = Join-Path $PackageRoot 'THIRD_PARTY_NOTICES.md'
+    $source = Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md'
+    Assert-True -Condition ([System.IO.File]::Exists($packaged) -and [System.IO.File]::Exists($source) -and
+        (Get-FileHash -LiteralPath $packaged -Algorithm SHA256).Hash -eq
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) `
+        -Message 'The package THIRD_PARTY_NOTICES.md is not the repository THIRD_PARTY_NOTICES.md.'
+}
+
 function Test-SignedPackageContract {
     param(
         [Parameter(Mandatory = $true)]
@@ -1463,6 +1538,7 @@ function Test-SignedPackageContract {
         'leanrows.exe',
         'LICENSE.txt',
         'manifest.json',
+        'THIRD_PARTY_NOTICES.md',
         'uninstall.ps1'
     )
     $actualNames = @(
@@ -1472,6 +1548,7 @@ function Test-SignedPackageContract {
     )
     Assert-True -Condition (($actualNames -join ',') -eq (($expectedNames | Sort-Object) -join ',')) `
         -Message "Signed portable package contains an unexpected file set: $($actualNames -join ', ')"
+    Assert-SameNotices -PackageRoot $packageRoot[0].FullName
     $manifest = Get-Content -LiteralPath (Join-Path $packageRoot[0].FullName 'manifest.json') `
         -Raw | ConvertFrom-Json
     Assert-True -Condition ([string]$manifest.signing_status -eq 'signed') `
@@ -1526,6 +1603,7 @@ function Test-DeterministicPackage {
             'leanrows.exe',
             'LICENSE.txt',
             'manifest.json',
+            'THIRD_PARTY_NOTICES.md',
             'uninstall.ps1',
             'UNSIGNED.txt'
         )
@@ -1536,11 +1614,28 @@ function Test-DeterministicPackage {
         )
         Assert-True -Condition (($actualNames -join ',') -eq (($expectedNames | Sort-Object) -join ',')) `
             -Message "Portable package contains an unexpected file set: $($actualNames -join ', ')"
+        Assert-SameNotices -PackageRoot $packageRoot[0].FullName
 
         $manifest = Get-Content -LiteralPath (Join-Path $packageRoot[0].FullName 'manifest.json') `
             -Raw | ConvertFrom-Json
         Assert-True -Condition ([string]$manifest.signing_status -eq 'unsigned') `
             -Message 'Package manifest must disclose unsigned status.'
+        # uninstall.ps1 refuses an installed manifest that names a file
+        # outside its allow-list, so every file the package installs must be
+        # on it.
+        $uninstallText = [System.IO.File]::ReadAllText(
+            (Join-Path $repositoryRoot 'installer/Uninstall-LeanRows.ps1'))
+        $cleanupBlock = [regex]::Match(
+            $uninstallText,
+            '(?ms)\$allowedInstalledFiles\s*=\s*@\((?<body>.*?)\)')
+        Assert-True -Condition $cleanupBlock.Success -Message 'Uninstaller file allow-list was not found.'
+        $cleanupNames = @([regex]::Matches($cleanupBlock.Groups['body'].Value, "'(?<name>[^']+)'") |
+                ForEach-Object { $_.Groups['name'].Value })
+        $uncleaned = @($manifest.files | Where-Object { $_.install } |
+                ForEach-Object { [string]$_.name } |
+                Where-Object { $cleanupNames -notcontains $_ })
+        Assert-True -Condition ($uncleaned.Count -eq 0) `
+            -Message "The uninstaller's allow-list lacks installed files: $($uncleaned -join ', ')"
         $manifestExtensions = @($manifest.file_associations | Sort-Object)
         Assert-True -Condition (($manifestExtensions -join ',') -eq ($expectedExtensions -join ',')) `
             -Message 'Package manifest association set is not the approved set.'

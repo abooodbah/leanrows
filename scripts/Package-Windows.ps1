@@ -77,6 +77,11 @@ $sourceFiles = @(
         Name = 'LICENSE.txt'
         Source = (Join-Path $repositoryRoot 'LICENSE')
         Install = $true
+    },
+    [pscustomobject]@{
+        Name = 'THIRD_PARTY_NOTICES.md'
+        Source = (Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md')
+        Install = $true
     }
 )
 if (-not $Signed) {

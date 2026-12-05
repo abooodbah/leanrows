@@ -61,6 +61,12 @@ jobs:
       - name: Fetch locked dependencies
         run: cargo +1.97.1 fetch --locked
 
+      # THIRD_PARTY_NOTICES.md is what the pinned cargo-about writes from
+      # Cargo.lock, every crate's licence is on about.toml's list, and the
+      # AppImage runtime's notices name the runtime package-appimage.sh pins.
+      - name: The notices are current
+        run: bash scripts/check-notices.sh "$RUNNER_TEMP/notices-tools"
+
       - name: Build the release binary
         run: |
           cargo +1.97.1 build --release --locked -p leanrows-gtk
@@ -183,6 +189,15 @@ jobs:
           cat "$RUNNER_TEMP/no-floor.txt"
           grep -Fq "could not read the GTK floor from crates/leanrows-gtk/Cargo.toml" "$RUNNER_TEMP/no-floor.txt"
           test ! -e "$RUNNER_TEMP/refused-appimage/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
+
+      # The AppImage runtime's corresponding source, which the release
+      # attaches next to the AppImage.
+      - name: Fetch the AppImage runtime's source
+        run: bash scripts/fetch-runtime-sources.sh deb "$RUNNER_TEMP/runtime-sources"
+
+      # The folder the release job attaches, checked on every run.
+      - name: The package folder is the Linux release set
+        run: pwsh -NoProfile -File ./scripts/Test-ReleaseEngineering.ps1 -ReleaseDirectory ./deb
 
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -326,4 +341,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" \
-            artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256
+            artifacts/*.deb artifacts/*.deb.sha256 artifacts/*.AppImage artifacts/*.AppImage.sha256 artifacts/runtime-source-*
