@@ -16,9 +16,9 @@ previous sheet of a workbook.
 
 - Linux preview, for x86-64 with GTK 4.12 or newer and the GNU C library 2.34
   or newer:
-  - `LeanRows-v0.9.0-linux-x86_64-preview.deb` for Ubuntu 24.04 and other
-    Debian-based systems. It installs `leanrows` and asks for GTK 4 and
-    glib-networking (the update check uses it for HTTPS).
+  - `LeanRows-v0.9.0-linux-x86_64-preview.deb` for Ubuntu 24.04 or newer on
+    x86-64. It installs `leanrows` and asks for GTK 4 and glib-networking (the
+    update check uses it for HTTPS). Other distributions use the AppImage.
   - `LeanRows-v0.9.0-linux-x86_64-preview.AppImage` for other distributions.
     It uses the system's GTK 4; when GTK 4 or the C library is missing or too
     old, it says which packages to install for Ubuntu and Debian, Fedora, Arch
@@ -65,7 +65,8 @@ On GitHub Actions runners, from the runs of the 0.9.0 release pull request.
   executable is 1,351,680 bytes (0.8.0: 1,319,424 bytes). With a 250 MB CSV of
   10 million rows, LeanRows was ready for input after 68 ms (0.8.0: 67 ms), at
   a peak working set of 16.5 MiB (0.8.0: 16.5 MiB).
-- Linux: the AppImage is 1,858,040 bytes and the `.deb` 753,688 bytes. With 10
+- Linux: the AppImage is 1,858,040 bytes and the `.deb` about 750 KB (its
+  exact size varies by a few hundred bytes between builds). With 10
   million shuffled rows the first rows showed 36 ms after the program started, and the window used
   21.1 MiB (proportional set size) after the first paint; with 1 million rows
   by 64 columns, 59 ms and 22.7 MiB.

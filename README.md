@@ -99,9 +99,9 @@ A preview for Linux on x86-64 is attached to the
 forms. Both use GTK 4 from your system and need GTK 4.12 or newer and the GNU
 C library 2.34 or newer.
 
-- `LeanRows-v<version>-linux-x86_64-preview.deb`, for Ubuntu 24.04 and other
-  Debian-based systems. It asks for GTK 4 and glib-networking (the update
-  check uses it for HTTPS).
+- `LeanRows-v<version>-linux-x86_64-preview.deb`, for Ubuntu 24.04 or newer
+  on x86-64. It asks for GTK 4 and glib-networking (the update check uses it
+  for HTTPS). On other distributions, use the AppImage.
 
   ```sh
   sha256sum -c LeanRows-v<version>-linux-x86_64-preview.deb.sha256
