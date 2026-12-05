@@ -157,7 +157,17 @@ it is not notarized, and it has not yet been checked on a real Mac. If you try
 it, please tell us how it went in an
 [issue](https://github.com/abooodbah/leanrows/issues/new/choose).
 
-To install it:
+With Homebrew:
+
+```sh
+brew install --cask abooodbah/tap/leanrows
+```
+
+The app is not notarized by Apple, so macOS blocks the first launch. Open
+LeanRows once, then choose **Open Anyway** under System Settings > Privacy &
+Security. Later launches open normally.
+
+To install it from the ZIP instead:
 
 1. Download the ZIP and its `.sha256` file from the release, and check the ZIP:
 
