@@ -32,7 +32,7 @@ jobs:
       matrix:
         # main is what the images show; the latest release is measured the
         # same way so that the figures can be compared with it.
-        ref: [main, v0.8.0]
+        ref: [main, v0.9.0]
 
     steps:
       - name: Check out the capture scripts

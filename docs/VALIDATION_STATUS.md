@@ -1,10 +1,45 @@
 # Validation status
 
-**Status date:** 2026-12-01<br>
-**Scope:** LeanRows 0.8.0 published release, and the 0.7.0, 0.6.1 and 0.6.0 releases before it, Windows x64; tagged-CI,
+**Status date:** 2026-12-05<br>
+**Scope:** LeanRows 0.9.0 published release (Windows x64, with the Linux and macOS previews), and the 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
 public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
-**Current public release:** LeanRows 0.8.0
+**Current public release:** LeanRows 0.9.0
+
+## Published v0.9.0 verification
+
+LeanRows 0.9.0 is the first release with the Linux preview (`.deb` and
+AppImage) and the macOS preview ZIP next to the Windows ZIP, and adds
+Alt+Page Down and Alt+Page Up for sheets (#112), third-party notices in every
+package (#119, #120) and re-runnable release uploads (#121). It is published
+on [GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.9.0).
+
+The release is anchored to commit `f3e5fa2b41c7a6c82ec661b2972cfbae57b7fe3c`
+(the merge of #122) and tag `v0.9.0`. All four tag workflows passed:
+
+| Workflow | Run | Jobs |
+| --- | --- | --- |
+| Windows quality and release | [47486534919](https://github.com/abooodbah/leanrows/actions/runs/47486534919) | quality gates and Windows x64 package, published the release, deployed the product page |
+| Linux package | [47486534882](https://github.com/abooodbah/leanrows/actions/runs/47486534882) | `.deb` and AppImage built and checked, installed and purged in a clean `ubuntu:24.04`, AppImage run in clean `ubuntu:24.04`, `fedora:45` and `archlinux:base-20261129.0.632636`, files attested and added to the release |
+| macOS app | [47486534916](https://github.com/abooodbah/leanrows/actions/runs/47486534916) | window and grid tests on `macos-15`, universal package, ZIP attested and added to the release |
+| Microsoft Store package | [47486534892](https://github.com/abooodbah/leanrows/actions/runs/47486534892) | MSIX built from the published ZIP |
+
+| Published evidence field | v0.9.0 result |
+| --- | --- |
+| Release | [LeanRows v0.9.0](https://github.com/abooodbah/leanrows/releases/tag/v0.9.0), published 2026-12-05, not a draft or pre-release, has 17 files: the four packages below, each with a `.sha256` sidecar, the macOS `.metadata.json`, and the eight `runtime-source-*` files of the AppImage runtime. |
+| Windows package | `LeanRows-v0.9.0-windows-x64-unsigned.zip`, 645,569 bytes, SHA-256 `d523d07f3118ead35269180e7545ec3da38f8aead5ba7056a32367ebd1cd5da0`. The tag run reports `leanrows.exe` at 1,351,680 bytes. |
+| Linux packages | `LeanRows-v0.9.0-linux-x86_64-preview.deb`, 753,640 bytes, SHA-256 `2905728b5bdf7a17c3f809bdb2b6ffc5c8546e75859e024114e503b285913a2b`; `LeanRows-v0.9.0-linux-x86_64-preview.AppImage`, 1,858,040 bytes, SHA-256 `8b3a52cc201ef3d7410932dfc6aeaf85a8953eef9b251c6908f4a97d26683509`. |
+| macOS package | `LeanRows-v0.9.0-macos-universal-preview.zip`, 1,345,032 bytes, SHA-256 `e03dd8475126441cfccc236735709b159eadae59af43417ea58a29844c9bc912`. |
+| Build provenance | For each of the four package digests, GitHub's attestation store holds a provenance attestation naming `refs/tags/v0.9.0`, commit `f3e5fa2` and the workflow that built it (`windows.yml`, `linux.yml` or `macos.yml`). |
+| Store package | `LeanRows-v0.9.0-x64.msix`, identity version `0.9.0.0`, SHA-256 `1df746267174b1c53eaf785ebd643f2edddcbe5fabf04e1d05d3a293d3f700dd`. |
+| Measurements | In #122: on `windows-2022`, against `v0.8.0`, ready for input after 68 ms against 67 ms with a 250 MB file open, peak working set 16.5 MiB against 16.5 MiB. The Linux and macOS numbers are in the release notes. |
+
+Not checked for 0.9.0: the full local QA receipt, the live installer cycle,
+and checks by hand. The Linux preview has not run on a real GNOME or KDE
+desktop or with Orca, and the AppImage has not been launched from a real
+desktop. Nothing in the macOS preview has been checked on a real Mac. This
+status update is a post-release documentation change on `main`; it is not
+part of the `v0.9.0` tag.
 
 ## Published v0.8.0 verification
 
