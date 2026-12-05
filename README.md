@@ -21,7 +21,7 @@ winget install abooodbah.LeanRows
 It also opens TSV, JSONL, logs and Excel `.xlsx` workbooks (read-only, one sheet
 at a time). The portable ZIP needs no installer, runtime, or admin rights. Most
 tools that go past Excel's limit are paid, need an installer, or live in a
-terminal. LeanRows is a single executable (1,319,424 bytes in v0.8.0) you can
+terminal. LeanRows is a single executable (1,351,680 bytes in v0.9.0) you can
 copy onto a locked-down work machine and run. For the other options, see
 [how to open a CSV file that is too large for Excel](https://abooodbah.github.io/leanrows/open-csv-too-large-for-excel/).
 

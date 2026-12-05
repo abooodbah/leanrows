@@ -59,7 +59,20 @@ previous sheet of a workbook.
 
 ### Measured
 
-The numbers follow from this pull request's runs.
+On GitHub Actions runners, from the runs of the 0.9.0 release pull request.
+
+- Windows, 0.8.0 against this version on one runner, five starts each: the
+  executable is 1,351,680 bytes (0.8.0: 1,319,424 bytes). With a 250 MB CSV of
+  10 million rows, LeanRows was ready for input after 68 ms (0.8.0: 67 ms), at
+  a peak working set of 16.5 MiB (0.8.0: 16.5 MiB).
+- Linux: the AppImage is 1,858,040 bytes and the `.deb` 753,688 bytes. With 10
+  million shuffled rows the first rows showed 36 ms after the program started, and the window used
+  21.1 MiB (proportional set size) after the first paint; with 1 million rows
+  by 64 columns, 59 ms and 22.7 MiB.
+- macOS, on an Apple silicon runner: the ZIP is 1,345,032 bytes. With 10
+  million shuffled rows the first rows showed 183 ms after the program started, at a memory
+  footprint of 14.7 MiB, and 19.9 MiB once the whole file was indexed; with 1
+  million rows by 63 fields, 253 ms, 15.2 MiB and 20.4 MiB.
 
 ## [0.8.0] - 2026-12-01
 
