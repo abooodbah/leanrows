@@ -17,30 +17,40 @@ libraries statically:
 | --- | --- | --- | --- |
 | libfuse | 3.15.0, with the runtime's `patches/libfuse/mount.c.diff` | LGPL-2.1 | https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz |
 | squashfuse | 0.5.2 | BSD-2-Clause | https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz |
-| zlib | 1.3.1, the Alpine 3.21 package | Zlib | https://github.com/madler/zlib/tree/v1.3.1 |
-| zstd | the Alpine 3.21 package | BSD-3-Clause (zstd is also offered under GPL-2.0; these are the BSD terms) | https://github.com/facebook/zstd |
-| mimalloc | the Alpine 3.21 package | MIT | https://github.com/microsoft/mimalloc |
-| musl | the Alpine 3.21 package | MIT | https://musl.libc.org |
+| zlib | 1.3.1, Alpine package 1.3.1-r2 | Zlib | https://zlib.net/fossils/zlib-1.3.1.tar.gz |
+| zstd | 1.5.6, Alpine package 1.5.6-r2 | BSD-3-Clause (zstd is also offered under GPL-2.0; these are the BSD terms) | https://github.com/facebook/zstd/archive/v1.5.6.tar.gz |
+| mimalloc | 2.1.7, Alpine package mimalloc2 2.1.7-r0 | MIT | https://github.com/microsoft/mimalloc/archive/v2.1.7/mimalloc-2.1.7.tar.gz |
+| musl | 1.2.5, Alpine package 1.2.5-r9 | MIT | https://musl.libc.org/releases/musl-1.2.5.tar.gz |
+
+The runtime binary names libfuse 3.15.0, squashfuse 0.5.2 and zlib 1.3.1.
+zstd, mimalloc and musl carry no version string; their versions are the
+Alpine 3.21 packages the runtime's build recipe installs, as the Alpine 3.21
+repository held them while the runtime release was built.
 
 LeanRows itself does not link any of these libraries; they are part of the
 runtime only. LeanRows's own licence is in `copyright` next to this file, and
 the Rust crates it is built from are listed in `THIRD_PARTY_NOTICES.md`.
 
-## Source for libfuse
+## Source
 
 libfuse is licensed under the GNU Lesser General Public License, version 2.1,
-and the runtime links it statically. You can get the complete corresponding
-source of the runtime, with the libfuse source, the patch applied to it and
-the scripts that build and link them, so that you can change libfuse and
-relink the runtime:
+and the runtime links it statically. The runtime's complete corresponding
+source is attached to the same GitHub release as this AppImage, so that you
+can change libfuse or any other part and relink the runtime:
 
-- the runtime and its build scripts: https://github.com/AppImage/type2-runtime/tree/20251108
-- libfuse 3.15.0: https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz
+- `runtime-source-type2-runtime-20251108.tar.gz`: the runtime, the patch it
+  applies to libfuse, and the scripts that build and link it
+- `runtime-source-fuse-3.15.0.tar.xz`: libfuse 3.15.0
+- `runtime-source-squashfuse-0.5.2.tar.gz`: squashfuse 0.5.2
+- `runtime-source-zlib-1.3.1.tar.gz`: zlib 1.3.1
+- `runtime-source-zstd-1.5.6.tar.gz`: zstd 1.5.6
+- `runtime-source-mimalloc-2.1.7.tar.gz`: mimalloc 2.1.7
+- `runtime-source-musl-1.2.5.tar.gz`: musl 1.2.5
+- `runtime-source-alpine-3.21-packaging.tar`: the Alpine 3.21 build files
+  (APKBUILDs and patches) for the zlib, zstd, mimalloc and musl packages
 
-For at least three years after the last LeanRows AppImage built with this
-runtime is published, the LeanRows maintainer will also give anyone who asks
-a copy of that source, for no more than the cost of providing it. Ask by
-opening an issue at https://github.com/abooodbah/leanrows/issues.
+The archives are the upstream files, byte for byte. The LeanRows source
+lists each file's URL and SHA-256 in `packaging/appimage/runtime-sources.txt`.
 
 To run the AppImage with a different runtime, extract it with
 `--appimage-extract` and rebuild it with appimagetool and your runtime.
