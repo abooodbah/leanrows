@@ -17,7 +17,7 @@ leanrows-core = { path = "../leanrows-core" }
 leanrows-shell = { path = "../leanrows-shell" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-dispatch2 = { version = "=0.3.0", default-features = false, features = ["std"] }
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 libc = "0.2.191"
 objc2 = "=0.6.5"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFAttributedString", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
