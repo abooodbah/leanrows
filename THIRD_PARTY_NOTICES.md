@@ -12,25 +12,26 @@ out of date.
 
 ## Licences used
 
-- MIT License: 73 crates
+- MIT License: 76 crates
 - Unicode License v3: 1 crate
 
 ## MIT License
 
 Used by:
 
-- windows-collections 0.3.2 (https://github.com/microsoft/windows-rs)
-- windows-core 0.62.2 (https://github.com/microsoft/windows-rs)
-- windows-future 0.3.2 (https://github.com/microsoft/windows-rs)
-- windows-implement 0.60.2 (https://github.com/microsoft/windows-rs)
-- windows-interface 0.59.3 (https://github.com/microsoft/windows-rs)
+- windows-collections 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-core 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-future 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-implement 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-interface 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-link 0.101.0 (https://github.com/microsoft/windows-rs)
 - windows-link 0.2.1 (https://github.com/microsoft/windows-rs)
-- windows-numerics 0.3.1 (https://github.com/microsoft/windows-rs)
-- windows-result 0.4.1 (https://github.com/microsoft/windows-rs)
-- windows-strings 0.5.1 (https://github.com/microsoft/windows-rs)
+- windows-numerics 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-result 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-strings 0.101.0 (https://github.com/microsoft/windows-rs)
 - windows-sys 0.61.2 (https://github.com/microsoft/windows-rs)
-- windows-threading 0.2.1 (https://github.com/microsoft/windows-rs)
-- windows 0.62.2 (https://github.com/microsoft/windows-rs)
+- windows-threading 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows 0.101.0 (https://github.com/microsoft/windows-rs)
 
 ```text
     MIT License
@@ -473,7 +474,7 @@ SOFTWARE.
 
 Used by:
 
-- dispatch2 0.3.0 (https://github.com/madsmtm/objc2)
+- dispatch2 0.3.1 (https://github.com/madsmtm/objc2)
 - objc2-app-kit 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-core-foundation 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-core-graphics 0.3.2 (https://github.com/madsmtm/objc2)
@@ -481,6 +482,8 @@ Used by:
 - objc2-encode 4.1.0 (https://github.com/madsmtm/objc2)
 - objc2-foundation 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2 0.6.5 (https://github.com/madsmtm/objc2)
+- windows-reference 0.101.0 (https://github.com/microsoft/windows-rs)
+- windows-time 0.101.0 (https://github.com/microsoft/windows-rs)
 
 ```text
 MIT License
