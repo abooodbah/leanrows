@@ -261,11 +261,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The first line of the notes is the release title, for example
+          # "# LeanRows 1.2.0: opens files from the terminal".
+          $title = (Get-Content -LiteralPath ./docs/releases/v0.9.0.md -TotalCount 1 -Encoding utf8) -replace '^# ', ''
+          $version = '${{ github.ref_name }}' -replace '^v', ''
+          if ($title -notmatch "^LeanRows $([regex]::Escape($version)): \S") {
+            throw "The notes must start with '# LeanRows ${version}: <what changed>'."
+          }
           gh release create '${{ github.ref_name }}' `
             ./artifacts/*.zip `
             ./artifacts/*.sha256 `
             --verify-tag `
-            --title "LeanRows ${{ github.ref_name }}" `
+            --title $title `
             --notes-file ./docs/releases/v0.9.0.md
 
   deploy-pages:

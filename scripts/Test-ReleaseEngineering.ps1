@@ -739,7 +739,16 @@ function Test-WorkflowContract {
     Assert-True -Condition (-not $workflow.Contains("`t")) `
         -Message 'GitHub workflow must not contain tab indentation.'
 
+    # The first line of the notes becomes the title of the GitHub release.
+    $titleVersion = [regex]::Escape($workspaceVersion)
+    $notesPath = Join-Path $repositoryRoot "docs/releases/v$workspaceVersion.md"
+    $notesTitle = [string]([System.IO.File]::ReadAllLines($notesPath)[0])
+    Assert-Matches -Text $notesTitle -Pattern "^# LeanRows ${titleVersion}: \S" `
+        -Message "docs/releases/v$workspaceVersion.md must start with '# LeanRows ${workspaceVersion}: <what changed>'."
+
     $requirements = [ordered]@{
+        'Release title from the notes' = ('docs/releases/v' + $titleVersion + '\.md -TotalCount 1')
+        'Release title argument' = '--title \$title'
         'Pinned Rust 1.97.1' = 'rustup toolchain install 1\.97\.1'
         'Locked fetch' = 'cargo \+1\.97\.1 fetch --locked'
         'Formatting gate' = 'cargo \+1\.97\.1 fmt --all -- --check'
