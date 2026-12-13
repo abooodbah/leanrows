@@ -5,7 +5,7 @@ loading it into memory. The Linux and macOS builds are previews.**
 
 [简体中文](#简体中文) · [日本語](#日本語) · [Website](https://abooodbah.github.io/leanrows/) · [Microsoft Store](https://apps.microsoft.com/detail/9NMV8GKJXSN0) · [Releases](https://github.com/abooodbah/leanrows/releases) ([feed](https://github.com/abooodbah/leanrows/releases.atom)) · [All Lean apps](https://abooodbah.github.io/)
 
-[![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
+[![Android: join the test](https://img.shields.io/badge/Android-join%20the%20test-1a7f37?logo=android&logoColor=white)](#android-closed-test) [![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
 
 <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0"><img src="site/assets/microsoft-store-badge.svg" width="201" height="55" alt="Download LeanRows from the Microsoft Store"></a> <a href="https://alternativeto.net/software/leanrows/about/?utm_source=badge&utm_medium=referral"><img src="site/assets/alternativeto-badge.svg" width="171" height="55" alt="LeanRows is listed on AlternativeTo"></a>
 
@@ -216,7 +216,8 @@ rm -rf ~/Library/Caches/LeanRows
 ### Android (closed test)
 
 LeanRows for Android is in a closed test on Google Play before its public release.
-To try it:
+Google requires at least 12 testers for 14 days in a row before the app can be
+released, so every tester helps. To join:
 
 1. Join the [Lean Apps testers group](https://groups.google.com/g/lean-apps-testers) with the Google account you use
    on your phone.
