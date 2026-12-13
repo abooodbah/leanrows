@@ -1281,3 +1281,46 @@ pre {
 .footer-badge img {
   display: block;
 }
+
+/* The video link: a thumbnail served from this site that opens YouTube. */
+.video-link {
+  display: block;
+  position: relative;
+  max-width: 860px;
+  margin: 28px auto 0;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.video-link img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.video-link::after {
+  content: "\25B6\FE0E\00A0\00A0Watch on YouTube";
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  padding: 9px 16px;
+  border-radius: 99px;
+  background: rgba(20, 20, 20, 0.82);
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.video-link:hover::after,
+.video-link:focus-visible::after {
+  background: #111;
+}
+
+@media (max-width: 640px) {
+  .video-link::after {
+    content: "\25B6\FE0E";
+    top: 10px;
+    right: 10px;
+    padding: 6px 11px;
+  }
+}

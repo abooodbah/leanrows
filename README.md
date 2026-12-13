@@ -11,6 +11,10 @@ loading it into memory. The Linux and macOS builds are previews.**
 
 ![LeanRows in the Dark theme with a generated 20 million row CSV open and fully indexed](docs/images/leanrows-20m-rows.png)
 
+<a href="https://www.youtube.com/watch?v=k9_Ybn_UFdM"><img src="site/assets/leanrows-video.jpg" width="480" alt="Watch the video: open a CSV file too big for Excel"></a>
+
+[Watch the video: open a CSV file too big for Excel](https://www.youtube.com/watch?v=k9_Ybn_UFdM)
+
 **Excel stops at 1,048,576 rows. LeanRows 0.8.0 fully indexed a 20,000,001-row,
 1.5 GB CSV (1,511,717,002 bytes) in about 8 seconds, at a peak working set of
 22.0 to 23.0 MiB, on a GitHub Actions Windows runner.**

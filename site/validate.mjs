@@ -574,6 +574,8 @@ for (const host of externalHosts) {
   if (
     // A plain link to the Microsoft Store listing. The page loads nothing from it.
     host !== "https://apps.microsoft.com" &&
+    // A plain link to the LeanRows video. The thumbnail is served from this site.
+    host !== "https://www.youtube.com" &&
     host !== "https://github.com" &&
     // A plain link to the Chocolatey package page. The page loads nothing from it.
     host !== "https://community.chocolatey.org" &&
