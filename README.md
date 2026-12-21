@@ -34,7 +34,7 @@ It is strictly read-only, so it cannot alter the file it is inspecting. There is
 no telemetry, and LeanRows makes no network request unless you turn on the
 update check in Settings. The Microsoft Store edition has no update check.
 
-LeanRows 0.9.0 also comes as previews for Linux (a `.deb` and an AppImage) and
+Since 0.9.0, LeanRows also comes as previews for Linux (a `.deb` and an AppImage) and
 for macOS (a universal ZIP), attached to the same release. See
 [Linux (preview)](#linux-preview) and [macOS (preview)](#macos-preview).
 
@@ -279,8 +279,8 @@ The official Windows package is attached to the
 [GitHub release](https://github.com/abooodbah/leanrows/releases/latest) as:
 
 ```text
-LeanRows-v0.9.0-windows-x64-unsigned.zip
-LeanRows-v0.9.0-windows-x64-unsigned.sha256
+LeanRows-v0.10.0-windows-x64-unsigned.zip
+LeanRows-v0.10.0-windows-x64-unsigned.sha256
 ```
 
 The same release carries the previews for Linux and macOS, each with its
@@ -288,19 +288,19 @@ The same release carries the previews for Linux and macOS, each with its
 [macOS (preview)](#macos-preview)):
 
 ```text
-LeanRows-v0.9.0-linux-x86_64-preview.deb
-LeanRows-v0.9.0-linux-x86_64-preview.AppImage
-LeanRows-v0.9.0-macos-universal-preview.zip
+LeanRows-v0.10.0-linux-x86_64-preview.deb
+LeanRows-v0.10.0-linux-x86_64-preview.AppImage
+LeanRows-v0.10.0-macos-universal-preview.zip
 ```
 
 The `runtime-source-*` files in the release are the source of the runtime the
 AppImage is built with.
 
-LeanRows 0.9 is not Authenticode-signed. Windows may therefore show a security
+LeanRows 0.10 is not Authenticode-signed. Windows may therefore show a security
 warning. Verify the downloaded ZIP before running it:
 
 ```powershell
-Get-FileHash .\LeanRows-v0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-FileHash .\LeanRows-v0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
 ```
 
 The result must match the value in the accompanying `.sha256` file from the
@@ -389,7 +389,7 @@ at the start of a text file is skipped: it is not shown in the first cell,
 and a quote right after it opens the first field. Long records, fields, and
 display strings use bounded previews and are marked when truncated.
 
-LeanRows 0.9 deliberately excludes editing, saving, export, filtering,
+LeanRows 0.10 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
 tail/follow mode, plug-ins, scripts, and arbitrary JSON documents.
 
@@ -530,7 +530,7 @@ Find compares raw bytes: the query is written in the file's encoding, UTF-8
 or Windows-1252, and matched against the file's bytes. When a Windows-1252
 file has no byte for a character of the query, Find says so and does not
 search. Its optional case-insensitive mode folds ASCII letters only; non-ASCII
-bytes remain exact. Regular expressions are not supported in 0.9.
+bytes remain exact. Regular expressions are not supported in 0.10.
 
 The interface provides five themes, the same as LeanMark: System, Light, Dark,
 Dim, and Dusk. Dim and Dusk are softer dark themes. System follows the active
@@ -594,7 +594,7 @@ cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
 - [Architecture](docs/ARCHITECTURE.md)
 - [Acceptance and assurance](docs/ACCEPTANCE.md)
 - [Validation status](docs/VALIDATION_STATUS.md)
-- [LeanRows 0.9.0 release notes](docs/releases/v0.9.0.md)
+- [LeanRows 0.10.0 release notes](docs/releases/v0.10.0.md)
 - [LeanRows 0.8.0 release notes](docs/releases/v0.8.0.md)
 - [LeanRows 0.7.0 release notes](docs/releases/v0.7.0.md)
 - [LeanRows 0.6.1 release notes](docs/releases/v0.6.1.md)

@@ -6,6 +6,10 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+LeanRows is now available in Russian on Windows, Linux and macOS.
+
 ### Added
 
 - The interface in Russian: the toolbar, menus, dialogs, the settings panel
@@ -16,6 +20,11 @@ All notable changes to LeanRows are recorded in this file. The format follows
   `ru` like the others. Russian writes counts as "строк: 7" instead of using
   its three plural forms, so no text changes for English, Simplified Chinese
   or Japanese.
+
+### Changed
+
+- The `windows` crate that the Windows app calls Win32 through is updated from
+  0.62.2 to 0.101.0, and `dispatch2` in the macOS app from 0.3.0 to 0.3.1.
 
 ## [0.9.0] - 2026-12-05
 
@@ -475,6 +484,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.10.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.0
 [0.9.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.9.0
 [0.8.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.8.0
 [0.7.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.7.0
