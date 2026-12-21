@@ -1,6 +1,6 @@
 # Progress
 
-Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, and 0.9.0. This file is updated with every merge.
+Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, 0.9.0, and 0.10.0. This file is updated with every merge.
 
 ## Goal for 0.5.0
 
@@ -125,7 +125,9 @@ measured the same way.
 | 40. Sheet keys (0.9.0) | [#112](https://github.com/abooodbah/leanrows/pull/112) | Alt+Page Down and Alt+Page Up on Windows and Linux; Option-Right and Option-Left on macOS (#113). |
 | 41. Third-party notices (0.9.0) | [#119](https://github.com/abooodbah/leanrows/pull/119), [#120](https://github.com/abooodbah/leanrows/pull/120) | `THIRD_PARTY_NOTICES.md` in every package; the AppImage runtime's notices and source. |
 | 42. Release re-runs | [#121](https://github.com/abooodbah/leanrows/pull/121) | `--clobber` on the Linux and macOS uploads; 30 s for the AppImage unmount. |
-| 43. Version 0.9.0 | this pull request | `docs/releases/v0.9.0.md`. Supersedes #98 (the macOS README and site text). |
+| 43. Version 0.9.0 | [#122](https://github.com/abooodbah/leanrows/pull/122) | `docs/releases/v0.9.0.md`. Supersedes #98 (the macOS README and site text). |
+| 44. Russian interface (0.10.0) | [#133](https://github.com/abooodbah/leanrows/pull/133) | Russian on Windows, Linux and macOS, picked by the display language and by the Language group. |
+| 45. Version 0.10.0 | this pull request | `docs/releases/v0.10.0.md`. Also carries the `windows` crate update ([#128](https://github.com/abooodbah/leanrows/pull/128)). |
 
 ## In progress
 
@@ -133,7 +135,7 @@ measured the same way.
 
 ## Remaining
 
-For 0.9.0: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.9.0`, and record the published release in `docs/VALIDATION_STATUS.md`. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, and the macOS preview on a real Mac.
+For 0.10.0: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.10.0`, record the published release in `docs/VALIDATION_STATUS.md`, and replace the v0.9.0 download sizes on the site and README with the 0.10.0 ones. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
 
 ## Known gaps
 
