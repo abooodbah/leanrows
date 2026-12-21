@@ -6,6 +6,17 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The interface in Russian: the toolbar, menus, dialogs, the settings panel
+  and its shortcut list, the welcome and empty screens, tooltips, screen
+  reader names and the status bar. A Russian display language picks it;
+  Ukrainian, Belarusian and other languages keep English as before. The
+  Language group in the settings panel has a fifth choice, Русский, saved as
+  `ru` like the others. Russian writes counts as "строк: 7" instead of using
+  its three plural forms, so no text changes for English, Simplified Chinese
+  or Japanese.
+
 ## [0.9.0] - 2026-12-05
 
 LeanRows comes to Linux and macOS as previews, attached to the same release as

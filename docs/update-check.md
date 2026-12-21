@@ -35,8 +35,8 @@ it is tested. The design is LeanDoc's; the differences are listed at the end.
 - Being offline, rate limited, or given an answer that is not a newer
   release shows nothing and never blocks the window.
 
-All strings exist in English, Simplified Chinese and Japanese, in LeanDoc's
-wording (`crates/leanrows-win32/src/localization/`).
+All strings exist in English, Simplified Chinese, Japanese and Russian, in
+LeanDoc's wording (`crates/leanrows-win32/src/localization/`).
 
 ## When the request is made
 
