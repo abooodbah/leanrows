@@ -135,7 +135,7 @@ measured the same way.
 
 ## Remaining
 
-For 0.10.0: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.10.0`, record the published release in `docs/VALIDATION_STATUS.md`, and replace the v0.9.0 download sizes on the site and README with the 0.10.0 ones. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
+0.10.0 is published and its post-release changes are made (screenshots workflow on `v0.10.0`, `docs/VALIDATION_STATUS.md`, and the 0.10.0 download sizes on the site and README). A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
 
 ## Known gaps
 
