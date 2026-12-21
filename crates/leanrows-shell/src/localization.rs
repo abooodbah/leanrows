@@ -1,5 +1,5 @@
-//! The interface in English, Simplified Chinese and Japanese, as in
-//! `LeanMark`.
+//! The interface in English, Simplified Chinese, Japanese and Russian, as in
+//! `LeanMark` and `LeanDoc`.
 //!
 //! Each language is one constant table with a field per visible string, so a
 //! key missing from a language does not compile. The window shows one
@@ -47,6 +47,7 @@ include!("localization/keys.rs");
 mod chinese;
 mod english;
 mod japanese;
+mod russian;
 
 /// An interface language.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,19 +58,27 @@ pub enum Language {
     ChineseSimplified,
     /// Japanese.
     Japanese,
+    /// Russian.
+    Russian,
 }
 
 impl Language {
     /// The interface languages, in the order the settings panel lists them.
-    pub const ALL: [Self; 3] = [Self::English, Self::ChineseSimplified, Self::Japanese];
+    pub const ALL: [Self; 4] = [
+        Self::English,
+        Self::ChineseSimplified,
+        Self::Japanese,
+        Self::Russian,
+    ];
 
-    /// The language tag: `en`, `zh-CN` or `ja`.
+    /// The language tag: `en`, `zh-CN`, `ja` or `ru`.
     #[must_use]
     pub const fn tag(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::ChineseSimplified => "zh-CN",
             Self::Japanese => "ja",
+            Self::Russian => "ru",
         }
     }
 
@@ -81,6 +90,7 @@ impl Language {
             Self::English => "English",
             Self::ChineseSimplified => "简体中文",
             Self::Japanese => "日本語",
+            Self::Russian => "Русский",
         }
     }
 
@@ -89,6 +99,7 @@ impl Language {
             Self::English => 0,
             Self::ChineseSimplified => 1,
             Self::Japanese => 2,
+            Self::Russian => 3,
         }
     }
 
@@ -96,6 +107,7 @@ impl Language {
         match index {
             1 => Self::ChineseSimplified,
             2 => Self::Japanese,
+            3 => Self::Russian,
             _ => Self::English,
         }
     }
@@ -114,18 +126,21 @@ pub enum LanguageSetting {
     ChineseSimplified,
     /// Japanese.
     Japanese,
+    /// Russian.
+    Russian,
 }
 
 impl LanguageSetting {
     /// The choices, in the order the settings panel lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::System,
         Self::English,
         Self::ChineseSimplified,
         Self::Japanese,
+        Self::Russian,
     ];
 
-    /// The saved name: `system`, `en`, `zh-CN` or `ja`.
+    /// The saved name: `system`, `en`, `zh-CN`, `ja` or `ru`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -133,6 +148,7 @@ impl LanguageSetting {
             Self::English => "en",
             Self::ChineseSimplified => "zh-CN",
             Self::Japanese => "ja",
+            Self::Russian => "ru",
         }
     }
 
@@ -154,6 +170,7 @@ impl LanguageSetting {
             Self::English => Language::English,
             Self::ChineseSimplified => Language::ChineseSimplified,
             Self::Japanese => Language::Japanese,
+            Self::Russian => Language::Russian,
         }
     }
 
@@ -166,15 +183,17 @@ impl LanguageSetting {
             Self::English => Language::English.native_name().to_owned(),
             Self::ChineseSimplified => Language::ChineseSimplified.native_name().to_owned(),
             Self::Japanese => Language::Japanese.native_name().to_owned(),
+            Self::Russian => Language::Russian.native_name().to_owned(),
         }
     }
 }
 
 /// The interface language for a system language tag such as `ja-JP`,
-/// `zh-Hans-CN` or the POSIX `zh_CN.UTF-8`, by `LeanMark`'s rule: Japanese
-/// for Japanese, Simplified Chinese for Simplified Chinese, and English for
-/// everything else, Traditional Chinese (`zh-TW`, `zh-HK`, `zh-MO`,
-/// `zh-Hant`) included.
+/// `zh-Hans-CN`, `ru-RU` or the POSIX `zh_CN.UTF-8`, by `LeanMark`'s rule:
+/// Japanese for Japanese, Russian for Russian, Simplified Chinese for
+/// Simplified Chinese, and English for everything else, Traditional Chinese
+/// (`zh-TW`, `zh-HK`, `zh-MO`, `zh-Hant`) and the other Cyrillic languages
+/// (`uk`, `be`) included.
 #[must_use]
 pub fn system_language(tag: &str) -> Language {
     let base = tag.split(['.', '@']).next().unwrap_or_default();
@@ -187,6 +206,9 @@ pub fn system_language(tag: &str) -> Language {
     };
     if is("ja") {
         return Language::Japanese;
+    }
+    if is("ru") {
+        return Language::Russian;
     }
     if !is("zh") {
         return Language::English;
@@ -232,6 +254,7 @@ pub const fn strings_for(language: Language) -> &'static Strings {
         Language::English => &english::TABLE,
         Language::ChineseSimplified => &chinese::TABLE,
         Language::Japanese => &japanese::TABLE,
+        Language::Russian => &russian::TABLE,
     }
 }
 

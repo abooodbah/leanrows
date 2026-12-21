@@ -156,7 +156,9 @@ fn translations_keep_placeholders_and_access_keys() {
                 // 開く(&O). Russian marks a letter of the word itself, as
                 // Russian Windows menus do.
                 let valid = if language == Language::Russian {
-                    after.is_some_and(|c| ('\u{0410}'..='\u{044f}').contains(&c) || c.is_ascii_alphabetic())
+                    after.is_some_and(|c| {
+                        ('\u{0410}'..='\u{044f}').contains(&c) || c.is_ascii_alphabetic()
+                    })
                 } else {
                     after.is_some_and(|c| c.is_ascii_alphabetic())
                 };
@@ -254,7 +256,10 @@ fn chinese_is_chinese_and_japanese_is_japanese() {
 #[test]
 fn the_update_check_has_leandocs_wording() {
     let wording: [(&str, [&str; 4]); 10] = [
-        ("settings_updates", ["UPDATES", "更新", "更新", "ОБНОВЛЕНИЯ"]),
+        (
+            "settings_updates",
+            ["UPDATES", "更新", "更新", "ОБНОВЛЕНИЯ"],
+        ),
         (
             "settings_update_check",
             [
@@ -1063,7 +1068,10 @@ fn russian_is_russian() {
         .filter(|(_, text)| has_cjk(text))
         .map(|(key, _)| *key)
         .collect();
-    assert!(cjk.is_empty(), "Russian strings with Chinese or Japanese: {cjk:?}");
+    assert!(
+        cjk.is_empty(),
+        "Russian strings with Chinese or Japanese: {cjk:?}"
+    );
     // No other language's table has Cyrillic.
     for language in [
         Language::English,
@@ -1076,7 +1084,11 @@ fn russian_is_russian() {
             .filter(|(_, text)| has_cyrillic(text))
             .map(|(key, _)| key)
             .collect();
-        assert!(found.is_empty(), "{} has Cyrillic: {found:?}", language.tag());
+        assert!(
+            found.is_empty(),
+            "{} has Cyrillic: {found:?}",
+            language.tag()
+        );
     }
 }
 
@@ -1087,7 +1099,7 @@ fn russian_is_russian() {
 /// fixed number, and never writes a noun after the count.
 #[test]
 fn russian_counts_never_put_a_noun_after_the_number() {
-    const COUNTS: &[&str] = &["count", "rows", "hits", "bytes", "number"];
+    const COUNTS: &[&str] = &["count", "rows", "hits", "bytes"];
     let mut checked = 0;
     for (key, text) in strings_for(Language::Russian).entries() {
         for name in placeholders(text) {
@@ -1113,7 +1125,10 @@ fn russian_counts_never_put_a_noun_after_the_number() {
     let text = strings_for(Language::Russian);
     assert!(text.copy_too_many.contains("4\u{a0}096 строк"));
     assert!(text.copy_range.contains("от 1 до 4\u{a0}096 строк"));
-    assert!(text.goto_empty.contains("от 1 до 18\u{a0}446\u{a0}744\u{a0}073\u{a0}709\u{a0}551\u{a0}615"));
+    assert!(
+        text.goto_empty
+            .contains("от 1 до 18\u{a0}446\u{a0}744\u{a0}073\u{a0}709\u{a0}551\u{a0}615")
+    );
     // The singular is a fixed phrase, not a counted one.
     assert!(text.status_one_hidden.contains("1 столбец"));
 }

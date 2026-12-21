@@ -669,8 +669,8 @@ fn zoom_theme_and_settings() {
         return fail_walk("Cmd+, opened no settings window");
     };
     let _ = with_app(|app| app.walk.settings_rows = visible.then_some(rows));
-    // Japanese is the last choice: System, English, Simplified Chinese,
-    // Japanese.
+    // Japanese is the fourth choice: System, English, Simplified Chinese,
+    // Japanese, then Russian.
     language.selectItemAtIndex(3);
     let target = language.target();
     // SAFETY: the pop-up's own action and target; the action takes the

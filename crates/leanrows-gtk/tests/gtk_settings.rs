@@ -1020,7 +1020,7 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
                 }
             }
             println!("{choice}: CJK labels drawn with {cjk_families:?}");
-            if choice != "en" {
+            if choice == "zh-CN" || choice == "ja" {
                 assert!(!cjk_families.is_empty(), "{choice}: no CJK label");
                 if !wanted_family.is_empty() {
                     for families in &cjk_families {
