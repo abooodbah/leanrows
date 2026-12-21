@@ -44,6 +44,7 @@ fn more_menu(language: Language) -> &'static str {
         Language::English => "More",
         Language::ChineseSimplified => "更多",
         Language::Japanese => "その他",
+        Language::Russian => "Ещё",
     }
 }
 

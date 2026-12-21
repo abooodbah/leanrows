@@ -98,6 +98,14 @@ fn has_kana(text: &str) -> bool {
     text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c))
 }
 
+fn has_cyrillic(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0400}'..='\u{04ff}').contains(&c))
+}
+
+fn has_cjk(text: &str) -> bool {
+    has_han(text) || has_kana(text)
+}
+
 #[test]
 fn every_language_has_every_key_and_no_empty_string() {
     let keys: Vec<&str> = english().iter().map(|(key, _)| *key).collect();
@@ -122,7 +130,11 @@ fn every_language_has_every_key_and_no_empty_string() {
 #[test]
 fn translations_keep_placeholders_and_access_keys() {
     let english = english();
-    for language in [Language::ChineseSimplified, Language::Japanese] {
+    for language in [
+        Language::ChineseSimplified,
+        Language::Japanese,
+        Language::Russian,
+    ] {
         let table = strings_for(language).entries();
         for ((key, source), (_, text)) in english.iter().zip(&table) {
             assert_eq!(
@@ -140,9 +152,17 @@ fn translations_keep_placeholders_and_access_keys() {
             );
             if keys_in == 1 {
                 let after = text.split('&').nth(1).and_then(|rest| rest.chars().next());
+                // Chinese and Japanese put a Latin letter in brackets, as in
+                // 開く(&O). Russian marks a letter of the word itself, as
+                // Russian Windows menus do.
+                let valid = if language == Language::Russian {
+                    after.is_some_and(|c| ('\u{0410}'..='\u{044f}').contains(&c) || c.is_ascii_alphabetic())
+                } else {
+                    after.is_some_and(|c| c.is_ascii_alphabetic())
+                };
                 assert!(
-                    after.is_some_and(|c| c.is_ascii_alphabetic()),
-                    "{} {key}: the access key must be a Latin letter, as in 開く(&O): {text:?}",
+                    valid,
+                    "{} {key}: the access key must be a Latin letter, as in 開く(&O), or for Russian a letter of the word: {text:?}",
                     language.tag()
                 );
             }
@@ -170,7 +190,11 @@ fn translations_keep_placeholders_and_access_keys() {
 #[test]
 fn nothing_is_left_in_english() {
     let english = english();
-    for language in [Language::ChineseSimplified, Language::Japanese] {
+    for language in [
+        Language::ChineseSimplified,
+        Language::Japanese,
+        Language::Russian,
+    ] {
         let table = strings_for(language).entries();
         let left: Vec<String> = english
             .iter()
@@ -229,14 +253,15 @@ fn chinese_is_chinese_and_japanese_is_japanese() {
 /// in capitals in English, as the panel's other group labels are.
 #[test]
 fn the_update_check_has_leandocs_wording() {
-    let wording: [(&str, [&str; 3]); 10] = [
-        ("settings_updates", ["UPDATES", "更新", "更新"]),
+    let wording: [(&str, [&str; 4]); 10] = [
+        ("settings_updates", ["UPDATES", "更新", "更新", "ОБНОВЛЕНИЯ"]),
         (
             "settings_update_check",
             [
                 "Check for a new version once a day",
                 "每天检查一次是否有新版本",
                 "新しいバージョンを 1 日に 1 回確認する",
+                "Проверять наличие новой версии раз в день",
             ],
         ),
         (
@@ -248,6 +273,7 @@ fn the_update_check_has_leandocs_wording() {
                  GitHub 会看到你的 IP 地址。除非你打开此选项，否则不会检查。",
                 "LeanRows は GitHub（api.github.com）に最新リリースのバージョン番号を問い合わせます。\
                  GitHub にはあなたの IP アドレスが伝わります。オンにしない限り確認しません。",
+                "LeanRows запрашивает у GitHub (api.github.com) номер последнего выпуска. GitHub видит ваш IP-адрес. По умолчанию выключено.",
             ],
         ),
         (
@@ -256,11 +282,12 @@ fn the_update_check_has_leandocs_wording() {
                 "LeanRows {version}",
                 "LeanRows {version}",
                 "LeanRows {version}",
+                "LeanRows {version}",
             ],
         ),
         (
             "update_label",
-            ["New version", "新版本", "新しいバージョン"],
+            ["New version", "新版本", "新しいバージョン", "Новая версия"],
         ),
         (
             "update_available",
@@ -268,6 +295,7 @@ fn the_update_check_has_leandocs_wording() {
                 "Version {version} is available.",
                 "版本 {version} 已发布。",
                 "バージョン {version} が公開されています。",
+                "Доступна версия {version}.",
             ],
         ),
         (
@@ -276,6 +304,7 @@ fn the_update_check_has_leandocs_wording() {
                 "Open the release page",
                 "打开发布页面",
                 "リリース ページを開く",
+                "Открыть страницу выпуска",
             ],
         ),
         (
@@ -284,6 +313,7 @@ fn the_update_check_has_leandocs_wording() {
                 "To update, run:",
                 "要更新，请运行：",
                 "更新するには、次を実行します:",
+                "Для обновления выполните:",
             ],
         ),
         (
@@ -292,9 +322,10 @@ fn the_update_check_has_leandocs_wording() {
                 "The package manager may not have the new version yet.",
                 "包管理器中可能还没有新版本。",
                 "パッケージ マネージャーにはまだ新しいバージョンがない場合があります。",
+                "В менеджере пакетов новой версии может ещё не быть.",
             ],
         ),
-        ("update_dismiss", ["Dismiss", "关闭", "閉じる"]),
+        ("update_dismiss", ["Dismiss", "关闭", "閉じる", "Закрыть"]),
     ];
     for (key, texts) in wording {
         for (language, expected) in Language::ALL.into_iter().zip(texts) {
@@ -458,6 +489,50 @@ fn the_system_language_picks_the_interface() {
 }
 
 #[test]
+fn russian_system_tags_pick_russian_and_other_cyrillic_languages_do_not() {
+    for tag in [
+        "ru",
+        "ru-RU",
+        "RU-ru",
+        "ru_RU",
+        "ru_RU.UTF-8",
+        "ru_RU.utf8",
+        "ru_UA",
+        "ru-BY",
+        "ru-KZ",
+        "ru-Cyrl-RU",
+        "ru@euro",
+        "ru_RU.UTF-8@euro",
+    ] {
+        assert_eq!(system_language(tag), Language::Russian, "{tag}");
+    }
+    // Ukrainian and Belarusian are Cyrillic but not Russian: they keep
+    // English, as every language without a table does.
+    for tag in [
+        "uk",
+        "uk-UA",
+        "uk_UA.UTF-8",
+        "be",
+        "be-BY",
+        "be_BY.UTF-8",
+        "bg-BG",
+        "sr-Cyrl-RS",
+        "kk-KZ",
+        "rue",
+        "run",
+        "ruu",
+        "r",
+        "russian",
+    ] {
+        assert_eq!(system_language(tag), Language::English, "{tag:?}");
+    }
+    // The other languages still resolve as they did.
+    assert_eq!(system_language("ja-JP"), Language::Japanese);
+    assert_eq!(system_language("zh-CN"), Language::ChineseSimplified);
+    assert_eq!(system_language("zh-TW"), Language::English);
+}
+
+#[test]
 fn a_saved_choice_overrides_the_system() {
     assert_eq!(LanguageSetting::System.resolve("ja-JP"), Language::Japanese);
     assert_eq!(LanguageSetting::System.resolve("fr-FR"), Language::English);
@@ -471,13 +546,18 @@ fn a_saved_choice_overrides_the_system() {
         LanguageSetting::Japanese.resolve("zh-CN"),
         Language::Japanese
     );
+    assert_eq!(LanguageSetting::System.resolve("ru-RU"), Language::Russian);
+    assert_eq!(LanguageSetting::System.resolve("uk-UA"), Language::English);
+    assert_eq!(LanguageSetting::Russian.resolve("en-US"), Language::Russian);
+    assert_eq!(LanguageSetting::English.resolve("ru-RU"), Language::English);
     assert_eq!(
         LanguageSetting::ALL,
         [
             LanguageSetting::System,
             LanguageSetting::English,
             LanguageSetting::ChineseSimplified,
-            LanguageSetting::Japanese
+            LanguageSetting::Japanese,
+            LanguageSetting::Russian
         ]
     );
     for setting in LanguageSetting::ALL {
@@ -492,13 +572,16 @@ fn a_saved_choice_overrides_the_system() {
             LanguageSetting::System.name(),
             LanguageSetting::English.name(),
             LanguageSetting::ChineseSimplified.name(),
-            LanguageSetting::Japanese.name()
+            LanguageSetting::Japanese.name(),
+            LanguageSetting::Russian.name()
         ],
-        ["system", "en", "zh-CN", "ja"]
+        ["system", "en", "zh-CN", "ja", "ru"]
     );
     // A missing value, a name from a later version, or a near miss follows
     // the system, as an unknown theme does.
-    for name in ["", "fr", "zh", "zh-TW", "english", "ja ", " en", "jap"] {
+    for name in [
+        "", "fr", "zh", "zh-TW", "english", "ja ", " en", "jap", "ru-RU", "russian", "ru ",
+    ] {
         assert_eq!(
             LanguageSetting::parse(name),
             LanguageSetting::System,
@@ -509,9 +592,10 @@ fn a_saved_choice_overrides_the_system() {
         [
             Language::English.tag(),
             Language::ChineseSimplified.tag(),
-            Language::Japanese.tag()
+            Language::Japanese.tag(),
+            Language::Russian.tag()
         ],
-        ["en", "zh-CN", "ja"]
+        ["en", "zh-CN", "ja", "ru"]
     );
 }
 
@@ -524,7 +608,7 @@ fn the_choices_name_each_language_in_itself() {
             .collect();
         assert_eq!(
             labels[1..],
-            ["English", "简体中文", "日本語"],
+            ["English", "简体中文", "日本語", "Русский"],
             "{}",
             language.tag()
         );
@@ -551,6 +635,11 @@ fn high_contrast_names_the_desktop_off_windows_in_every_language() {
             Language::Japanese,
             "{theme} (Windows のハイ コントラスト)",
             "{theme} (デスクトップのハイ コントラスト)",
+        ),
+        (
+            Language::Russian,
+            "{theme} (высокая контрастность Windows)",
+            "{theme} (высокая контрастность рабочего стола)",
         ),
     ] {
         let entries = strings_for(language).entries();
@@ -889,8 +978,10 @@ fn row_names_follow_the_language_shown() {
         String::from_utf16_lossy(&units[..units.len().saturating_sub(1)])
     };
     let japanese = name(Language::Japanese);
+    let russian = name(Language::Russian);
     let english = name(Language::English);
     assert_eq!(english, "Row 7");
+    assert_eq!(russian, "Строка 7");
     assert_eq!(
         japanese,
         strings_for(Language::Japanese)
@@ -950,4 +1041,126 @@ fn no_language_says_workbooks_cannot_be_sorted() {
             "{key}: {text}"
         );
     }
+}
+
+/// Every Russian string is Russian: it has Cyrillic letters, none of the
+/// Chinese or Japanese characters, and no empty text. The version line is
+/// the product name and a value only.
+#[test]
+fn russian_is_russian() {
+    let russian = strings_for(Language::Russian).entries();
+    let no_cyrillic: Vec<&str> = russian
+        .iter()
+        .filter(|(key, text)| !has_cyrillic(text) && !SAME_TEXT_KEYS.contains(key))
+        .map(|(key, _)| *key)
+        .collect();
+    assert!(
+        no_cyrillic.is_empty(),
+        "Russian strings without Cyrillic: {no_cyrillic:?}"
+    );
+    let cjk: Vec<&str> = russian
+        .iter()
+        .filter(|(_, text)| has_cjk(text))
+        .map(|(key, _)| *key)
+        .collect();
+    assert!(cjk.is_empty(), "Russian strings with Chinese or Japanese: {cjk:?}");
+    // No other language's table has Cyrillic.
+    for language in [
+        Language::English,
+        Language::ChineseSimplified,
+        Language::Japanese,
+    ] {
+        let found: Vec<&str> = strings_for(language)
+            .entries()
+            .into_iter()
+            .filter(|(_, text)| has_cyrillic(text))
+            .map(|(key, _)| key)
+            .collect();
+        assert!(found.is_empty(), "{} has Cyrillic: {found:?}", language.tag());
+    }
+}
+
+/// Russian counts nouns in three forms (1 строка, 2 строки, 5 строк, 21
+/// строка, 11 строк). The app has no plural mechanism, and English, Chinese
+/// and Japanese output stay as they were, so each Russian string that holds
+/// a count puts the noun before the number ("строк: {rows}") or uses a
+/// fixed number, and never writes a noun after the count.
+#[test]
+fn russian_counts_never_put_a_noun_after_the_number() {
+    const COUNTS: &[&str] = &["count", "rows", "hits", "bytes", "number"];
+    let mut checked = 0;
+    for (key, text) in strings_for(Language::Russian).entries() {
+        for name in placeholders(text) {
+            if !COUNTS.contains(&name.as_str()) {
+                continue;
+            }
+            checked += 1;
+            let marker = format!("{{{name}}}");
+            for (index, _) in text.match_indices(&marker) {
+                let after = text[index + marker.len()..].trim_start_matches(' ');
+                let next = after.chars().next();
+                let noun_follows = next.is_some_and(|c| ('\u{0400}'..='\u{04ff}').contains(&c))
+                    && text[index + marker.len()..].starts_with(' ');
+                assert!(
+                    !noun_follows,
+                    "{key}: a word follows {marker}, so it would need a plural form: {text:?}"
+                );
+            }
+        }
+    }
+    assert!(checked >= 12, "only {checked} counted values were found");
+    // The fixed numbers in the limits take the form that goes with them.
+    let text = strings_for(Language::Russian);
+    assert!(text.copy_too_many.contains("4\u{a0}096 строк"));
+    assert!(text.copy_range.contains("от 1 до 4\u{a0}096 строк"));
+    assert!(text.goto_empty.contains("от 1 до 18\u{a0}446\u{a0}744\u{a0}073\u{a0}709\u{a0}551\u{a0}615"));
+    // The singular is a fixed phrase, not a counted one.
+    assert!(text.status_one_hidden.contains("1 столбец"));
+}
+
+/// The Russian menu items mark one letter of the word as the access key,
+/// and the items of one menu do not share a letter. The menus are the
+/// separator menu, the encoding menu, and the sort menu.
+#[test]
+fn russian_menu_groups_do_not_share_access_keys() {
+    let text = strings_for(Language::Russian);
+    let key_of = |label: &str| {
+        label
+            .split('&')
+            .nth(1)
+            .and_then(|rest| rest.chars().next())
+            .map(|c| c.to_lowercase().to_string())
+    };
+    for group in [
+        vec![
+            text.menu_separator_comma,
+            text.menu_separator_semicolon,
+            text.menu_separator_tab,
+            text.menu_separator_pipe,
+        ],
+        vec![text.menu_encoding_utf8, text.menu_encoding_windows_1252],
+        vec![
+            text.menu_sort_text_ascending,
+            text.menu_sort_text_descending,
+            text.menu_sort_numbers_ascending,
+            text.menu_sort_numbers_descending,
+            text.menu_restore_order,
+            text.menu_cancel_sort,
+        ],
+        vec![text.menu_hide_column, text.menu_show_all_columns],
+    ] {
+        let keys: BTreeSet<Option<String>> = group.iter().map(|label| key_of(label)).collect();
+        assert!(!keys.contains(&None), "{group:?}");
+        assert_eq!(keys.len(), group.len(), "{group:?}");
+    }
+}
+
+/// The tab range is written as a phrase in Russian, not as a bare range
+/// of key names.
+#[test]
+fn russian_writes_the_tab_range_as_a_phrase() {
+    assert_eq!(
+        strings_for(Language::Russian).gesture_tab_numbers,
+        "от Ctrl+1 до Ctrl+8"
+    );
 }

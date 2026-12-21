@@ -4,7 +4,7 @@ param(
     [ValidateRange(5, 120)][int]$TimeoutSeconds = 30
 )
 
-# Opens LeanRows in English, Simplified Chinese and Japanese and checks that
+# Opens LeanRows in English, Simplified Chinese, Japanese and Russian and checks that
 # the window shows each language's own strings, as the string tables in
 # crates/leanrows-shell/src/localization give them. For each language it saves
 # the choice where the settings panel saves it (HKCU\Software\LeanRows,
@@ -31,6 +31,7 @@ $tableFiles = [ordered]@{
     'en' = 'english.rs'
     'zh-CN' = 'chinese.rs'
     'ja' = 'japanese.rs'
+    'ru' = 'russian.rs'
 }
 
 function Read-StringTable {
@@ -171,11 +172,13 @@ function Get-WindowTexts {
 
 # The same rule as system_language in the localization module and as
 # LeanMark: Simplified Chinese tags pick Simplified Chinese, Traditional
-# Chinese keeps English.
+# Chinese keeps English. Russian tags (ru, ru-RU, ru_RU.UTF-8) pick Russian;
+# Ukrainian and Belarusian keep English.
 function Resolve-SystemLanguage {
     param([string]$Tag)
     $lower = (([string]$Tag) -split '[.@]')[0].Replace('_', '-').ToLowerInvariant()
     if ($lower -eq 'ja' -or $lower.StartsWith('ja-')) { return 'ja' }
+    if ($lower -eq 'ru' -or $lower.StartsWith('ru-')) { return 'ru' }
     if ($lower -ne 'zh' -and -not $lower.StartsWith('zh-')) { return 'en' }
     $rest = '-' + $lower.Substring(2) + '-'
     if ($rest.Contains('-hant-')) { return 'en' }
@@ -194,7 +197,7 @@ $original = Get-SavedLanguage
 $evidence = New-Object 'System.Collections.Generic.List[object]'
 try {
     $systemLanguage = Resolve-SystemLanguage -Tag ([System.Globalization.CultureInfo]::CurrentUICulture.Name)
-    foreach ($choice in @('ja', 'zh-CN', 'en', 'system')) {
+    foreach ($choice in @('ja', 'zh-CN', 'ru', 'en', 'system')) {
         Set-SavedLanguage -Value $choice
         $language = if ($choice -eq 'system') { $systemLanguage } else { $choice }
         $strings = $tables[$language]

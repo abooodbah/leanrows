@@ -273,6 +273,26 @@ mod tests {
     }
 
     #[test]
+    fn russian_is_read_in_either_case_and_other_cyrillic_names_are_not() {
+        for name in ["ru", "RU", "Ru"] {
+            let text = format!("[Reader]\nLanguage={name}\n");
+            assert_eq!(
+                ReaderSettings::parse(&text).language,
+                LanguageSetting::Russian,
+                "{name}"
+            );
+        }
+        for name in ["uk", "be", "ru-RU"] {
+            let text = format!("[Reader]\nLanguage={name}\n");
+            assert_eq!(
+                ReaderSettings::parse(&text).language,
+                LanguageSetting::System,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_values_fall_back_one_by_one() {
         let text = "[Reader]\nTheme=sepia\nZoom=wide\nLanguage=fr\n";
         assert_eq!(ReaderSettings::parse(text), ReaderSettings::default());
