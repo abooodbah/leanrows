@@ -420,6 +420,7 @@ fn the_window_shows_the_saved_language_or_the_systems() -> Result<(), String> {
     for (choice, language) in [
         ("ja", Language::Japanese),
         ("zh-CN", Language::ChineseSimplified),
+        ("ru", Language::Russian),
         ("en", Language::English),
         ("system", Language::Japanese),
     ] {
@@ -458,6 +459,10 @@ fn the_locale_picks_the_language_when_nothing_is_saved() -> Result<(), String> {
         ("ja_JP", Language::Japanese),
         ("zh_CN", Language::ChineseSimplified),
         ("zh_CN:ja", Language::ChineseSimplified),
+        ("ru_RU", Language::Russian),
+        ("ru_RU.UTF-8", Language::Russian),
+        ("uk_UA", Language::English),
+        ("be_BY", Language::English),
         ("zh_TW", Language::English),
         ("fr_FR", Language::English),
         ("", Language::English),
@@ -510,6 +515,7 @@ fn a_language_switch_shows_what_a_launch_in_that_language_shows() -> Result<(), 
     for (choice, language) in [
         ("ja", Language::Japanese),
         ("zh-CN", Language::ChineseSimplified),
+        ("ru", Language::Russian),
     ] {
         // A launch in the language.
         let cold_config = scratch(&format!("cold-{choice}"))?;
@@ -958,7 +964,7 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
     let fixture = folder.join("small.csv");
     std::fs::write(&fixture, SMALL_CSV).map_err(|error| error.to_string())?;
     let mut measured = Vec::new();
-    for choice in ["en", "zh-CN", "ja"] {
+    for choice in ["en", "zh-CN", "ja", "ru"] {
         let config = scratch(&format!("widths-{choice}"))?;
         save_settings(&config, &format!("[Reader]\nLanguage={choice}\n"))?;
         let mut app = App::start(&config, &[])?;
@@ -1014,7 +1020,7 @@ fn every_label_fits_in_chinese_and_japanese() -> Result<(), String> {
                 }
             }
             println!("{choice}: CJK labels drawn with {cjk_families:?}");
-            if choice != "en" {
+            if choice == "zh-CN" || choice == "ja" {
                 assert!(!cjk_families.is_empty(), "{choice}: no CJK label");
                 if !wanted_family.is_empty() {
                     for families in &cjk_families {

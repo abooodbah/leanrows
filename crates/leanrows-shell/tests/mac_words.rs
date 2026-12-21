@@ -24,7 +24,7 @@ use leanrows_shell::worker::{
 };
 
 /// The words the Windows and GTK windows show today, pinned by value.
-const KEPT: [(Language, &str, &str, &str); 3] = [
+const KEPT: [(Language, &str, &str, &str); 4] = [
     (
         Language::English,
         "Preparing sort; use More > Cancel sort to stop.",
@@ -43,6 +43,12 @@ const KEPT: [(Language, &str, &str, &str); 3] = [
         "並べ替え中 ({sort}) | {phase} | {percent}% | キャンセル：[その他] > [並べ替えをキャンセル]",
         "コピーするテキストがクリップボードの上限 1 MiB を超えます。選択する行を減らしてください",
     ),
+    (
+        Language::Russian,
+        "Подготовка сортировки; чтобы остановить, выберите «Ещё» > «Отменить сортировку».",
+        "Сортировка: {sort} | {phase} | {percent}% | Отмена: «Ещё» > «Отменить сортировку»",
+        "скопированный текст превысит предел буфера обмена в 1 MiB; выберите меньше строк",
+    ),
 ];
 
 /// The More menu's name in each language, as the Windows and GTK words
@@ -52,6 +58,7 @@ fn more_menu(language: Language) -> &'static str {
         Language::English => "More",
         Language::ChineseSimplified => "更多",
         Language::Japanese => "その他",
+        Language::Russian => "Ещё",
     }
 }
 

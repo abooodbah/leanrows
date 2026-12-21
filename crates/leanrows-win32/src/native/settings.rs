@@ -43,11 +43,12 @@ pub(super) const ID_SETTINGS_CLOSE: u16 = 127;
 /// The five theme choices, in `ThemeMode::ALL` order.
 pub(super) const ID_SETTINGS_THEME_FIRST: u16 = 161;
 pub(super) const ID_SETTINGS_THEME_LAST: u16 = 165;
-/// The four language choices, in `LanguageSetting::ALL` order.
+/// The five language choices, in `LanguageSetting::ALL` order.
 pub(super) const ID_SETTINGS_LANGUAGE_FIRST: u16 = 166;
-pub(super) const ID_SETTINGS_LANGUAGE_LAST: u16 = 169;
-/// "Check for a new version once a day".
-pub(super) const ID_SETTINGS_UPDATE_CHECK: u16 = 170;
+pub(super) const ID_SETTINGS_LANGUAGE_LAST: u16 = 170;
+/// "Check for a new version once a day". 171 and 172 are the update
+/// notice's buttons.
+pub(super) const ID_SETTINGS_UPDATE_CHECK: u16 = 173;
 /// Item data marking a group heading in the shortcut list.
 const HEADING: isize = 1;
 
@@ -65,7 +66,7 @@ pub(super) struct SettingsHandles {
     pub(super) zoom_in: HWND,
     pub(super) zoom_reset: HWND,
     pub(super) language_label: HWND,
-    pub(super) languages: [HWND; 4],
+    pub(super) languages: [HWND; 5],
     pub(super) shortcuts_label: HWND,
     pub(super) shortcuts: HWND,
     /// The update check's group; null in a Store install, which has none.
@@ -216,7 +217,7 @@ pub(super) fn create(
     let zoom_in = button(w!("+"), super::ID_VIEW_ZOOM_IN)?;
     let zoom_reset = button(w!(""), super::ID_VIEW_ZOOM_RESET)?;
     let language_label = label(w!(""))?;
-    let mut languages = [HWND::default(); 4];
+    let mut languages = [HWND::default(); 5];
     for (index, slot) in languages.iter_mut().enumerate() {
         *slot = radio(instance, panel, ID_SETTINGS_LANGUAGE_FIRST, index)?;
     }
@@ -567,8 +568,8 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
         .saturating_add(m.space_4.saturating_add(m.space_1));
     place(handles.language_label, left, y, width, label_height);
     y = y.saturating_add(label_height).saturating_add(m.space_2);
-    // The four languages take two rows of two, so the shortcut list keeps
-    // most of the room it had.
+    // The five languages take three rows of two, the last row with one, so
+    // the shortcut list keeps most of the room it had.
     let half = width / 2;
     for (index, choice) in handles.languages.into_iter().enumerate() {
         let column = i32::try_from(index % 2).unwrap_or_default();
@@ -581,7 +582,8 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
             choice_height,
         );
     }
-    y = y.saturating_add(choice_height.saturating_mul(2));
+    let language_rows = i32::try_from(handles.languages.len().div_ceil(2)).unwrap_or(2);
+    y = y.saturating_add(choice_height.saturating_mul(language_rows));
     y = y.saturating_add(m.space_4.saturating_add(m.space_1));
     if !handles.update_check.0.is_null() {
         place(handles.updates_label, left, y, width, label_height);

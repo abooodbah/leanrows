@@ -34,7 +34,7 @@ pub struct SettingsPanel {
     pub zoom_in: gtk4::Button,
     pub zoom_reset: gtk4::Button,
     pub language_heading: gtk4::Label,
-    pub languages: [gtk4::CheckButton; 4],
+    pub languages: [gtk4::CheckButton; 5],
     pub shortcuts_heading: gtk4::Label,
     pub shortcuts: gtk4::ListBox,
     pub updates_heading: gtk4::Label,

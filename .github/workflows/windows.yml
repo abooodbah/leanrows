@@ -73,7 +73,7 @@ jobs:
           ./tests/qa/Invoke-LeanRowsShellSmoke.ps1 `
             -BinaryPath ./target/release/leanrows.exe
 
-      - name: Open the window in English, Simplified Chinese and Japanese
+      - name: Open the window in English, Simplified Chinese, Japanese and Russian
         shell: pwsh
         run: |
           ./tests/qa/Test-LeanRowsLanguages.ps1 `

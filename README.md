@@ -3,7 +3,7 @@
 **LeanRows is a free, read-only large CSV viewer. It reads the file without
 loading it into memory. The Linux and macOS builds are previews.**
 
-[简体中文](#简体中文) · [日本語](#日本語) · [Website](https://abooodbah.github.io/leanrows/) · [Microsoft Store](https://apps.microsoft.com/detail/9NMV8GKJXSN0) · [Releases](https://github.com/abooodbah/leanrows/releases) ([feed](https://github.com/abooodbah/leanrows/releases.atom)) · [All Lean apps](https://abooodbah.github.io/)
+[简体中文](#简体中文) · [日本語](#日本語) · [Русский](#русский) · [Website](https://abooodbah.github.io/leanrows/) · [Microsoft Store](https://apps.microsoft.com/detail/9NMV8GKJXSN0) · [Releases](https://github.com/abooodbah/leanrows/releases) ([feed](https://github.com/abooodbah/leanrows/releases.atom)) · [All Lean apps](https://abooodbah.github.io/)
 
 [![Android: join the test](https://img.shields.io/badge/Android-join%20the%20test-1a7f37?logo=android&logoColor=white)](#android-closed-test) [![winget](https://img.shields.io/winget/v/abooodbah.LeanRows)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/a/abooodbah/LeanRows) [![GitHub release](https://img.shields.io/github/v/release/abooodbah/leanrows)](https://github.com/abooodbah/leanrows/releases/latest) [![License: MIT](https://img.shields.io/github/license/abooodbah/leanrows)](LICENSE) [![Downloads](https://img.shields.io/github/downloads/abooodbah/leanrows/total)](https://github.com/abooodbah/leanrows/releases)
 
@@ -129,7 +129,7 @@ C library 2.34 or newer.
 
 The window has tabs, find, go to row, copy, zoom, column sorting, hidden
 columns, the separator, encoding and sheet menus, the five themes, English,
-Simplified Chinese and Japanese, keyboard access, names for screen readers,
+Simplified Chinese, Japanese and Russian, keyboard access, names for screen readers,
 and the optional update check, off by default. It runs on X11 and Wayland. File
 managers offer it for CSV, TSV and JSON Lines files; `.xlsx` workbooks open
 from its Open dialog.
@@ -155,7 +155,7 @@ later, on Apple silicon and Intel Macs. Its tests run on macOS 15 on Apple
 silicon, with the Intel build under Rosetta. It opens the same files as the
 Windows app, with tabs, sorting, find with Match case, go to row, hidden
 columns, the separator, encoding and sheet choices, zoom, five themes,
-English, Simplified Chinese and Japanese, and VoiceOver.
+English, Simplified Chinese, Japanese and Russian, and VoiceOver.
 
 ![The LeanRows preview for macOS with a generated CSV of 10 million rows open, on a GitHub Actions macOS 15 runner](site/assets/leanrows-macos.png)
 
@@ -541,14 +541,19 @@ application colors yield to the corresponding system colors.
 
 ## Languages
 
-The interface is in English, Simplified Chinese or Japanese. By default it
-follows the Windows display language, as LeanMark does: Japanese picks
-Japanese, Simplified Chinese picks Simplified Chinese, and every other
-language, Traditional Chinese included, keeps English. The Language group in the settings panel (`Ctrl+/`) can choose
-System, English, 简体中文 or 日本語 instead. The choice applies at once and is
-saved as `Language` under `HKCU\Software\LeanRows`, next to the theme. Key
-names, file names and numbers stay as they are, and text Windows writes, such
-as a file system error, comes in the language Windows uses.
+The interface is in English, Simplified Chinese, Japanese or Russian. By
+default it follows the Windows display language, as LeanMark does: Japanese
+picks Japanese, Russian picks Russian, Simplified Chinese picks Simplified
+Chinese, and every other language, Traditional Chinese, Ukrainian and
+Belarusian included, keeps English. The Language group in the settings panel
+(`Ctrl+/`) can choose System, English, 简体中文, 日本語 or Русский instead. The
+choice applies at once and is saved as `Language` under
+`HKCU\Software\LeanRows`, next to the theme. Key names, file names and numbers
+stay as they are, and text Windows writes, such as a file system error, comes
+in the language Windows uses.
+
+The Russian text counts without plural forms: it writes "строк: 7", not "7
+строк", so the same text is right for 1, 2, 5 and 21.
 
 ### 简体中文
 
@@ -557,6 +562,10 @@ LeanRows 是一款免费的大型 CSV 查看器，适用于 Windows，另有 Lin
 ### 日本語
 
 LeanRows は Windows 向けの無料の大きな CSV ビューアーです。Linux と macOS 向けのプレビュー版もあります。ファイル全体をメモリに読み込まずに、Excel の行数の上限を超える CSV、TSV、JSONL、ログ、.xlsx ファイルを開けます。読み取り専用で、ファイルを変更することはありません。画面は日本語に対応しています。Windows の表示言語が日本語のときは自動で日本語になります。「設定」の「言語」で、「システム」、English、简体中文、日本語から選ぶこともできます。インストール：`winget install abooodbah.LeanRows`。そのほかの説明は上の英語のドキュメントを参照してください。
+
+### Русский
+
+LeanRows: бесплатный просмотрщик больших файлов CSV для Windows, есть также предварительные версии для Linux и macOS. Он открывает CSV, TSV, JSONL, журналы и файлы .xlsx, которые не помещаются в Excel, не загружая их целиком в память, только для чтения и никогда не изменяя файл. Интерфейс есть на русском: он включается сам, если язык отображения Windows русский, а в настройках, в группе «Язык», можно выбрать «Как в системе», English, 简体中文, 日本語 или «Русский». Установка: `winget install abooodbah.LeanRows`. Остальное описано выше, по-английски.
 
 ## Build from source
 
