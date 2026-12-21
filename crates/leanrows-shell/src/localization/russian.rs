@@ -117,7 +117,7 @@ pub(super) const TABLE: Strings = Strings {
     status_settings_scroll_failed: "Не удалось создать полосу прокрутки панели настроек",
     status_settings_error: "Ошибка панели настроек: {error}",
     status_language_failed: "Не удалось сохранить язык",
-    theme_system: "Системная",
+    theme_system: "Система",
     theme_light: "Светлая",
     theme_dark: "Тёмная",
     theme_dim: "Тусклая",
