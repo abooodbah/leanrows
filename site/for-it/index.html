@@ -43,7 +43,7 @@
     <main id="main-content">
       <article class="section task-page">
         <div class="shell task-copy">
-          <p class="eyebrow">For IT · Version 0.9.0</p>
+          <p class="eyebrow">For IT · Version 0.10.0</p>
           <h1>LeanRows for IT</h1>
           <p>
             LeanRows is a free, read-only viewer for large CSV, TSV, JSON Lines, log
@@ -73,10 +73,10 @@
             <a href="https://github.com/abooodbah/leanrows/releases/latest">GitHub release</a>
             has a <code>.sha256</code> file next to it. Compare the package with it:
           </p>
-          <pre><code>Get-FileHash .\LeanRows-v0.9.0-windows-x64-unsigned.zip -Algorithm SHA256
-sha256sum -c LeanRows-v0.9.0-linux-x86_64-preview.deb.sha256
-sha256sum -c LeanRows-v0.9.0-linux-x86_64-preview.AppImage.sha256
-shasum -a 256 -c LeanRows-v0.9.0-macos-universal-preview.sha256</code></pre>
+          <pre><code>Get-FileHash .\LeanRows-v0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
+sha256sum -c LeanRows-v0.10.0-linux-x86_64-preview.deb.sha256
+sha256sum -c LeanRows-v0.10.0-linux-x86_64-preview.AppImage.sha256
+shasum -a 256 -c LeanRows-v0.10.0-macos-universal-preview.sha256</code></pre>
           <p>
             The Windows and macOS checksum files drop the <code>.zip</code> from the
             name; the Linux ones keep <code>.deb</code> and <code>.AppImage</code>.
@@ -85,7 +85,7 @@ shasum -a 256 -c LeanRows-v0.9.0-macos-universal-preview.sha256</code></pre>
             repository's release workflow from the tagged source. With the
             <a href="https://cli.github.com/">GitHub CLI</a>:
           </p>
-          <pre><code>gh attestation verify LeanRows-v0.9.0-windows-x64-unsigned.zip --repo abooodbah/leanrows</code></pre>
+          <pre><code>gh attestation verify LeanRows-v0.10.0-windows-x64-unsigned.zip --repo abooodbah/leanrows</code></pre>
           <p>
             This shows where a file was built. It is not code signing. The Windows
             ZIP is not Authenticode-signed, so Windows may show a SmartScreen
@@ -94,15 +94,15 @@ shasum -a 256 -c LeanRows-v0.9.0-macos-universal-preview.sha256</code></pre>
           </p>
           <div class="table-wrap">
             <table>
-              <caption>SHA-256 of the 0.9.0 packages</caption>
+              <caption>SHA-256 of the 0.10.0 packages</caption>
               <thead>
                 <tr><th scope="col">File</th><th scope="col">Bytes</th><th scope="col">SHA-256</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>LeanRows-v0.9.0-windows-x64-unsigned.zip</code></td><td>645,569</td><td><code>d523d07f3118ead35269180e7545ec3da38f8aead5ba7056a32367ebd1cd5da0</code></td></tr>
-                <tr><td><code>LeanRows-v0.9.0-linux-x86_64-preview.deb</code></td><td>753,640</td><td><code>2905728b5bdf7a17c3f809bdb2b6ffc5c8546e75859e024114e503b285913a2b</code></td></tr>
-                <tr><td><code>LeanRows-v0.9.0-linux-x86_64-preview.AppImage</code></td><td>1,858,040</td><td><code>8b3a52cc201ef3d7410932dfc6aeaf85a8953eef9b251c6908f4a97d26683509</code></td></tr>
-                <tr><td><code>LeanRows-v0.9.0-macos-universal-preview.zip</code></td><td>1,345,032</td><td><code>e03dd8475126441cfccc236735709b159eadae59af43417ea58a29844c9bc912</code></td></tr>
+                <tr><td><code>LeanRows-v0.10.0-windows-x64-unsigned.zip</code></td><td>652,117</td><td><code>3b2146c6932ecff4d566dc1b7ddeb16601346ddaa73f45fbfe94c9d218c85351</code></td></tr>
+                <tr><td><code>LeanRows-v0.10.0-linux-x86_64-preview.deb</code></td><td>760,844</td><td><code>4cfc75f1dd31a97e330edd7134ead3da35b2816f128151ae6b163dff54f2bd1d</code></td></tr>
+                <tr><td><code>LeanRows-v0.10.0-linux-x86_64-preview.AppImage</code></td><td>1,866,232</td><td><code>b4961485e6438479ebdd2c5a0db7c773f1c861ee7a0d56d6bf4c26a0d230e8d9</code></td></tr>
+                <tr><td><code>LeanRows-v0.10.0-macos-universal-preview.zip</code></td><td>1,362,542</td><td><code>a0bf7816a76314be519b51fcc94f98fae5453e4e815f3af8be8b17db2da2919d</code></td></tr>
               </tbody>
             </table>
           </div>
@@ -199,7 +199,7 @@ Remove-Item -LiteralPath "$env:LOCALAPPDATA\LeanRows" -Recurse</code></pre>
           <pre><code>choco install leanrows -y
 choco uninstall leanrows</code></pre>
           <p>Linux (preview):</p>
-          <pre><code>sudo apt install ./LeanRows-v0.9.0-linux-x86_64-preview.deb
+          <pre><code>sudo apt install ./LeanRows-v0.10.0-linux-x86_64-preview.deb
 sudo apt purge leanrows</code></pre>
           <p>macOS (preview):</p>
           <pre><code>brew install --cask abooodbah/tap/leanrows</code></pre>
@@ -232,7 +232,7 @@ sudo apt purge leanrows</code></pre>
             description, the
             <a href="https://github.com/abooodbah/leanrows/blob/main/docs/VALIDATION_STATUS.md">validation status</a>
             and the
-            <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.9.0.md">0.9.0 release notes</a>.
+            <a href="https://github.com/abooodbah/leanrows/blob/main/docs/releases/v0.10.0.md">0.10.0 release notes</a>.
             To report a security problem, see the
             <a href="https://github.com/abooodbah/leanrows/security">security policy</a>.
           </p>

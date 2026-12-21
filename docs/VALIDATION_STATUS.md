@@ -1,10 +1,45 @@
 # Validation status
 
-**Status date:** 2026-12-05<br>
-**Scope:** LeanRows 0.9.0 published release (Windows x64, with the Linux and macOS previews), and the 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
+**Status date:** 2026-12-21<br>
+**Scope:** LeanRows 0.10.0 published release (Windows x64, with the Linux and macOS previews), and the 0.9.0, 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
 public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
-**Current public release:** LeanRows 0.9.0
+**Current public release:** LeanRows 0.10.0
+
+## Published v0.10.0 verification
+
+LeanRows 0.10.0 adds a Russian interface on Windows, Linux and macOS (#133)
+and updates the `windows` crate (#128). It is published on
+[GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.10.0).
+
+The release is anchored to commit `1f670dae758d9df1068a95dc0b239dae4fd77199`
+(the merge of #134) and tag `v0.10.0`. All four tag workflows passed:
+
+| Workflow | Run | Jobs |
+| --- | --- | --- |
+| Windows quality and release | [50767273874](https://github.com/abooodbah/leanrows/actions/runs/50767273874) | quality gates and Windows x64 package, published the release, deployed the product page |
+| Linux package | [50767273920](https://github.com/abooodbah/leanrows/actions/runs/50767273920) | `.deb` and AppImage built and checked, files attested and added to the release |
+| macOS app | [50767273761](https://github.com/abooodbah/leanrows/actions/runs/50767273761) | window and grid tests, universal package, ZIP attested and added to the release |
+| Microsoft Store package | [50767273813](https://github.com/abooodbah/leanrows/actions/runs/50767273813) | MSIX built from the published ZIP, installed test-signed, started and removed |
+
+| Published evidence field | v0.10.0 result |
+| --- | --- |
+| Release | [LeanRows v0.10.0](https://github.com/abooodbah/leanrows/releases/tag/v0.10.0), published 2026-12-21, not a draft or pre-release, has 17 files: the four packages below, each with a `.sha256` sidecar, the macOS `.metadata.json`, and the eight `runtime-source-*` files of the AppImage runtime. |
+| Windows package | `LeanRows-v0.10.0-windows-x64-unsigned.zip`, 652,117 bytes, SHA-256 `3b2146c6932ecff4d566dc1b7ddeb16601346ddaa73f45fbfe94c9d218c85351`. The tag run reports `leanrows.exe` at 1,374,720 bytes. |
+| Linux packages | `LeanRows-v0.10.0-linux-x86_64-preview.deb`, 760,844 bytes, SHA-256 `4cfc75f1dd31a97e330edd7134ead3da35b2816f128151ae6b163dff54f2bd1d`; `LeanRows-v0.10.0-linux-x86_64-preview.AppImage`, 1,866,232 bytes, SHA-256 `b4961485e6438479ebdd2c5a0db7c773f1c861ee7a0d56d6bf4c26a0d230e8d9`. |
+| macOS package | `LeanRows-v0.10.0-macos-universal-preview.zip`, 1,362,542 bytes, SHA-256 `a0bf7816a76314be519b51fcc94f98fae5453e4e815f3af8be8b17db2da2919d`. |
+| Public package | The four packages were downloaded from the release and each matched its `.sha256` sidecar. |
+| Build provenance | `gh attestation verify` passed for each of the four packages. Each attestation names `refs/tags/v0.10.0`, commit `1f670da` and the workflow that built it (`windows.yml`, `linux.yml` or `macos.yml`). |
+| Store package | `LeanRows-v0.10.0-x64.msix`, identity version `0.10.0.0`, SHA-256 `f83ba9fdda537961068ed253a4af72480f6b7b2efe2baf0ba1a444ef312f9f63`, as logged by the Store package run. |
+
+The numbers come from `gh release view v0.10.0 --json assets`, the sidecars
+and the tag runs. No new performance measurement was made for 0.10.0. Not
+checked for 0.10.0: the full local QA receipt, the live installer cycle, and
+checks by hand. A native Russian speaker has not read the Russian text. The
+Linux preview has not run on a real GNOME or KDE desktop or with Orca, and
+nothing in the macOS preview has been checked on a real Mac. This status update
+is a post-release documentation change on `main`; it is not part of the
+`v0.10.0` tag.
 
 ## Published v0.9.0 verification
 
