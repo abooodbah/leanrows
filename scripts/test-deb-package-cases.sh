@@ -67,6 +67,7 @@ outside_usr() { mkdir -p "$1/opt/leanrows"; echo x > "$1/opt/leanrows/extra"; ch
 extra_file() { mkdir -p "$1/usr/share/leanrows"; echo x > "$1/usr/share/leanrows/extra"; chmod 644 "$1/usr/share/leanrows/extra"; }
 group_writable() { chmod 775 "$1/usr/bin/leanrows"; }
 other_binary() { printf '\0' >> "$1/usr/bin/leanrows"; }
+with_symbols() { objcopy --add-symbol kept=.text:0,function,global "$1/usr/bin/leanrows"; }
 same_tree() { :; }
 other_notices() { echo x >> "$1/usr/share/doc/leanrows/THIRD_PARTY_NOTICES.md"; }
 desktop_file() { sed -i "$2" "$1/usr/share/applications/$app_id.desktop"; }
@@ -88,6 +89,7 @@ case_ extra-file "unexpected files" extra_file
 case_ not-root "entries not owned by root" same_tree user
 case_ group-writable "unexpected modes" group_writable
 case_ other-binary "the packaged binary is not" other_binary
+case_ symbols "the packaged binary keeps its symbol table" with_symbols
 case_ other-notices "the notices file is not THIRD_PARTY_NOTICES.md" other_notices
 case_ checksum "the checksum does not match" same_tree
 case_ xlsx-type "desktop MimeType is" xlsx_type

@@ -18,6 +18,11 @@ rust-version = "1.97"
 license = "MIT"
 repository = "https://github.com/abooodbah/leanrows"
 
+# Nothing reads the symbol table at run time; it was about a third of the
+# Linux executable.
+[profile.release]
+strip = "symbols"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
