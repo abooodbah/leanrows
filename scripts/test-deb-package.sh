@@ -9,7 +9,8 @@
 #   BINARY   the build the package must hold, byte for byte (optional)
 #
 # Needs dpkg-deb, python3, desktop-file-validate (desktop-file-utils),
-# appstreamcli (appstream) and update-mime-database (shared-mime-info).
+# appstreamcli (appstream), update-mime-database (shared-mime-info) and
+# readelf (binutils).
 set -euo pipefail
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -22,7 +23,7 @@ binary=${3:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
 fail() { echo "deb test: $*" >&2; exit 1; }
 
-for command in dpkg-deb python3 desktop-file-validate appstreamcli update-mime-database sha256sum; do
+for command in dpkg-deb python3 desktop-file-validate appstreamcli update-mime-database sha256sum readelf; do
   command -v "$command" >/dev/null || fail "$command is not installed"
 done
 [ -f "$package" ] || fail "no package at $package"
@@ -95,6 +96,11 @@ trap 'rm -rf "$work"' EXIT
 dpkg-deb -x "$package" "$work/root"
 files="$work/root/usr/share"
 
+# The release profile strips the symbol table: nothing reads it at run time,
+# and it was about a third of the executable.
+if readelf -S --wide "$work/root/usr/bin/leanrows" | grep -Fq ' .symtab '; then
+  fail "the packaged binary keeps its symbol table"
+fi
 if [ -n "$binary" ]; then
   cmp -s "$binary" "$work/root/usr/bin/leanrows" || fail "the packaged binary is not $binary"
 fi
