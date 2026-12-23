@@ -19,6 +19,7 @@ struct MemorySource {
     bytes: Vec<u8>,
     largest_request: Cell<usize>,
     reads: Cell<u64>,
+    size_checks: Cell<u64>,
 }
 
 impl MemorySource {
@@ -27,12 +28,15 @@ impl MemorySource {
             bytes,
             largest_request: Cell::new(0),
             reads: Cell::new(0),
+            size_checks: Cell::new(0),
         }
     }
 }
 
 impl PositionedRead for MemorySource {
     fn size(&self) -> io::Result<u64> {
+        self.size_checks
+            .set(self.size_checks.get().saturating_add(1));
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 
@@ -303,6 +307,115 @@ fn matcher_spans_chunks_but_not_line_delimiters() -> Result<(), Box<dyn Error>> 
         QueryStepStatus::Complete
     );
     assert_eq!(crossing.hit_count(), 0);
+    Ok(())
+}
+
+/// Every hit of `needle` inside each LF-terminated line of `input`, as
+/// (row, start, end), found without the engine.
+fn naive_line_hits(input: &[u8], needle: &[u8]) -> Vec<(u64, u64, u64)> {
+    let mut hits = Vec::new();
+    let mut line_start = 0;
+    for (row, line) in input.split(|byte| *byte == b'\n').enumerate() {
+        if needle.len() <= line.len() {
+            for start in 0..=line.len() - needle.len() {
+                if &line[start..start + needle.len()] == needle {
+                    let start = (line_start + start) as u64;
+                    hits.push((row as u64, start, start + needle.len() as u64));
+                }
+            }
+        }
+        line_start += line.len() + 1;
+    }
+    hits
+}
+
+fn session_hits<R: PositionedRead>(
+    session: &mut QuerySession<R>,
+) -> Result<Vec<(u64, u64, u64)>, QueryError> {
+    let mut hits = Vec::new();
+    for index in 0..session.hit_count() {
+        let hit = session.read_hit(index)?.ok_or(QueryError::ScratchCorrupt)?;
+        hits.push((hit.row(), hit.span().start(), hit.span().end()));
+    }
+    Ok(hits)
+}
+
+#[test]
+fn hits_match_a_naive_search_for_every_buffer_and_work_size() -> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let token = CancellationToken::new();
+    let mut input = Vec::new();
+    for row in 0..40_u32 {
+        let repeat = usize::try_from(row % 5)?;
+        input.extend_from_slice(format!("r{row}:").as_bytes());
+        input.extend(std::iter::repeat_n(b"abab".as_slice(), repeat).flatten());
+        input.extend_from_slice(b"\n");
+    }
+    let expected = naive_line_hits(&input, b"aba");
+    assert!(expected.len() > 40);
+    for read_buffer in [1, 2, 3, 5, 7, 16, 64, 4_096] {
+        for work in [1, 4, 9, 64, 100_000] {
+            let mut session = QuerySession::new(
+                MemorySource::new(input.clone()),
+                b"aba",
+                LiteralMatchMode::Exact,
+                config(ViewportFormat::Lines, read_buffer, 3, LARGE_QUOTA)?,
+                &scratch,
+            )?;
+            assert_eq!(
+                run_to_terminal(&mut session, &token, work)?,
+                QueryStepStatus::Complete
+            );
+            assert_eq!(
+                session_hits(&mut session)?,
+                expected,
+                "buffer {read_buffer}, work {work}"
+            );
+            assert!(session.source().largest_request.get() <= read_buffer);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn short_records_are_searched_from_one_read_per_buffer() -> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let mut input = Vec::new();
+    for row in 0..2_000_u32 {
+        input.extend_from_slice(format!("{row:05},row-{row:05}\n").as_bytes());
+    }
+    assert!(input.len() < 64 * 1_024);
+    let mut session = QuerySession::new(
+        MemorySource::new(input.clone()),
+        b"row-01999",
+        LiteralMatchMode::Exact,
+        config(
+            ViewportFormat::Delimited(CsvDialect::csv()),
+            64 * 1_024,
+            1,
+            LARGE_QUOTA,
+        )?,
+        &scratch,
+    )?;
+    let token = CancellationToken::new();
+    assert_eq!(
+        run_to_terminal(&mut session, &token, 64 * 1_024)?,
+        QueryStepStatus::Complete
+    );
+    assert_eq!(
+        session_hits(&mut session)?,
+        naive_line_hits(&input, b"row-01999")
+    );
+    // The whole file fits the buffer: one read, and source checks per work
+    // step and read rather than per record.
+    assert_eq!(session.source().reads.get(), 1);
+    assert!(
+        session.source().size_checks.get() <= 16,
+        "{} size checks",
+        session.source().size_checks.get()
+    );
     Ok(())
 }
 
