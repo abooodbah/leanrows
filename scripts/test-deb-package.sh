@@ -101,6 +101,12 @@ files="$work/root/usr/share"
 if readelf -S --wide "$work/root/usr/bin/leanrows" | grep -Fq ' .symtab '; then
   fail "the packaged binary keeps its symbol table"
 fi
+# The executable is most of the download. The limit leaves about 7% over the
+# size it was set at, 1,672,512 bytes; a change that needs more raises it.
+max_binary_bytes=1800000
+binary_bytes=$(stat -c %s "$work/root/usr/bin/leanrows")
+[ "$binary_bytes" -le "$max_binary_bytes" ] ||
+  fail "the packaged binary is over $max_binary_bytes bytes: $binary_bytes"
 if [ -n "$binary" ]; then
   cmp -s "$binary" "$work/root/usr/bin/leanrows" || fail "the packaged binary is not $binary"
 fi

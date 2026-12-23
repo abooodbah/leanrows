@@ -22,6 +22,10 @@ repository = "https://github.com/abooodbah/leanrows"
 # Linux executable.
 [profile.release]
 strip = "symbols"
+# One unit for the whole program: code that nothing calls goes, in every
+# crate, and so do the copies separate units keep. Builds take longer.
+lto = "fat"
+codegen-units = 1
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
