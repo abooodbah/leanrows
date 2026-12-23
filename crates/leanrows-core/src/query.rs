@@ -1552,9 +1552,12 @@ mod tests {
             {
             }
             assert_eq!(session.hit_count(), 1);
-            // One for each 16 KiB between looks at the token, and one for
-            // each byte of the match.
-            assert!(PASSES.get() <= 16, "{} passes", PASSES.get());
+            // The scanner leaves 4,089 bytes of the first step's work, one
+            // pass. The second step looks at the token every 16 KiB, four
+            // passes, the last of which goes on to the first byte of the
+            // match; its other five bytes take one each. Fewer would mean
+            // a look was skipped.
+            assert_eq!(PASSES.get(), 10);
         }
         std::fs::remove_dir_all(&directory)?;
         Ok(())
