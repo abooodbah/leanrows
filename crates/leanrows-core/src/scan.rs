@@ -467,14 +467,18 @@ impl CsvBoundaryScanner {
         F: FnMut(RecordSpan) -> EmitControl,
     {
         let mut consumed = 0;
+        let mut next_check = 0;
         while consumed < chunk.len() {
-            if cancel.is_some_and(|check| {
-                consumed % check.every == 0 && check.token.is_cancelled(check.generation)
-            }) {
-                return Ok(ScanProgress {
-                    consumed,
-                    status: ScanStatus::Cancelled,
-                });
+            if let Some(check) = cancel
+                && consumed == next_check
+            {
+                if check.token.is_cancelled(check.generation) {
+                    return Ok(ScanProgress {
+                        consumed,
+                        status: ScanStatus::Cancelled,
+                    });
+                }
+                next_check = next_check.saturating_add(check.every);
             }
 
             let byte = chunk[consumed];
@@ -517,6 +521,35 @@ impl CsvBoundaryScanner {
                         status: ScanStatus::Stopped,
                     });
                 }
+                continue;
+            }
+
+            // Inside an unquoted field only a delimiter or a line end, and
+            // inside a quoted field only a quote, can change anything: step
+            // over the bytes before it at once, up to the next cancellation
+            // check.
+            let stop = if cancel.is_some() {
+                next_check.min(chunk.len())
+            } else {
+                chunk.len()
+            };
+            let rest = chunk.get(consumed..stop).unwrap_or_default();
+            let run = match self.state {
+                CsvState::Unquoted => rest
+                    .iter()
+                    .position(|&next| {
+                        next == self.dialect.delimiter || next == b'\r' || next == b'\n'
+                    })
+                    .unwrap_or(rest.len()),
+                CsvState::Quoted => rest
+                    .iter()
+                    .position(|&next| next == self.dialect.quote)
+                    .unwrap_or(rest.len()),
+                CsvState::FieldStart | CsvState::QuoteClosed => 0,
+            };
+            if run > 0 {
+                self.advance_offset_by(run)?;
+                consumed += run;
                 continue;
             }
 
@@ -598,9 +631,13 @@ impl CsvBoundaryScanner {
     }
 
     fn advance_offset(&mut self) -> Result<(), ScanError> {
-        self.offset = self
-            .offset
-            .checked_add(1)
+        self.advance_offset_by(1)
+    }
+
+    fn advance_offset_by(&mut self, bytes: usize) -> Result<(), ScanError> {
+        self.offset = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| self.offset.checked_add(bytes))
             .ok_or(ScanError::OffsetOverflow)?;
         Ok(())
     }
@@ -764,14 +801,18 @@ impl LineBoundaryScanner {
         F: FnMut(RecordSpan) -> EmitControl,
     {
         let mut consumed = 0;
+        let mut next_check = 0;
         while consumed < chunk.len() {
-            if cancel.is_some_and(|check| {
-                consumed % check.every == 0 && check.token.is_cancelled(check.generation)
-            }) {
-                return Ok(ScanProgress {
-                    consumed,
-                    status: ScanStatus::Cancelled,
-                });
+            if let Some(check) = cancel
+                && consumed == next_check
+            {
+                if check.token.is_cancelled(check.generation) {
+                    return Ok(ScanProgress {
+                        consumed,
+                        status: ScanStatus::Cancelled,
+                    });
+                }
+                next_check = next_check.saturating_add(check.every);
             }
             let byte = chunk[consumed];
 
@@ -815,8 +856,21 @@ impl LineBoundaryScanner {
                 }
                 continue;
             }
-            self.advance_offset()?;
-            consumed += 1;
+            // Step over the bytes before the next line end at once, up to
+            // the next cancellation check.
+            let stop = if cancel.is_some() {
+                next_check.min(chunk.len())
+            } else {
+                chunk.len()
+            };
+            let rest = chunk.get(consumed..stop).unwrap_or_default();
+            let run = rest
+                .iter()
+                .position(|&next| next == b'\r' || next == b'\n')
+                .unwrap_or(rest.len())
+                .max(1);
+            self.advance_offset_by(run)?;
+            consumed += run;
         }
         Ok(ScanProgress {
             consumed,
@@ -853,9 +907,13 @@ impl LineBoundaryScanner {
     }
 
     fn advance_offset(&mut self) -> Result<(), ScanError> {
-        self.offset = self
-            .offset
-            .checked_add(1)
+        self.advance_offset_by(1)
+    }
+
+    fn advance_offset_by(&mut self, bytes: usize) -> Result<(), ScanError> {
+        self.offset = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| self.offset.checked_add(bytes))
             .ok_or(ScanError::OffsetOverflow)?;
         Ok(())
     }
