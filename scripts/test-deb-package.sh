@@ -96,13 +96,13 @@ trap 'rm -rf "$work"' EXIT
 dpkg-deb -x "$package" "$work/root"
 files="$work/root/usr/share"
 
-if [ -n "$binary" ]; then
-  cmp -s "$binary" "$work/root/usr/bin/leanrows" || fail "the packaged binary is not $binary"
-fi
 # The release profile strips the symbol table: nothing reads it at run time,
 # and it was about a third of the executable.
 if readelf -S --wide "$work/root/usr/bin/leanrows" | grep -Fq ' .symtab '; then
   fail "the packaged binary keeps its symbol table"
+fi
+if [ -n "$binary" ]; then
+  cmp -s "$binary" "$work/root/usr/bin/leanrows" || fail "the packaged binary is not $binary"
 fi
 cmp -s "$root/LICENSE" "$files/doc/leanrows/copyright" || fail "the copyright file is not LICENSE"
 cmp -s "$root/THIRD_PARTY_NOTICES.md" "$files/doc/leanrows/THIRD_PARTY_NOTICES.md" ||
