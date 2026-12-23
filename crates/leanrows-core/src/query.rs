@@ -835,9 +835,15 @@ impl<R: PositionedRead> QuerySession<R> {
                 self.status = QueryStepStatus::Cancelled;
                 return Ok(self.status);
             }
-            // Every read checks the source before and after it, so after
-            // this first check no byte is used that a check has not followed.
-            if first {
+            // Every read checks the source before and after it, so after the
+            // first check of a step no byte is used that a check has not
+            // followed. The check at the end of the source sees a change
+            // made since the last read before the search completes.
+            let at_end = self.pending.is_none()
+                && self
+                    .scanner_offset()
+                    .is_none_or(|offset| offset >= self.source_snapshot.size());
+            if first || at_end {
                 self.ensure_source_unchanged()?;
                 first = false;
             }
