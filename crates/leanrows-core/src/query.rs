@@ -730,6 +730,12 @@ pub struct QuerySession<R> {
     literal: CompiledLiteral,
     config: QuerySessionConfig,
     buffer: Vec<u8>,
+    /// The source offset of `buffer[0]` and how many bytes from there the
+    /// last checked read left in it. The scanner and the matcher take their
+    /// bytes from here while they are inside it, so a buffer of short
+    /// records is read and checked once, not twice per record.
+    window_start: u64,
+    window_len: usize,
     pending: Option<PendingRecord>,
     scratch: ScratchHitStore,
     page: HitPageBuffer,
@@ -784,6 +790,8 @@ impl<R: PositionedRead> QuerySession<R> {
             literal,
             config,
             buffer,
+            window_start: 0,
+            window_len: 0,
             pending: None,
             scratch,
             page,
@@ -821,12 +829,18 @@ impl<R: PositionedRead> QuerySession<R> {
         }
         self.status = QueryStepStatus::Running;
 
+        let mut first = true;
         loop {
             if token.is_cancelled(generation) {
                 self.status = QueryStepStatus::Cancelled;
                 return Ok(self.status);
             }
-            self.ensure_source_unchanged()?;
+            // Every read checks the source before and after it, so after
+            // this first check no byte is used that a check has not followed.
+            if first {
+                self.ensure_source_unchanged()?;
+                first = false;
+            }
             if self.pending.is_some() {
                 let outcome = self.advance_pending(remaining, token, generation)?;
                 remaining = remaining.saturating_sub(outcome.processed);
@@ -1031,6 +1045,34 @@ impl<R: PositionedRead> QuerySession<R> {
         }
     }
 
+    /// The buffer range holding up to `request` source bytes from `offset`,
+    /// which must be before the end of the source. Bytes already in the
+    /// buffer from the last checked read are used as they are; otherwise the
+    /// buffer is filled from `offset` with one checked read.
+    fn checked_bytes_at(
+        &mut self,
+        offset: u64,
+        request: usize,
+    ) -> Result<std::ops::Range<usize>, QueryError> {
+        if let Some(start) = offset
+            .checked_sub(self.window_start)
+            .and_then(|relative| usize::try_from(relative).ok())
+            .filter(|relative| *relative < self.window_len)
+        {
+            let count = request.min(self.window_len - start);
+            return Ok(start..start + count);
+        }
+        self.window_len = 0;
+        let remaining_source = self.source_snapshot.size().saturating_sub(offset);
+        let fill = usize::try_from(remaining_source)
+            .unwrap_or(usize::MAX)
+            .min(self.buffer.len());
+        let count = self.checked_read_at(offset, fill)?;
+        self.window_start = offset;
+        self.window_len = count;
+        Ok(0..request.min(count))
+    }
+
     fn checked_read_at(&mut self, offset: u64, request: usize) -> Result<usize, QueryError> {
         self.ensure_source_unchanged()?;
         let count = self.source.read_at(offset, &mut self.buffer[..request])?;
@@ -1072,14 +1114,14 @@ impl<R: PositionedRead> QuerySession<R> {
             .unwrap_or(usize::MAX)
             .min(self.buffer.len())
             .min(work_bytes);
-        let count = self.checked_read_at(offset, request)?;
+        let bytes = self.checked_bytes_at(offset, request)?;
         let mut emitted = None;
         let progress = self
             .scanner
             .as_mut()
             .ok_or(QueryError::ScratchCorrupt)?
             .feed_one(
-                &self.buffer[..count],
+                &self.buffer[bytes],
                 token,
                 generation,
                 self.config.cancellation_check_bytes,
@@ -1106,19 +1148,20 @@ impl<R: PositionedRead> QuerySession<R> {
             .unwrap_or(usize::MAX)
             .min(self.buffer.len())
             .min(work_bytes);
-        let count = self.checked_read_at(pending.cursor, request)?;
-        self.match_pending_bytes(count, token, generation)
+        let bytes = self.checked_bytes_at(pending.cursor, request)?;
+        self.match_pending_bytes(bytes, token, generation)
     }
 
     fn match_pending_bytes(
         &mut self,
-        count: usize,
+        bytes: std::ops::Range<usize>,
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<PendingAdvance, QueryError> {
         let pending = self.pending.ok_or(QueryError::ScratchCorrupt)?;
         let mut state = pending.matcher_state;
         let mut processed = 0;
+        let count = bytes.len();
         while processed < count {
             if processed % self.config.cancellation_check_bytes.get() == 0
                 && token.is_cancelled(generation)
@@ -1126,7 +1169,7 @@ impl<R: PositionedRead> QuerySession<R> {
                 self.update_pending_cursor(pending.cursor, processed, state)?;
                 return Ok(PendingAdvance::cancelled(processed));
             }
-            let byte = self.buffer[processed];
+            let byte = self.buffer[bytes.start + processed];
             let (next_state, matched) = self.literal.advance(state, byte);
             state = next_state;
             processed += 1;
