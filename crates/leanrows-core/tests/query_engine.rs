@@ -68,6 +68,8 @@ struct MutableFingerprintSource {
     identity: Cell<u128>,
     revision: Cell<u128>,
     mutate_after_read: Cell<Option<SourceMutation>>,
+    mutate_after_checked_read: Cell<Option<SourceMutation>>,
+    read_since_check: Cell<bool>,
 }
 
 impl MutableFingerprintSource {
@@ -77,6 +79,8 @@ impl MutableFingerprintSource {
             identity: Cell::new(1),
             revision: Cell::new(1),
             mutate_after_read: Cell::new(None),
+            mutate_after_checked_read: Cell::new(None),
+            read_since_check: Cell::new(false),
         }
     }
 
@@ -105,6 +109,12 @@ impl MutableFingerprintSource {
         self.mutate_after_read.set(Some(mutation));
     }
 
+    /// Changes the source once the check that follows the next read has
+    /// passed, so only a later check can see it.
+    fn mutate_after_next_checked_read(&self, mutation: SourceMutation) {
+        self.mutate_after_checked_read.set(Some(mutation));
+    }
+
     fn restore(&self, bytes: &[u8]) {
         self.bytes.replace(bytes.to_vec());
         self.identity.set(1);
@@ -119,11 +129,17 @@ impl PositionedRead for MutableFingerprintSource {
     }
 
     fn fingerprint(&self) -> io::Result<SourceFingerprint> {
-        Ok(SourceFingerprint::with_evidence(
+        let fingerprint = SourceFingerprint::with_evidence(
             self.size()?,
             Some(SourceIdentity::new(9, self.identity.get())),
             Some(SourceRevision::new(self.revision.get(), 0)),
-        ))
+        );
+        if self.read_since_check.replace(false)
+            && let Some(mutation) = self.mutate_after_checked_read.take()
+        {
+            self.mutate(mutation);
+        }
+        Ok(fingerprint)
     }
 
     fn read_at(&self, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
@@ -135,6 +151,7 @@ impl PositionedRead for MutableFingerprintSource {
         let count = destination.len().min(bytes.len() - start);
         destination[..count].copy_from_slice(&bytes[start..start + count]);
         drop(bytes);
+        self.read_since_check.set(true);
         if let Some(mutation) = self.mutate_after_read.take() {
             self.mutate(mutation);
         }
@@ -697,6 +714,48 @@ fn query_mid_read_rewrite_is_discarded_before_scanner_or_matcher_state_changes()
         .is_source_integrity_failure()
     );
     assert_eq!(session.progress().scanned_bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_change_after_the_last_checked_read_is_seen_before_the_search_completes()
+-> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    for format in [
+        ViewportFormat::Lines,
+        ViewportFormat::Delimited(CsvDialect::csv()),
+    ] {
+        for input in [
+            b"needle\nother\n".as_slice(),
+            b"needle\nother",
+            b"needle\r\nother\r",
+        ] {
+            for mutation in [
+                SourceMutation::Append,
+                SourceMutation::Truncate,
+                SourceMutation::Rewrite,
+                SourceMutation::Replace,
+            ] {
+                let source = MutableFingerprintSource::new(input.to_vec());
+                let mut session = QuerySession::new(
+                    source,
+                    b"needle",
+                    LiteralMatchMode::Exact,
+                    config(format, 64, 1, LARGE_QUOTA)?,
+                    &scratch,
+                )?;
+                session.source().mutate_after_next_checked_read(mutation);
+                // One step has the budget to search the whole input.
+                let token = CancellationToken::new();
+                let error = query_error(
+                    session.advance(1_024, &token, token.snapshot()),
+                    "a search of a changed source must not complete",
+                )?;
+                assert!(error.is_source_integrity_failure(), "{mutation:?}");
+            }
+        }
+    }
     Ok(())
 }
 
