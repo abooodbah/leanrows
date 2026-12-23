@@ -227,24 +227,26 @@ impl XmlTokenizer {
         }
     }
 
-    fn push_text(&mut self, byte: u8) {
-        if !self.collect {
+    /// Collects decoded text, up to the limit. Like the helpers below it is
+    /// not inlined: copies of them in `feed` cost more code than the calls.
+    #[inline(never)]
+    fn push_text(&mut self, bytes: &[u8]) {
+        if !self.collect || bytes.is_empty() {
             return;
         }
         self.have_text = true;
-        self.text_total += 1;
-        if self.text.len() < self.text_limit {
-            self.text.push(byte);
-        } else {
-            self.text_truncated = true;
-        }
+        self.text_total += bytes.len() as u64;
+        let room = self.text_limit.saturating_sub(self.text.len());
+        self.text_truncated |= bytes.len() > room;
+        self.text.extend_from_slice(&bytes[..bytes.len().min(room)]);
     }
 
+    #[inline(never)]
     fn push_raw_text(&mut self, byte: u8) {
         // XML end-of-line handling: CRLF and a lone CR become LF.
         if self.pending_cr {
             self.pending_cr = false;
-            self.push_text(b'\n');
+            self.push_text(b"\n");
             if byte == b'\n' {
                 return;
             }
@@ -252,22 +254,29 @@ impl XmlTokenizer {
         if byte == b'\r' {
             self.pending_cr = true;
         } else {
-            self.push_text(byte);
+            self.push_text(&[byte]);
         }
     }
 
+    #[inline(never)]
     fn flush_cr(&mut self) {
         if self.pending_cr {
             self.pending_cr = false;
-            self.push_text(b'\n');
+            self.push_text(b"\n");
         }
     }
 
-    fn push_tag(&mut self, byte: u8) -> Result<(), XlsxError> {
-        if self.tag.len() >= self.max_tag_bytes {
+    /// Adds the byte before `index` to the tag, and with it the bytes after
+    /// it that change nothing: inside a value quoted by `quote` those up to
+    /// that quote, otherwise those up to a quote, '<' or '>'.
+    #[inline(never)]
+    fn push_tag(&mut self, input: &[u8], index: &mut usize, quote: u8) -> Result<(), XlsxError> {
+        let stops = if quote == 0 { TAG_STOPS } else { 1 << quote };
+        let run = take_run(input, index, stops);
+        if run.len() > self.max_tag_bytes.saturating_sub(self.tag.len()) {
             return Err(self.malformed("a tag is longer than the limit"));
         }
-        self.tag.push(byte);
+        self.tag.extend_from_slice(run);
         Ok(())
     }
 
@@ -318,8 +327,12 @@ impl XmlTokenizer {
                         self.flush_cr();
                         self.entity.clear();
                         self.state = State::TextEntity;
-                    } else {
+                    } else if byte == b'\r' || self.pending_cr {
                         self.push_raw_text(byte);
+                    } else {
+                        // Text up to the next markup, entity or CR, at once.
+                        let run = take_run(input, &mut index, TEXT_STOPS);
+                        self.push_text(run);
                     }
                 }
                 State::TextEntity => {
@@ -327,9 +340,7 @@ impl XmlTokenizer {
                         let mut decoded = [0_u8; 4];
                         let length = decode_entity(&self.entity, &mut decoded)
                             .map_err(|reason| self.malformed(reason))?;
-                        for value in &decoded[..length] {
-                            self.push_text(*value);
-                        }
+                        self.push_text(&decoded[..length]);
                         self.state = State::Text;
                     } else if self.entity.len() >= MAX_ENTITY_BYTES {
                         return Err(self.malformed("an entity reference is too long"));
@@ -357,34 +368,32 @@ impl XmlTokenizer {
                         if is_space(byte) || byte == b'>' {
                             return Err(self.malformed("a tag has no name"));
                         }
-                        self.push_tag(byte)?;
+                        self.push_tag(input, &mut index, 0)?;
                         self.state = State::Tag {
                             end: false,
                             quote: 0,
                         };
                     }
                 },
-                State::Tag { end, quote } => {
-                    if quote != 0 {
-                        if byte == quote {
-                            self.state = State::Tag { end, quote: 0 };
-                        }
-                        self.push_tag(byte)?;
-                    } else if byte == b'>' {
+                State::Tag { end, mut quote } => {
+                    if quote == 0 && byte == b'>' {
                         self.state = State::Text;
                         if end {
                             return Ok((index, Some(XmlEvent::End)));
                         }
                         let empty = self.tag.last() == Some(&b'/');
                         return Ok((index, Some(XmlEvent::Start { empty })));
-                    } else {
-                        if byte == b'"' || byte == b'\'' {
-                            self.state = State::Tag { end, quote: byte };
-                        } else if byte == b'<' {
-                            return Err(self.malformed("'<' inside a tag"));
-                        }
-                        self.push_tag(byte)?;
                     }
+                    if quote == 0 && byte == b'<' {
+                        return Err(self.malformed("'<' inside a tag"));
+                    }
+                    if quote == byte {
+                        quote = 0;
+                    } else if quote == 0 && matches!(byte, b'"' | b'\'') {
+                        quote = byte;
+                    }
+                    self.state = State::Tag { end, quote };
+                    self.push_tag(input, &mut index, quote)?;
                 }
                 State::Bang => {
                     self.instruction.push(byte);
@@ -504,6 +513,36 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// What ends a run of plain text, and a run of a tag's bytes outside quotes.
+const TEXT_STOPS: u64 = stops(b"<&\r");
+const TAG_STOPS: u64 = stops(b"\"'<>");
+
+/// Bytes below 64 as the bits of a mask, for `take_run`.
+const fn stops(bytes: &[u8]) -> u64 {
+    let mut mask = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        mask |= 1 << bytes[index];
+        index += 1;
+    }
+    mask
+}
+
+/// The byte before `index`, whatever it is, and the bytes after it up to the
+/// first in the mask `stops`. Moves `index` past them.
+#[inline(never)]
+fn take_run<'a>(input: &'a [u8], index: &mut usize, stops: u64) -> &'a [u8] {
+    let rest = input.get(*index - 1..).unwrap_or_default();
+    let mut length = 1;
+    while let Some(byte) = rest.get(length)
+        && (*byte >= 64 || stops >> *byte & 1 == 0)
+    {
+        length += 1;
+    }
+    *index += length - 1;
+    rest.get(..length).unwrap_or_default()
 }
 
 const fn is_space(byte: u8) -> bool {
