@@ -451,6 +451,27 @@ impl CompiledLiteral {
         })
     }
 
+    /// How many bytes at the start of `bytes` cannot start a match. Not
+    /// inlined, and one byte to a turn: unrolled into the matcher's loop it
+    /// cost more code than the calls cost time.
+    #[inline(never)]
+    fn bytes_before_start(&self, bytes: &[u8]) -> usize {
+        let first = self.bytes[0];
+        let other = if self.mode == LiteralMatchMode::AsciiCaseInsensitive {
+            first.to_ascii_uppercase()
+        } else {
+            first
+        };
+        let mut skipped = 0;
+        while let Some(byte) = bytes.get(skipped)
+            && *byte != first
+            && *byte != other
+        {
+            skipped += 1;
+        }
+        skipped
+    }
+
     fn advance(&self, mut state: usize, byte: u8) -> (usize, bool) {
         let candidate = if self.mode == LiteralMatchMode::AsciiCaseInsensitive {
             byte.to_ascii_lowercase()
@@ -1155,16 +1176,32 @@ impl<R: PositionedRead> QuerySession<R> {
         let pending = self.pending.ok_or(QueryError::ScratchCorrupt)?;
         let mut state = pending.matcher_state;
         let mut processed = 0;
+        let mut next_check = 0;
         let mut stopped = None;
         let count = bytes.len();
         while processed < count {
             #[cfg(test)]
             tests::count_pass();
-            if processed % self.config.cancellation_check_bytes.get() == 0
-                && token.is_cancelled(generation)
-            {
-                stopped = Some(PendingStatus::Cancelled);
-                break;
+            if processed == next_check {
+                if token.is_cancelled(generation) {
+                    stopped = Some(PendingStatus::Cancelled);
+                    break;
+                }
+                next_check = next_check.saturating_add(self.config.cancellation_check_bytes.get());
+            }
+            if state == 0 {
+                // Nothing of the needle has matched, so nothing changes
+                // before its next first byte: step there at once, but not
+                // past the next look at the token.
+                let stop = next_check.min(count);
+                let ahead = self
+                    .buffer
+                    .get(bytes.start + processed..bytes.start + stop)
+                    .unwrap_or_default();
+                processed += self.literal.bytes_before_start(ahead);
+                if processed == stop {
+                    continue;
+                }
             }
             let byte = self.buffer[bytes.start + processed];
             let (next_state, matched) = self.literal.advance(state, byte);
