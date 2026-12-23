@@ -718,6 +718,50 @@ fn query_mid_read_rewrite_is_discarded_before_scanner_or_matcher_state_changes()
 }
 
 #[test]
+fn a_change_between_steps_is_seen_while_the_buffer_still_holds_unsearched_bytes()
+-> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let input = b"needle\nneedle\nneedle\n";
+    for mutation in [
+        SourceMutation::Append,
+        SourceMutation::Truncate,
+        SourceMutation::Rewrite,
+        SourceMutation::Replace,
+    ] {
+        // Every step but the first starts inside the one buffer's bytes.
+        for steps_before in 1..12 {
+            let mut session = QuerySession::new(
+                MutableFingerprintSource::new(input.to_vec()),
+                b"needle",
+                LiteralMatchMode::Exact,
+                config(ViewportFormat::Lines, 64, 1, LARGE_QUOTA)?,
+                &scratch,
+            )?;
+            let token = CancellationToken::new();
+            for _ in 0..steps_before {
+                assert_eq!(
+                    session.advance(3, &token, token.snapshot())?,
+                    QueryStepStatus::Running
+                );
+            }
+            let before = session.progress();
+            session.source().mutate(mutation);
+            let error = query_error(
+                session.advance(3, &token, token.snapshot()),
+                "a change between steps must stop the next one",
+            )?;
+            assert!(
+                error.is_source_integrity_failure(),
+                "{mutation:?} after {steps_before} steps"
+            );
+            assert_eq!(session.progress(), before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_change_after_the_last_checked_read_is_seen_before_the_search_completes()
 -> Result<(), Box<dyn Error>> {
     let temporary = TestDirectory::new()?;
