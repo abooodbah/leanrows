@@ -2211,6 +2211,40 @@ mod tests {
         Ok(())
     }
 
+    /// Times opening and indexing a file through the worker, then one Find
+    /// for `LEANROWS_QUERY_BENCHMARK_NEEDLE` until its first match is ready
+    /// or the search ends, the path the app uses. It runs only when asked,
+    /// in a release build, on the file named by
+    /// `LEANROWS_QUERY_BENCHMARK_FILE`. Prints one JSON line.
+    #[test]
+    #[ignore = "benchmark: set LEANROWS_QUERY_BENCHMARK_FILE and run with --ignored"]
+    fn query_benchmark_from_environment() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = std::env::var_os("LEANROWS_QUERY_BENCHMARK_FILE") else {
+            return Ok(());
+        };
+        let needle = std::env::var("LEANROWS_QUERY_BENCHMARK_NEEDLE")
+            .unwrap_or_else(|_| "no such text".to_owned());
+        let worker = Worker::start(Arc::new(|| {}))?;
+        let started = Instant::now();
+        let serial = worker.submit_path(PathBuf::from(path));
+        let indexed = wait_complete(&worker, Duration::from_mins(30))?;
+        let index_ms = started.elapsed().as_millis();
+        let started = Instant::now();
+        let query = worker
+            .start_query(serial, needle.into_bytes(), false)
+            .ok_or("query was not accepted")?;
+        let found = wait_query(&worker, query, Duration::from_mins(30), |state| {
+            state.phase != WorkerQueryPhase::Searching
+        })?;
+        let query_ms = started.elapsed().as_millis();
+        let state = found.query.ok_or("no query state")?;
+        println!(
+            "{{\"schema\":\"leanrows.worker-query-benchmark\",\"version\":1,\"rows\":{},\"index_ms\":{index_ms},\"query_ms\":{query_ms},\"phase\":\"{:?}\",\"active_row\":{:?},\"scanned_bytes\":{}}}",
+            indexed.progress.indexed_rows, state.phase, state.active_row, state.scanned_bytes
+        );
+        Ok(())
+    }
+
     /// Times a sort of a worksheet and then sorted pages far apart, through
     /// the worker as the window asks for them. Prints one JSON line.
     #[test]
