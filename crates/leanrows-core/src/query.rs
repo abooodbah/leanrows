@@ -730,12 +730,10 @@ pub struct QuerySession<R> {
     literal: CompiledLiteral,
     config: QuerySessionConfig,
     buffer: Vec<u8>,
-    /// The source offset of `buffer[0]` and how many bytes from there the
-    /// last checked read left in it. The scanner and the matcher take their
+    /// The source bytes the last checked read left in `buffer`. The scanner and the matcher take their
     /// bytes from here while they are inside it, so a buffer of short
     /// records is read and checked once, not twice per record.
-    window_start: u64,
-    window_len: usize,
+    window: std::ops::Range<u64>,
     pending: Option<PendingRecord>,
     scratch: ScratchHitStore,
     page: HitPageBuffer,
@@ -790,8 +788,7 @@ impl<R: PositionedRead> QuerySession<R> {
             literal,
             config,
             buffer,
-            window_start: 0,
-            window_len: 0,
+            window: 0..0,
             pending: None,
             scratch,
             page,
@@ -817,35 +814,32 @@ impl<R: PositionedRead> QuerySession<R> {
         let Some(mut remaining) = NonZeroUsize::new(max_work_bytes).map(NonZeroUsize::get) else {
             return Err(QueryError::ZeroWorkBudget);
         };
-        if matches!(
+        let finished = matches!(
             self.status,
             QueryStepStatus::Complete | QueryStepStatus::QuotaExceeded(_)
-        ) {
-            if token.is_cancelled(generation) {
-                return Ok(self.status);
-            }
-            self.ensure_source_unchanged()?;
+        );
+        let cancelled = token.is_cancelled(generation);
+        if !finished {
+            self.status = if cancelled {
+                QueryStepStatus::Cancelled
+            } else {
+                QueryStepStatus::Running
+            };
+        }
+        if cancelled {
             return Ok(self.status);
         }
-        self.status = QueryStepStatus::Running;
+        // Every read checks the source before and after it, so after this
+        // check no byte is used that a check has not followed.
+        self.ensure_source_unchanged()?;
+        if finished {
+            return Ok(self.status);
+        }
 
-        let mut first = true;
         loop {
             if token.is_cancelled(generation) {
                 self.status = QueryStepStatus::Cancelled;
                 return Ok(self.status);
-            }
-            // Every read checks the source before and after it, so after the
-            // first check of a step no byte is used that a check has not
-            // followed. The check at the end of the source sees a change
-            // made since the last read before the search completes.
-            let at_end = self.pending.is_none()
-                && self
-                    .scanner_offset()
-                    .is_none_or(|offset| offset >= self.source_snapshot.size());
-            if first || at_end {
-                self.ensure_source_unchanged()?;
-                first = false;
             }
             if self.pending.is_some() {
                 let outcome = self.advance_pending(remaining, token, generation)?;
@@ -875,18 +869,20 @@ impl<R: PositionedRead> QuerySession<R> {
                     }
                     ScanStatus::Complete | ScanStatus::Stopped => {}
                 }
-            } else if let Some(scanner) = self.scanner.take() {
-                let (span, diagnostic) = scanner.finish();
-                self.csv_diagnostic = diagnostic;
-                if let Some(span) = span {
-                    self.queue_record(span)?;
-                } else {
+            } else {
+                // The end of the source: see a change made since the last
+                // read before the search completes.
+                self.ensure_source_unchanged()?;
+                let last = self.scanner.take().and_then(|scanner| {
+                    let (span, diagnostic) = scanner.finish();
+                    self.csv_diagnostic = diagnostic;
+                    span
+                });
+                let Some(span) = last else {
                     self.status = QueryStepStatus::Complete;
                     return Ok(self.status);
-                }
-            } else {
-                self.status = QueryStepStatus::Complete;
-                return Ok(self.status);
+                };
+                self.queue_record(span)?;
             }
 
             if remaining == 0 {
@@ -1051,32 +1047,31 @@ impl<R: PositionedRead> QuerySession<R> {
         }
     }
 
-    /// The buffer range holding up to `request` source bytes from `offset`,
-    /// which must be before the end of the source. Bytes already in the
-    /// buffer from the last checked read are used as they are; otherwise the
-    /// buffer is filled from `offset` with one checked read.
+    /// The buffer range holding source bytes from `offset`, no more than
+    /// `work_bytes` and none at or past `end`, which must be after `offset`.
+    /// Bytes already in the buffer from the last checked read are used as
+    /// they are; otherwise the buffer is filled from `offset` with one
+    /// checked read.
     fn checked_bytes_at(
         &mut self,
         offset: u64,
-        request: usize,
+        end: u64,
+        work_bytes: usize,
     ) -> Result<std::ops::Range<usize>, QueryError> {
-        if let Some(start) = offset
-            .checked_sub(self.window_start)
-            .and_then(|relative| usize::try_from(relative).ok())
-            .filter(|relative| *relative < self.window_len)
-        {
-            let count = request.min(self.window_len - start);
-            return Ok(start..start + count);
+        if !self.window.contains(&offset) {
+            // Until a read succeeds the buffer holds no known bytes.
+            self.window = 0..0;
+            let fill = usize::try_from(self.source_snapshot.size().saturating_sub(offset))
+                .unwrap_or(usize::MAX)
+                .min(self.buffer.len());
+            let count = self.checked_read_at(offset, fill)?;
+            self.window = offset..offset.saturating_add(count as u64);
         }
-        self.window_len = 0;
-        let remaining_source = self.source_snapshot.size().saturating_sub(offset);
-        let fill = usize::try_from(remaining_source)
-            .unwrap_or(usize::MAX)
-            .min(self.buffer.len());
-        let count = self.checked_read_at(offset, fill)?;
-        self.window_start = offset;
-        self.window_len = count;
-        Ok(0..request.min(count))
+        let start =
+            usize::try_from(offset - self.window.start).map_err(|_| QueryError::AddressSpace)?;
+        let count = usize::try_from(end.min(self.window.end) - offset)
+            .map_err(|_| QueryError::AddressSpace)?;
+        Ok(start..start + count.min(work_bytes))
     }
 
     fn checked_read_at(&mut self, offset: u64, request: usize) -> Result<usize, QueryError> {
@@ -1115,12 +1110,7 @@ impl<R: PositionedRead> QuerySession<R> {
         generation: CancellationGeneration,
     ) -> Result<ScanProgress, QueryError> {
         let offset = self.scanner_offset().ok_or(QueryError::ScratchCorrupt)?;
-        let remaining_source = self.source_snapshot.size() - offset;
-        let request = usize::try_from(remaining_source)
-            .unwrap_or(usize::MAX)
-            .min(self.buffer.len())
-            .min(work_bytes);
-        let bytes = self.checked_bytes_at(offset, request)?;
+        let bytes = self.checked_bytes_at(offset, self.source_snapshot.size(), work_bytes)?;
         let mut emitted = None;
         let progress = self
             .scanner
@@ -1147,14 +1137,12 @@ impl<R: PositionedRead> QuerySession<R> {
     ) -> Result<PendingAdvance, QueryError> {
         let pending = self.pending.ok_or(QueryError::ScratchCorrupt)?;
         if pending.cursor == pending.span.end() {
-            return Ok(PendingAdvance::complete(0));
+            return Ok(PendingAdvance {
+                processed: 0,
+                status: PendingStatus::Complete,
+            });
         }
-        let remaining_record = pending.span.end() - pending.cursor;
-        let request = usize::try_from(remaining_record)
-            .unwrap_or(usize::MAX)
-            .min(self.buffer.len())
-            .min(work_bytes);
-        let bytes = self.checked_bytes_at(pending.cursor, request)?;
+        let bytes = self.checked_bytes_at(pending.cursor, pending.span.end(), work_bytes)?;
         self.match_pending_bytes(bytes, token, generation)
     }
 
@@ -1167,13 +1155,14 @@ impl<R: PositionedRead> QuerySession<R> {
         let pending = self.pending.ok_or(QueryError::ScratchCorrupt)?;
         let mut state = pending.matcher_state;
         let mut processed = 0;
+        let mut stopped = None;
         let count = bytes.len();
         while processed < count {
             if processed % self.config.cancellation_check_bytes.get() == 0
                 && token.is_cancelled(generation)
             {
-                self.update_pending_cursor(pending.cursor, processed, state)?;
-                return Ok(PendingAdvance::cancelled(processed));
+                stopped = Some(PendingStatus::Cancelled);
+                break;
             }
             let byte = self.buffer[bytes.start + processed];
             let (next_state, matched) = self.literal.advance(state, byte);
@@ -1193,20 +1182,23 @@ impl<R: PositionedRead> QuerySession<R> {
                     span,
                 };
                 if let Some(details) = self.append_hit(hit)? {
-                    self.update_pending_cursor(pending.cursor, processed, state)?;
-                    return Ok(PendingAdvance::quota(processed, details));
+                    stopped = Some(PendingStatus::QuotaExceeded(details));
+                    break;
                 }
             }
         }
         self.update_pending_cursor(pending.cursor, processed, state)?;
-        let complete = self
-            .pending
-            .is_some_and(|record| record.cursor == record.span.end());
-        Ok(if complete {
-            PendingAdvance::complete(processed)
-        } else {
-            PendingAdvance::running(processed)
-        })
+        let status = stopped.unwrap_or_else(|| {
+            if self
+                .pending
+                .is_some_and(|record| record.cursor == record.span.end())
+            {
+                PendingStatus::Complete
+            } else {
+                PendingStatus::Running
+            }
+        });
+        Ok(PendingAdvance { processed, status })
     }
 
     fn update_pending_cursor(
@@ -1261,36 +1253,6 @@ impl<R: PositionedRead> QuerySession<R> {
 struct PendingAdvance {
     processed: usize,
     status: PendingStatus,
-}
-
-impl PendingAdvance {
-    const fn running(processed: usize) -> Self {
-        Self {
-            processed,
-            status: PendingStatus::Running,
-        }
-    }
-
-    const fn cancelled(processed: usize) -> Self {
-        Self {
-            processed,
-            status: PendingStatus::Cancelled,
-        }
-    }
-
-    const fn complete(processed: usize) -> Self {
-        Self {
-            processed,
-            status: PendingStatus::Complete,
-        }
-    }
-
-    const fn quota(processed: usize, details: QueryQuotaExceeded) -> Self {
-        Self {
-            processed,
-            status: PendingStatus::QuotaExceeded(details),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
