@@ -468,6 +468,8 @@ impl CsvBoundaryScanner {
     {
         let mut consumed = 0;
         while consumed < chunk.len() {
+            #[cfg(test)]
+            tests::count_pass();
             if cancel.is_some_and(|check| {
                 consumed % check.every == 0 && check.token.is_cancelled(check.generation)
             }) {
@@ -765,6 +767,8 @@ impl LineBoundaryScanner {
     {
         let mut consumed = 0;
         while consumed < chunk.len() {
+            #[cfg(test)]
+            tests::count_pass();
             if cancel.is_some_and(|check| {
                 consumed % check.every == 0 && check.token.is_cancelled(check.generation)
             }) {
@@ -883,7 +887,78 @@ mod tests {
         CsvBoundaryScanner, CsvDiagnosticKind, CsvDialect, EmitControl, LineBoundaryScanner,
         ScanError, ScanStatus,
     };
-    use crate::RecordSpan;
+    use crate::{CancellationToken, RecordSpan};
+    use std::num::NonZeroUsize;
+
+    std::thread_local! {
+        /// Passes of a scanner's loop on this thread.
+        static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_pass() {
+        PASSES.with(|passes| passes.set(passes.get() + 1));
+    }
+
+    #[test]
+    fn a_run_of_plain_bytes_takes_one_pass_per_cancellation_check() -> Result<(), ScanError> {
+        let token = CancellationToken::new();
+        let every = NonZeroUsize::new(16 * 1_024).unwrap_or(NonZeroUsize::MIN);
+        let mut unquoted = vec![b'u'; 64 * 1_024];
+        unquoted.push(b'\n');
+        let mut quoted = vec![b'q'; 64 * 1_024];
+        quoted[0] = b'"';
+        quoted.extend_from_slice(b"\"\n");
+        for input in [unquoted, quoted] {
+            PASSES.set(0);
+            let mut records = 0;
+            CsvBoundaryScanner::new(CsvDialect::csv()).feed_cancellable(
+                &input,
+                &token,
+                token.snapshot(),
+                every,
+                |_| {
+                    records += 1;
+                    EmitControl::Continue
+                },
+            )?;
+            assert_eq!(records, 1);
+            assert!(PASSES.get() <= 9, "{} CSV passes", PASSES.get());
+
+            PASSES.set(0);
+            LineBoundaryScanner::new().feed_cancellable(
+                &input,
+                &token,
+                token.snapshot(),
+                every,
+                |_| {
+                    records += 1;
+                    EmitControl::Continue
+                },
+            )?;
+            assert_eq!(records, 2);
+            assert!(PASSES.get() <= 7, "{} line passes", PASSES.get());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_that_passes_the_last_offset_stops_there() {
+        for input in [b"abcdef".as_slice(), b"\"bcdef"] {
+            let start = u64::MAX - 4;
+            let mut csv = CsvBoundaryScanner::at_offset(CsvDialect::csv(), start);
+            assert_eq!(
+                csv.feed(input, |_| EmitControl::Continue),
+                Err(ScanError::OffsetOverflow)
+            );
+            assert_eq!(csv.offset(), u64::MAX);
+            let mut lines = LineBoundaryScanner::at_offset(start);
+            assert_eq!(
+                lines.feed(input, |_| EmitControl::Continue),
+                Err(ScanError::OffsetOverflow)
+            );
+            assert_eq!(lines.offset(), u64::MAX);
+        }
+    }
 
     fn csv_spans(
         input: &[u8],
