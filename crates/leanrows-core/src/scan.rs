@@ -456,7 +456,7 @@ impl CsvBoundaryScanner {
         })
     }
 
-    /// The scanner's loop over a chunk, after any byte order mark.
+    /// Scans a chunk, after any byte order mark, and emits its records.
     fn scan<F>(
         &mut self,
         chunk: &[u8],
@@ -466,71 +466,67 @@ impl CsvBoundaryScanner {
     where
         F: FnMut(RecordSpan) -> EmitControl,
     {
-        let mut consumed = 0;
-        while consumed < chunk.len() {
+        let mut position = ScanPosition::default();
+        loop {
+            let status = match self.next_record(chunk, cancel, &mut position)? {
+                ScanStep::Record(span) if emit(span) == EmitControl::Continue => continue,
+                ScanStep::Record(_) => ScanStatus::Stopped,
+                ScanStep::End(status) => status,
+            };
+            return Ok(ScanProgress {
+                consumed: position.consumed,
+                status,
+            });
+        }
+    }
+
+    /// The scanner's loop: consumes bytes until one record completes or the
+    /// chunk ends. It is not generic, so every caller of `feed` shares it.
+    fn next_record(
+        &mut self,
+        chunk: &[u8],
+        cancel: Option<CancelCheck<'_>>,
+        position: &mut ScanPosition,
+    ) -> Result<ScanStep, ScanError> {
+        while position.consumed < chunk.len() {
             #[cfg(test)]
             tests::count_pass();
-            if cancel.is_some_and(|check| {
-                consumed % check.every == 0 && check.token.is_cancelled(check.generation)
-            }) {
-                return Ok(ScanProgress {
-                    consumed,
-                    status: ScanStatus::Cancelled,
-                });
+            if position.is_cancelled(cancel) {
+                return Ok(ScanStep::End(ScanStatus::Cancelled));
             }
 
-            let byte = chunk[consumed];
-            if let Some(record_end) = self.pending_cr_end {
+            let byte = chunk[position.consumed];
+            if let Some(record_end) = self.pending_cr_end.take() {
                 if byte == b'\n' {
-                    self.pending_cr_end = None;
-                    self.advance_offset()?;
-                    consumed += 1;
-                    if self.complete_record(record_end, self.offset, &mut emit) {
-                        return Ok(ScanProgress {
-                            consumed,
-                            status: ScanStatus::Stopped,
-                        });
-                    }
-                    continue;
+                    self.consume(1, position)?;
                 }
-
-                self.pending_cr_end = None;
-                if self.complete_record(record_end, self.offset, &mut emit) {
-                    return Ok(ScanProgress {
-                        consumed,
-                        status: ScanStatus::Stopped,
-                    });
-                }
+                return Ok(self.complete_record(record_end));
             }
 
-            if self.state != CsvState::Quoted && byte == b'\r' {
-                self.pending_cr_end = Some(self.offset);
-                self.advance_offset()?;
-                consumed += 1;
-                continue;
-            }
-            if self.state != CsvState::Quoted && byte == b'\n' {
-                let record_end = self.offset;
-                self.advance_offset()?;
-                consumed += 1;
-                if self.complete_record(record_end, self.offset, &mut emit) {
-                    return Ok(ScanProgress {
-                        consumed,
-                        status: ScanStatus::Stopped,
-                    });
+            let mut run = 1;
+            match self.state {
+                // Only a quote can change anything inside a quoted field, and
+                // only a delimiter or a line end inside an unquoted one: step
+                // over the bytes before it at once, up to the next check.
+                CsvState::Quoted if byte != self.dialect.quote => {
+                    let quote = self.dialect.quote;
+                    run = plain_run(position.rest(chunk), quote, quote, quote);
                 }
-                continue;
+                CsvState::Quoted => self.state = CsvState::QuoteClosed,
+                _ if byte == b'\r' => self.pending_cr_end = Some(self.offset),
+                _ if byte == b'\n' => {
+                    let record_end = self.offset;
+                    self.consume(1, position)?;
+                    return Ok(self.complete_record(record_end));
+                }
+                CsvState::Unquoted if byte != self.dialect.delimiter => {
+                    run = plain_run(position.rest(chunk), self.dialect.delimiter, b'\r', b'\n');
+                }
+                state => self.state = csv_state_after!(state, byte, self.dialect),
             }
-
-            self.state = csv_state_after!(self.state, byte, self.dialect);
-            self.advance_offset()?;
-            consumed += 1;
+            self.consume(run, position)?;
         }
-
-        Ok(ScanProgress {
-            consumed,
-            status: ScanStatus::Complete,
-        })
+        Ok(ScanStep::End(ScanStatus::Complete))
     }
 
     /// Consumes a byte order mark, or the part of one, at the start of
@@ -539,9 +535,7 @@ impl CsvBoundaryScanner {
     fn skip_mark(&mut self, chunk: &[u8]) -> Result<usize, ScanError> {
         let step = self.mark.advance(chunk);
         let (MarkStep::Pending(taken) | MarkStep::Mark(taken) | MarkStep::Data(taken, _)) = step;
-        for _ in 0..taken {
-            self.advance_offset()?;
-        }
+        advance_offset(&mut self.offset, taken)?;
         match step {
             MarkStep::Mark(_) => self.record_start = self.offset,
             MarkStep::Data(_, data) => {
@@ -572,7 +566,10 @@ impl CsvBoundaryScanner {
 
         if let Some(record_end) = self.pending_cr_end.take() {
             emitted += 1;
-            let stopped = self.complete_record(record_end, self.offset, &mut emit);
+            let stopped = matches!(
+                self.complete_record(record_end),
+                ScanStep::Record(span) if emit(span) == EmitControl::Stop
+            );
             return CsvFinish {
                 emitted,
                 stopped,
@@ -599,23 +596,20 @@ impl CsvBoundaryScanner {
         }
     }
 
-    fn advance_offset(&mut self) -> Result<(), ScanError> {
-        self.offset = self
-            .offset
-            .checked_add(1)
-            .ok_or(ScanError::OffsetOverflow)?;
+    /// Moves past `bytes` of the chunk.
+    fn consume(&mut self, bytes: usize, position: &mut ScanPosition) -> Result<(), ScanError> {
+        advance_offset(&mut self.offset, bytes)?;
+        position.consumed += bytes;
         Ok(())
     }
 
-    fn complete_record<F>(&mut self, end: u64, next_start: u64, emit: &mut F) -> bool
-    where
-        F: FnMut(RecordSpan) -> EmitControl,
-    {
+    /// Ends the record at `end`; the next one starts at the offset.
+    fn complete_record(&mut self, end: u64) -> ScanStep {
         let span = RecordSpan::new(self.record_start, end)
             .unwrap_or_else(|_| unreachable!("scanner offsets are monotonic"));
-        self.record_start = next_start;
+        self.record_start = self.offset;
         self.state = CsvState::FieldStart;
-        emit(span) == EmitControl::Stop
+        ScanStep::Record(span)
     }
 }
 
@@ -624,6 +618,63 @@ struct CancelCheck<'a> {
     token: &'a CancellationToken,
     generation: CancellationGeneration,
     every: usize,
+}
+
+/// Where a scanner is in its chunk, and where it next looks at the token.
+#[derive(Default)]
+struct ScanPosition {
+    consumed: usize,
+    next_check: usize,
+}
+
+impl ScanPosition {
+    /// Looks at the token when a check is due at this byte.
+    fn is_cancelled(&mut self, cancel: Option<CancelCheck<'_>>) -> bool {
+        if self.consumed != self.next_check {
+            return false;
+        }
+        let Some(check) = cancel else {
+            self.next_check = usize::MAX;
+            return false;
+        };
+        if check.token.is_cancelled(check.generation) {
+            return true;
+        }
+        self.next_check = self.next_check.saturating_add(check.every);
+        false
+    }
+
+    /// The unconsumed bytes before the next check.
+    fn rest<'a>(&self, chunk: &'a [u8]) -> &'a [u8] {
+        chunk
+            .get(self.consumed..self.next_check.min(chunk.len()))
+            .unwrap_or_default()
+    }
+}
+
+/// What a scanner's loop came to.
+enum ScanStep {
+    Record(RecordSpan),
+    End(ScanStatus),
+}
+
+/// How many bytes at the start of `rest` are none of the three.
+fn plain_run(rest: &[u8], first: u8, second: u8, third: u8) -> usize {
+    rest.iter()
+        .position(|byte| *byte == first || *byte == second || *byte == third)
+        .unwrap_or(rest.len())
+}
+
+/// Moves a scanner's offset past `bytes`, or to the last offset when they
+/// go beyond it.
+fn advance_offset(offset: &mut u64, bytes: usize) -> Result<(), ScanError> {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let room = u64::MAX - *offset;
+    *offset += bytes.min(room);
+    if bytes > room {
+        return Err(ScanError::OffsetOverflow);
+    }
+    Ok(())
 }
 
 /// Final state returned after consuming a line scanner.
@@ -742,9 +793,7 @@ impl LineBoundaryScanner {
         // Bytes that turn out not to be a mark are already in the line.
         let step = self.mark.advance(chunk);
         let (MarkStep::Pending(taken) | MarkStep::Mark(taken) | MarkStep::Data(taken, _)) = step;
-        for _ in 0..taken {
-            self.advance_offset()?;
-        }
+        advance_offset(&mut self.offset, taken)?;
         if matches!(step, MarkStep::Mark(_)) {
             self.record_start = self.offset;
         }
@@ -755,7 +804,7 @@ impl LineBoundaryScanner {
         })
     }
 
-    /// The scanner's loop over a chunk, after any byte order mark.
+    /// Scans a chunk, after any byte order mark, and emits its records.
     fn scan<F>(
         &mut self,
         chunk: &[u8],
@@ -765,67 +814,58 @@ impl LineBoundaryScanner {
     where
         F: FnMut(RecordSpan) -> EmitControl,
     {
-        let mut consumed = 0;
-        while consumed < chunk.len() {
+        let mut position = ScanPosition::default();
+        loop {
+            let status = match self.next_record(chunk, cancel, &mut position)? {
+                ScanStep::Record(span) if emit(span) == EmitControl::Continue => continue,
+                ScanStep::Record(_) => ScanStatus::Stopped,
+                ScanStep::End(status) => status,
+            };
+            return Ok(ScanProgress {
+                consumed: position.consumed,
+                status,
+            });
+        }
+    }
+
+    /// The scanner's loop: consumes bytes until one line completes or the
+    /// chunk ends. It is not generic, so every caller of `feed` shares it.
+    fn next_record(
+        &mut self,
+        chunk: &[u8],
+        cancel: Option<CancelCheck<'_>>,
+        position: &mut ScanPosition,
+    ) -> Result<ScanStep, ScanError> {
+        while position.consumed < chunk.len() {
             #[cfg(test)]
             tests::count_pass();
-            if cancel.is_some_and(|check| {
-                consumed % check.every == 0 && check.token.is_cancelled(check.generation)
-            }) {
-                return Ok(ScanProgress {
-                    consumed,
-                    status: ScanStatus::Cancelled,
-                });
+            if position.is_cancelled(cancel) {
+                return Ok(ScanStep::End(ScanStatus::Cancelled));
             }
-            let byte = chunk[consumed];
 
-            if let Some(record_end) = self.pending_cr_end {
+            let byte = chunk[position.consumed];
+            if let Some(record_end) = self.pending_cr_end.take() {
                 if byte == b'\n' {
-                    self.pending_cr_end = None;
-                    self.advance_offset()?;
-                    consumed += 1;
-                    if self.complete_record(record_end, self.offset, &mut emit) {
-                        return Ok(ScanProgress {
-                            consumed,
-                            status: ScanStatus::Stopped,
-                        });
-                    }
-                    continue;
+                    self.consume(1, position)?;
                 }
-                self.pending_cr_end = None;
-                if self.complete_record(record_end, self.offset, &mut emit) {
-                    return Ok(ScanProgress {
-                        consumed,
-                        status: ScanStatus::Stopped,
-                    });
-                }
+                return Ok(self.complete_record(record_end));
             }
 
-            if byte == b'\r' {
-                self.pending_cr_end = Some(self.offset);
-                self.advance_offset()?;
-                consumed += 1;
-                continue;
-            }
-            if byte == b'\n' {
-                let record_end = self.offset;
-                self.advance_offset()?;
-                consumed += 1;
-                if self.complete_record(record_end, self.offset, &mut emit) {
-                    return Ok(ScanProgress {
-                        consumed,
-                        status: ScanStatus::Stopped,
-                    });
+            let mut run = 1;
+            match byte {
+                b'\r' => self.pending_cr_end = Some(self.offset),
+                b'\n' => {
+                    let record_end = self.offset;
+                    self.consume(1, position)?;
+                    return Ok(self.complete_record(record_end));
                 }
-                continue;
+                // Step over the bytes before the next line end at once, up
+                // to the next check.
+                _ => run = plain_run(position.rest(chunk), b'\r', b'\n', b'\n'),
             }
-            self.advance_offset()?;
-            consumed += 1;
+            self.consume(run, position)?;
         }
-        Ok(ScanProgress {
-            consumed,
-            status: ScanStatus::Complete,
-        })
+        Ok(ScanStep::End(ScanStatus::Complete))
     }
 
     /// Consumes the scanner and emits a final unterminated line.
@@ -836,7 +876,10 @@ impl LineBoundaryScanner {
         // An unfinished mark's bytes are already in the line.
         self.mark.finish();
         if let Some(record_end) = self.pending_cr_end.take() {
-            let stopped = self.complete_record(record_end, self.offset, &mut emit);
+            let stopped = matches!(
+                self.complete_record(record_end),
+                ScanStep::Record(span) if emit(span) == EmitControl::Stop
+            );
             return LineFinish {
                 emitted: 1,
                 stopped,
@@ -856,22 +899,19 @@ impl LineBoundaryScanner {
         }
     }
 
-    fn advance_offset(&mut self) -> Result<(), ScanError> {
-        self.offset = self
-            .offset
-            .checked_add(1)
-            .ok_or(ScanError::OffsetOverflow)?;
+    /// Moves past `bytes` of the chunk.
+    fn consume(&mut self, bytes: usize, position: &mut ScanPosition) -> Result<(), ScanError> {
+        advance_offset(&mut self.offset, bytes)?;
+        position.consumed += bytes;
         Ok(())
     }
 
-    fn complete_record<F>(&mut self, end: u64, next_start: u64, emit: &mut F) -> bool
-    where
-        F: FnMut(RecordSpan) -> EmitControl,
-    {
+    /// Ends the record at `end`; the next one starts at the offset.
+    fn complete_record(&mut self, end: u64) -> ScanStep {
         let span = RecordSpan::new(self.record_start, end)
             .unwrap_or_else(|_| unreachable!("scanner offsets are monotonic"));
-        self.record_start = next_start;
-        emit(span) == EmitControl::Stop
+        self.record_start = self.offset;
+        ScanStep::Record(span)
     }
 }
 
