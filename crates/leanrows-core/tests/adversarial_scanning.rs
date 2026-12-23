@@ -230,6 +230,198 @@ fn deterministic_random_bytes_match_independent_oracles_for_every_chunk_matrix()
     Ok(())
 }
 
+/// Bytes with long unquoted and quoted runs between the bytes that matter
+/// to the scanners: separators, quotes and line ends.
+fn long_run_input(state: &mut u64, pieces: usize) -> Vec<u8> {
+    const PIECES: [&[u8]; 8] = [b",", b"\"", b"\"\"", b"\r", b"\n", b"\r\n", b"\t", b"\xff"];
+    let mut input = Vec::new();
+    for _ in 0..pieces {
+        let choice = next_random(state) % 16;
+        if let Some(piece) = usize::try_from(choice)
+            .ok()
+            .and_then(|index| PIECES.get(index))
+        {
+            input.extend_from_slice(piece);
+        } else {
+            let length = next_random(state) % 90;
+            input.extend((0..length).map(|offset| b'a' + u8::try_from(offset % 26).unwrap_or(0)));
+        }
+    }
+    input
+}
+
+fn scan_cancellable<S>(
+    input: &[u8],
+    chunk_size: usize,
+    check_every: NonZeroUsize,
+    mut feed: S,
+) -> Result<(), ScanError>
+where
+    S: FnMut(
+        &[u8],
+        &CancellationToken,
+        NonZeroUsize,
+    ) -> Result<leanrows_core::ScanProgress, ScanError>,
+{
+    let token = CancellationToken::new();
+    for chunk in input.chunks(chunk_size) {
+        let progress = feed(chunk, &token, check_every)?;
+        assert_eq!(progress.status(), ScanStatus::Complete);
+        assert_eq!(progress.consumed(), chunk.len());
+    }
+    Ok(())
+}
+
+#[test]
+fn long_runs_match_the_oracles_for_every_chunk_and_check_interval()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for case in 0..64_usize {
+        let input = long_run_input(&mut state, 64);
+        let expected_csv = reference_csv(&input)?;
+        let expected_lines = reference_lines(&input)?;
+        for chunk_size in [1, 5, 64, 1_000, input.len().max(1)] {
+            for every in [1, 2, 3, 16, 61, 4_096] {
+                let every = NonZeroUsize::new(every).ok_or("zero interval")?;
+                let mut csv = CsvBoundaryScanner::new(CsvDialect::csv());
+                let mut spans = Vec::new();
+                scan_cancellable(&input, chunk_size, every, |chunk, token, every| {
+                    csv.feed_cancellable(chunk, token, token.snapshot(), every, |span| {
+                        spans.push(span);
+                        EmitControl::Continue
+                    })
+                })?;
+                let finish = csv.finish(|span| {
+                    spans.push(span);
+                    EmitControl::Continue
+                });
+                let unterminated = finish
+                    .diagnostic()
+                    .map(|diagnostic| (diagnostic.offset(), diagnostic.record_start()));
+                assert_eq!(
+                    ReferenceCsv {
+                        spans,
+                        unterminated
+                    },
+                    expected_csv,
+                    "CSV case {case}, chunk {chunk_size}, every {every}"
+                );
+
+                let mut lines = LineBoundaryScanner::new();
+                let mut spans = Vec::new();
+                scan_cancellable(&input, chunk_size, every, |chunk, token, every| {
+                    lines.feed_cancellable(chunk, token, token.snapshot(), every, |span| {
+                        spans.push(span);
+                        EmitControl::Continue
+                    })
+                })?;
+                lines.finish(|span| {
+                    spans.push(span);
+                    EmitControl::Continue
+                });
+                assert_eq!(
+                    spans, expected_lines,
+                    "line case {case}, chunk {chunk_size}, every {every}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_is_seen_at_the_first_check_after_it() -> Result<(), Box<dyn std::error::Error>> {
+    // The first record ends with LF, so its emit comes once the LF is
+    // consumed; the scanner looks at the token every `every` bytes of the
+    // call, and stops at the first of those at or after the emit.
+    let mut quoted_field = b"\"q\rq\nq\"\"q".to_vec();
+    quoted_field.extend_from_slice(&[b'q'; 70]);
+    quoted_field.extend_from_slice(b"\",");
+    let mut long_field = vec![b'u'; 75];
+    long_field.extend_from_slice(b"\"u,u");
+    let tail = b"second,row\r\nthird\n".repeat(20);
+    for first in [quoted_field, long_field] {
+        for ending in [&b"\n"[..], &b"\r\n"[..]] {
+            let mut input = first.clone();
+            input.extend_from_slice(ending);
+            let emitted_at = input.len();
+            input.extend_from_slice(&tail);
+            for every in 1..=48_usize {
+                let expected = emitted_at.div_ceil(every) * every;
+                let check_every = NonZeroUsize::new(every).ok_or("zero interval")?;
+
+                let token = CancellationToken::new();
+                let mut csv = CsvBoundaryScanner::new(CsvDialect::csv());
+                let mut spans = Vec::new();
+                let progress =
+                    csv.feed_cancellable(&input, &token, token.snapshot(), check_every, |span| {
+                        if spans.is_empty() {
+                            token.cancel();
+                        }
+                        spans.push(span);
+                        EmitControl::Continue
+                    })?;
+                assert_eq!(
+                    progress.status(),
+                    ScanStatus::Cancelled,
+                    "CSV every {every}"
+                );
+                assert_eq!(progress.consumed(), expected, "CSV every {every}");
+                let rest = &input[progress.consumed()..];
+                let resumed =
+                    csv.feed_cancellable(rest, &token, token.snapshot(), check_every, |span| {
+                        spans.push(span);
+                        EmitControl::Continue
+                    })?;
+                assert_eq!(resumed.consumed(), rest.len());
+                csv.finish(|span| {
+                    spans.push(span);
+                    EmitControl::Continue
+                });
+                assert_eq!(spans, reference_csv(&input)?.spans, "CSV every {every}");
+
+                let token = CancellationToken::new();
+                let mut lines = LineBoundaryScanner::new();
+                let mut spans = Vec::new();
+                let line_end = input
+                    .iter()
+                    .position(|byte| *byte == b'\r' || *byte == b'\n')
+                    .ok_or("no line end")?;
+                let line_emitted_at =
+                    if input[line_end] == b'\n' || input.get(line_end + 1) == Some(&b'\n') {
+                        line_end + 1 + usize::from(input[line_end] == b'\r')
+                    } else {
+                        continue;
+                    };
+                let progress = lines.feed_cancellable(
+                    &input,
+                    &token,
+                    token.snapshot(),
+                    check_every,
+                    |span| {
+                        if spans.is_empty() {
+                            token.cancel();
+                        }
+                        spans.push(span);
+                        EmitControl::Continue
+                    },
+                )?;
+                assert_eq!(
+                    progress.status(),
+                    ScanStatus::Cancelled,
+                    "line every {every}"
+                );
+                assert_eq!(
+                    progress.consumed(),
+                    line_emitted_at.div_ceil(every) * every,
+                    "line every {every}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn empty_and_trailing_separator_semantics_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
     let cases: &[&[u8]] = &[
