@@ -1158,6 +1158,8 @@ impl<R: PositionedRead> QuerySession<R> {
         let mut stopped = None;
         let count = bytes.len();
         while processed < count {
+            #[cfg(test)]
+            tests::count_pass();
             if processed % self.config.cancellation_check_bytes.get() == 0
                 && token.is_cancelled(generation)
             {
@@ -1443,4 +1445,81 @@ fn decode_hit(bytes: [u8; HIT_ENTRY_LEN]) -> Result<QueryHit, QueryError> {
         row: u64::from_le_bytes(row),
         span,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LiteralMatchMode, QuerySession, QuerySessionConfig, QueryStepStatus};
+    use crate::{CancellationToken, PositionedRead, ViewportFormat};
+    use std::cell::Cell;
+    use std::io;
+
+    std::thread_local! {
+        /// Passes of the matcher's loop on this thread.
+        static PASSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count_pass() {
+        PASSES.with(|passes| passes.set(passes.get() + 1));
+    }
+
+    struct Bytes(Vec<u8>);
+
+    impl PositionedRead for Bytes {
+        fn size(&self) -> io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<usize> {
+            let rest = usize::try_from(offset)
+                .ok()
+                .and_then(|start| self.0.get(start..))
+                .unwrap_or_default();
+            let count = rest.len().min(out.len());
+            out[..count].copy_from_slice(&rest[..count]);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn bytes_that_cannot_start_a_match_are_stepped_over() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = std::env::temp_dir().join(format!(
+            "leanrows-matcher-skip-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&directory)?;
+        for (mode, needle) in [
+            (LiteralMatchMode::Exact, b"needle"),
+            (LiteralMatchMode::AsciiCaseInsensitive, b"NeedLe"),
+        ] {
+            let mut input = vec![b'-'; 60 * 1_024];
+            input.extend_from_slice(b"needle\n");
+            let mut session = QuerySession::new(
+                Bytes(input),
+                needle,
+                mode,
+                QuerySessionConfig::new(
+                    ViewportFormat::Lines,
+                    64 * 1_024,
+                    16 * 1_024,
+                    1,
+                    64 * 1_024,
+                )?,
+                &directory,
+            )?;
+            let token = CancellationToken::new();
+            PASSES.set(0);
+            while session.advance(64 * 1_024, &token, token.snapshot())? == QueryStepStatus::Running
+            {
+            }
+            assert_eq!(session.hit_count(), 1);
+            // One for each 16 KiB between looks at the token, and one for
+            // each byte of the match.
+            assert!(PASSES.get() <= 16, "{} passes", PASSES.get());
+        }
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
 }

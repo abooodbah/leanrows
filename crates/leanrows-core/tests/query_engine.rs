@@ -396,6 +396,66 @@ fn hits_match_a_naive_search_for_every_buffer_and_work_size() -> Result<(), Box<
 }
 
 #[test]
+fn both_match_modes_agree_with_a_naive_search_for_needles_of_every_kind()
+-> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let token = CancellationToken::new();
+    // Few different bytes, so that every needle starts, fails part way and
+    // starts again often, also across reads and looks at the token.
+    let mut state = 7_u32;
+    let input: Vec<u8> = (0..3_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            b"aAbB[{\xe9\n-----"[usize::try_from(state >> 16).unwrap_or(0) % 13]
+        })
+        .collect();
+    let lower = input.to_ascii_lowercase();
+    for needle in [
+        b"a".as_slice(),
+        b"B",
+        b"ab",
+        b"Aa",
+        b"aaB",
+        b"-",
+        b"--a",
+        b"[",
+        b"{a",
+        b"\xe9-",
+        b"zz",
+    ] {
+        let exact = naive_line_hits(&input, needle);
+        let folded = naive_line_hits(&lower, &needle.to_ascii_lowercase());
+        for read_buffer in [1, 5, 64, 4_096] {
+            for work in [1, 7, 100_000] {
+                for (mode, expected) in [
+                    (LiteralMatchMode::Exact, &exact),
+                    (LiteralMatchMode::AsciiCaseInsensitive, &folded),
+                ] {
+                    let mut session = QuerySession::new(
+                        MemorySource::new(input.clone()),
+                        needle,
+                        mode,
+                        config(ViewportFormat::Lines, read_buffer, 64, LARGE_QUOTA)?,
+                        &scratch,
+                    )?;
+                    assert_eq!(
+                        run_to_terminal(&mut session, &token, work)?,
+                        QueryStepStatus::Complete
+                    );
+                    assert_eq!(
+                        &session_hits(&mut session)?,
+                        expected,
+                        "{needle:?}, {mode:?}, buffer {read_buffer}, work {work}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn short_records_are_searched_from_one_read_per_buffer() -> Result<(), Box<dyn Error>> {
     let temporary = TestDirectory::new()?;
     let scratch = temporary.child("scratch")?;
