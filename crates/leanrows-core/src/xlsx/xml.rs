@@ -240,6 +240,22 @@ impl XmlTokenizer {
         }
     }
 
+    /// `push_text` for each byte of a run that holds no CR.
+    fn push_text_run(&mut self, run: &[u8]) {
+        if !self.collect || run.is_empty() {
+            return;
+        }
+        self.have_text = true;
+        self.text_total += u64::try_from(run.len()).unwrap_or(u64::MAX);
+        let room = self.text_limit.saturating_sub(self.text.len());
+        if run.len() > room {
+            self.text.extend_from_slice(run.get(..room).unwrap_or_default());
+            self.text_truncated = true;
+        } else {
+            self.text.extend_from_slice(run);
+        }
+    }
+
     fn push_raw_text(&mut self, byte: u8) {
         // XML end-of-line handling: CRLF and a lone CR become LF.
         if self.pending_cr {
@@ -268,6 +284,15 @@ impl XmlTokenizer {
             return Err(self.malformed("a tag is longer than the limit"));
         }
         self.tag.push(byte);
+        Ok(())
+    }
+
+    /// `push_tag` for each byte of a run.
+    fn push_tag_run(&mut self, run: &[u8]) -> Result<(), XlsxError> {
+        if run.len() > self.max_tag_bytes.saturating_sub(self.tag.len()) {
+            return Err(self.malformed("a tag is longer than the limit"));
+        }
+        self.tag.extend_from_slice(run);
         Ok(())
     }
 
@@ -316,8 +341,18 @@ impl XmlTokenizer {
                         self.flush_cr();
                         self.entity.clear();
                         self.state = State::TextEntity;
-                    } else {
+                    } else if byte == b'\r' || self.pending_cr {
                         self.push_raw_text(byte);
+                    } else {
+                        // Plain text up to the next markup, entity or CR,
+                        // taken at once.
+                        let rest = input.get(index - 1..).unwrap_or_default();
+                        let run = rest
+                            .iter()
+                            .position(|next| matches!(next, b'<' | b'&' | b'\r'))
+                            .unwrap_or(rest.len());
+                        self.push_text_run(rest.get(..run).unwrap_or_default());
+                        index += run - 1;
                     }
                 }
                 State::TextEntity => {
@@ -366,8 +401,17 @@ impl XmlTokenizer {
                     if quote != 0 {
                         if byte == quote {
                             self.state = State::Tag { end, quote: 0 };
+                            self.push_tag(byte)?;
+                        } else {
+                            // The quoted value up to its closing quote, at once.
+                            let rest = input.get(index - 1..).unwrap_or_default();
+                            let run = rest
+                                .iter()
+                                .position(|next| *next == quote)
+                                .unwrap_or(rest.len());
+                            self.push_tag_run(rest.get(..run).unwrap_or_default())?;
+                            index += run - 1;
                         }
-                        self.push_tag(byte)?;
                     } else if byte == b'>' {
                         self.state = State::Text;
                         if end {
@@ -380,6 +424,17 @@ impl XmlTokenizer {
                             self.state = State::Tag { end, quote: byte };
                         } else if byte == b'<' {
                             return Err(self.malformed("'<' inside a tag"));
+                        } else {
+                            // The name and attribute bytes up to the next
+                            // quote, '<' or '>', at once.
+                            let rest = input.get(index - 1..).unwrap_or_default();
+                            let run = rest
+                                .iter()
+                                .position(|next| matches!(next, b'"' | b'\'' | b'<' | b'>'))
+                                .unwrap_or(rest.len());
+                            self.push_tag_run(rest.get(..run).unwrap_or_default())?;
+                            index += run - 1;
+                            continue;
                         }
                         self.push_tag(byte)?;
                     }
