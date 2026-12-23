@@ -280,6 +280,8 @@ impl XmlTokenizer {
     pub(crate) fn feed(&mut self, input: &[u8]) -> Result<(usize, Option<XmlEvent>), XlsxError> {
         let mut index = 0;
         while index < input.len() {
+            #[cfg(test)]
+            tests::count_pass();
             let byte = input[index];
             index += 1;
             match self.state {
@@ -647,6 +649,103 @@ mod tests {
             }
         }
         Err(tokenizer.malformed("no text"))
+    }
+
+    std::thread_local! {
+        /// Passes of the tokenizer's loop on this thread.
+        static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_pass() {
+        PASSES.with(|passes| passes.set(passes.get() + 1));
+    }
+
+    #[test]
+    fn runs_of_text_and_tag_bytes_take_one_pass_each() -> Result<(), XlsxError> {
+        let long = "x".repeat(4_000);
+        let input = format!("<{long} {long}=\"{long}>\">{long}</a>");
+        let mut tokenizer = XmlTokenizer::new("test.xml", 16 * 1_024, 16 * 1_024);
+        tokenizer.collect_text(true);
+        PASSES.set(0);
+        let mut rest = input.as_bytes();
+        let mut events = Vec::new();
+        while !rest.is_empty() {
+            let (used, event) = tokenizer.feed(rest)?;
+            rest = &rest[used..];
+            events.extend(event);
+        }
+        assert_eq!(
+            events,
+            [
+                XmlEvent::Start { empty: false },
+                XmlEvent::Text,
+                XmlEvent::End
+            ]
+        );
+        assert_eq!(tokenizer.text(), long.as_bytes());
+        assert!(PASSES.get() <= 20, "{} passes", PASSES.get());
+        Ok(())
+    }
+
+    /// Every event with its tag or text, and the error, fed in pieces of
+    /// `chunk` bytes.
+    fn trace(input: &[u8], chunk: usize, tag_limit: usize, text_limit: usize) -> Vec<String> {
+        let mut tokenizer = XmlTokenizer::new("test.xml", tag_limit, text_limit);
+        tokenizer.collect_text(true);
+        let mut seen = Vec::new();
+        for piece in input.chunks(chunk) {
+            let mut rest = piece;
+            while !rest.is_empty() {
+                match tokenizer.feed(rest) {
+                    Ok((used, event)) => {
+                        rest = &rest[used..];
+                        if let Some(event) = event {
+                            seen.push(format!(
+                                "{event:?} {:?} {:?} {} {}",
+                                tokenizer.tag,
+                                tokenizer.text(),
+                                tokenizer.text_total(),
+                                tokenizer.text_truncated()
+                            ));
+                            if event == XmlEvent::Text {
+                                tokenizer.clear_text();
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        seen.push(error.to_string());
+                        return seen;
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn every_limit_and_split_reads_the_same_as_one_byte_at_a_time() {
+        let inputs: [&[u8]; 6] = [
+            b"<a b=\"1>2'<\" c='\"x'>ab\r\ncd\re&amp;f\r&#65;g]]h</a>tail<b/>",
+            b"<row r=\"1\"><c><v>1234567890</v></c></row>\r",
+            b"<a>x<![CDATA[a]b]]]>y<!-- > < --></a >",
+            b"<a b=1<c>",
+            b"<a>one &bad; two</a>",
+            b"<?xml version=\"1.0\"?><s:a xml:space=\"preserve\"> \r\r\n </s:a>",
+        ];
+        for input in inputs {
+            for limit in 0..=input.len() {
+                for (tag_limit, text_limit) in [(limit, 1_024), (1_024, limit), (limit, limit)] {
+                    let expected = trace(input, 1, tag_limit, text_limit);
+                    for chunk in 2..=input.len() {
+                        assert_eq!(
+                            trace(input, chunk, tag_limit, text_limit),
+                            expected,
+                            "chunk {chunk}, tag limit {tag_limit}, text limit {text_limit}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
