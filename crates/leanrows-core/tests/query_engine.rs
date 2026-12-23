@@ -19,6 +19,7 @@ struct MemorySource {
     bytes: Vec<u8>,
     largest_request: Cell<usize>,
     reads: Cell<u64>,
+    size_checks: Cell<u64>,
 }
 
 impl MemorySource {
@@ -27,12 +28,15 @@ impl MemorySource {
             bytes,
             largest_request: Cell::new(0),
             reads: Cell::new(0),
+            size_checks: Cell::new(0),
         }
     }
 }
 
 impl PositionedRead for MemorySource {
     fn size(&self) -> io::Result<u64> {
+        self.size_checks
+            .set(self.size_checks.get().saturating_add(1));
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 
@@ -64,6 +68,8 @@ struct MutableFingerprintSource {
     identity: Cell<u128>,
     revision: Cell<u128>,
     mutate_after_read: Cell<Option<SourceMutation>>,
+    mutate_after_checked_read: Cell<Option<SourceMutation>>,
+    read_since_check: Cell<bool>,
 }
 
 impl MutableFingerprintSource {
@@ -73,6 +79,8 @@ impl MutableFingerprintSource {
             identity: Cell::new(1),
             revision: Cell::new(1),
             mutate_after_read: Cell::new(None),
+            mutate_after_checked_read: Cell::new(None),
+            read_since_check: Cell::new(false),
         }
     }
 
@@ -101,6 +109,12 @@ impl MutableFingerprintSource {
         self.mutate_after_read.set(Some(mutation));
     }
 
+    /// Changes the source once the check that follows the next read has
+    /// passed, so only a later check can see it.
+    fn mutate_after_next_checked_read(&self, mutation: SourceMutation) {
+        self.mutate_after_checked_read.set(Some(mutation));
+    }
+
     fn restore(&self, bytes: &[u8]) {
         self.bytes.replace(bytes.to_vec());
         self.identity.set(1);
@@ -115,11 +129,17 @@ impl PositionedRead for MutableFingerprintSource {
     }
 
     fn fingerprint(&self) -> io::Result<SourceFingerprint> {
-        Ok(SourceFingerprint::with_evidence(
+        let fingerprint = SourceFingerprint::with_evidence(
             self.size()?,
             Some(SourceIdentity::new(9, self.identity.get())),
             Some(SourceRevision::new(self.revision.get(), 0)),
-        ))
+        );
+        if self.read_since_check.replace(false)
+            && let Some(mutation) = self.mutate_after_checked_read.take()
+        {
+            self.mutate(mutation);
+        }
+        Ok(fingerprint)
     }
 
     fn read_at(&self, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
@@ -131,6 +151,7 @@ impl PositionedRead for MutableFingerprintSource {
         let count = destination.len().min(bytes.len() - start);
         destination[..count].copy_from_slice(&bytes[start..start + count]);
         drop(bytes);
+        self.read_since_check.set(true);
         if let Some(mutation) = self.mutate_after_read.take() {
             self.mutate(mutation);
         }
@@ -303,6 +324,115 @@ fn matcher_spans_chunks_but_not_line_delimiters() -> Result<(), Box<dyn Error>> 
         QueryStepStatus::Complete
     );
     assert_eq!(crossing.hit_count(), 0);
+    Ok(())
+}
+
+/// Every hit of `needle` inside each LF-terminated line of `input`, as
+/// (row, start, end), found without the engine.
+fn naive_line_hits(input: &[u8], needle: &[u8]) -> Vec<(u64, u64, u64)> {
+    let mut hits = Vec::new();
+    let mut line_start = 0;
+    for (row, line) in input.split(|byte| *byte == b'\n').enumerate() {
+        if needle.len() <= line.len() {
+            for start in 0..=line.len() - needle.len() {
+                if &line[start..start + needle.len()] == needle {
+                    let start = (line_start + start) as u64;
+                    hits.push((row as u64, start, start + needle.len() as u64));
+                }
+            }
+        }
+        line_start += line.len() + 1;
+    }
+    hits
+}
+
+fn session_hits<R: PositionedRead>(
+    session: &mut QuerySession<R>,
+) -> Result<Vec<(u64, u64, u64)>, QueryError> {
+    let mut hits = Vec::new();
+    for index in 0..session.hit_count() {
+        let hit = session.read_hit(index)?.ok_or(QueryError::ScratchCorrupt)?;
+        hits.push((hit.row(), hit.span().start(), hit.span().end()));
+    }
+    Ok(hits)
+}
+
+#[test]
+fn hits_match_a_naive_search_for_every_buffer_and_work_size() -> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let token = CancellationToken::new();
+    let mut input = Vec::new();
+    for row in 0..40_u32 {
+        let repeat = usize::try_from(row % 5)?;
+        input.extend_from_slice(format!("r{row}:").as_bytes());
+        input.extend(std::iter::repeat_n(b"abab".as_slice(), repeat).flatten());
+        input.extend_from_slice(b"\n");
+    }
+    let expected = naive_line_hits(&input, b"aba");
+    assert!(expected.len() > 40);
+    for read_buffer in [1, 2, 3, 5, 7, 16, 64, 4_096] {
+        for work in [1, 4, 9, 64, 100_000] {
+            let mut session = QuerySession::new(
+                MemorySource::new(input.clone()),
+                b"aba",
+                LiteralMatchMode::Exact,
+                config(ViewportFormat::Lines, read_buffer, 3, LARGE_QUOTA)?,
+                &scratch,
+            )?;
+            assert_eq!(
+                run_to_terminal(&mut session, &token, work)?,
+                QueryStepStatus::Complete
+            );
+            assert_eq!(
+                session_hits(&mut session)?,
+                expected,
+                "buffer {read_buffer}, work {work}"
+            );
+            assert!(session.source().largest_request.get() <= read_buffer);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn short_records_are_searched_from_one_read_per_buffer() -> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let mut input = Vec::new();
+    for row in 0..2_000_u32 {
+        input.extend_from_slice(format!("{row:05},row-{row:05}\n").as_bytes());
+    }
+    assert!(input.len() < 64 * 1_024);
+    let mut session = QuerySession::new(
+        MemorySource::new(input.clone()),
+        b"row-01999",
+        LiteralMatchMode::Exact,
+        config(
+            ViewportFormat::Delimited(CsvDialect::csv()),
+            64 * 1_024,
+            1,
+            LARGE_QUOTA,
+        )?,
+        &scratch,
+    )?;
+    let token = CancellationToken::new();
+    assert_eq!(
+        run_to_terminal(&mut session, &token, 64 * 1_024)?,
+        QueryStepStatus::Complete
+    );
+    assert_eq!(
+        session_hits(&mut session)?,
+        naive_line_hits(&input, b"row-01999")
+    );
+    // The whole file fits the buffer: one read, and source checks per work
+    // step and read rather than per record.
+    assert_eq!(session.source().reads.get(), 1);
+    assert!(
+        session.source().size_checks.get() <= 16,
+        "{} size checks",
+        session.source().size_checks.get()
+    );
     Ok(())
 }
 
@@ -584,6 +714,92 @@ fn query_mid_read_rewrite_is_discarded_before_scanner_or_matcher_state_changes()
         .is_source_integrity_failure()
     );
     assert_eq!(session.progress().scanned_bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_change_between_steps_is_seen_while_the_buffer_still_holds_unsearched_bytes()
+-> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    let input = b"needle\nneedle\nneedle\n";
+    for mutation in [
+        SourceMutation::Append,
+        SourceMutation::Truncate,
+        SourceMutation::Rewrite,
+        SourceMutation::Replace,
+    ] {
+        // Every step but the first starts inside the one buffer's bytes.
+        for steps_before in 1..12 {
+            let mut session = QuerySession::new(
+                MutableFingerprintSource::new(input.to_vec()),
+                b"needle",
+                LiteralMatchMode::Exact,
+                config(ViewportFormat::Lines, 64, 1, LARGE_QUOTA)?,
+                &scratch,
+            )?;
+            let token = CancellationToken::new();
+            for _ in 0..steps_before {
+                assert_eq!(
+                    session.advance(3, &token, token.snapshot())?,
+                    QueryStepStatus::Running
+                );
+            }
+            let before = session.progress();
+            session.source().mutate(mutation);
+            let error = query_error(
+                session.advance(3, &token, token.snapshot()),
+                "a change between steps must stop the next one",
+            )?;
+            assert!(
+                error.is_source_integrity_failure(),
+                "{mutation:?} after {steps_before} steps"
+            );
+            assert_eq!(session.progress(), before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_change_after_the_last_checked_read_is_seen_before_the_search_completes()
+-> Result<(), Box<dyn Error>> {
+    let temporary = TestDirectory::new()?;
+    let scratch = temporary.child("scratch")?;
+    for format in [
+        ViewportFormat::Lines,
+        ViewportFormat::Delimited(CsvDialect::csv()),
+    ] {
+        for input in [
+            b"needle\nother\n".as_slice(),
+            b"needle\nother",
+            b"needle\r\nother\r",
+        ] {
+            for mutation in [
+                SourceMutation::Append,
+                SourceMutation::Truncate,
+                SourceMutation::Rewrite,
+                SourceMutation::Replace,
+            ] {
+                let source = MutableFingerprintSource::new(input.to_vec());
+                let mut session = QuerySession::new(
+                    source,
+                    b"needle",
+                    LiteralMatchMode::Exact,
+                    config(format, 64, 1, LARGE_QUOTA)?,
+                    &scratch,
+                )?;
+                session.source().mutate_after_next_checked_read(mutation);
+                // One step has the budget to search the whole input.
+                let token = CancellationToken::new();
+                let error = query_error(
+                    session.advance(1_024, &token, token.snapshot()),
+                    "a search of a changed source must not complete",
+                )?;
+                assert!(error.is_source_integrity_failure(), "{mutation:?}");
+            }
+        }
+    }
     Ok(())
 }
 
