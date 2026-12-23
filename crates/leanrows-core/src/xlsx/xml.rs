@@ -623,6 +623,74 @@ mod tests {
         Ok(())
     }
 
+    /// The text of the first text event and whether it was cut short, fed
+    /// in pieces of `chunk` bytes, with a text limit of `limit`.
+    fn first_text(
+        input: &[u8],
+        chunk: usize,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u64, bool), XlsxError> {
+        let mut tokenizer = XmlTokenizer::new("test.xml", 16, limit);
+        tokenizer.collect_text(true);
+        for piece in input.chunks(chunk) {
+            let mut rest = piece;
+            while !rest.is_empty() {
+                let (used, event) = tokenizer.feed(rest)?;
+                rest = &rest[used..];
+                if event == Some(XmlEvent::Text) {
+                    return Ok((
+                        tokenizer.text().to_vec(),
+                        tokenizer.text_total(),
+                        tokenizer.text_truncated(),
+                    ));
+                }
+            }
+        }
+        Err(tokenizer.malformed("no text"))
+    }
+
+    #[test]
+    fn the_text_limit_and_the_tag_limit_hold_at_their_exact_lengths() -> Result<(), XlsxError> {
+        for chunk in [1, 2, 3, 5, 8, 64] {
+            // Exactly the limit: all kept, nothing cut.
+            assert_eq!(
+                first_text(b"<a>abcdefgh</a>", chunk, 8)?,
+                (b"abcdefgh".to_vec(), 8, false),
+                "chunk {chunk}"
+            );
+            // One over: the limit kept, cut, the full length counted.
+            assert_eq!(
+                first_text(b"<a>abcdefghi</a>", chunk, 8)?,
+                (b"abcdefgh".to_vec(), 9, true),
+                "chunk {chunk}"
+            );
+            // Line ends and entities count once they are decoded.
+            assert_eq!(
+                first_text(b"<a>ab\r\ncd&amp;efg</a>", chunk, 8)?,
+                (b"ab\ncd&ef".get(..8).unwrap_or_default().to_vec(), 9, true),
+                "chunk {chunk}"
+            );
+            // A tag of exactly 16 bytes is read; 17 is too long.
+            assert!(first_text(b"<abcd e=\"1234567\">t</abcd>", chunk, 8).is_ok());
+            assert!(matches!(
+                first_text(b"<abcd e=\"12345678\">t</abcd>", chunk, 8),
+                Err(XlsxError::MalformedXml {
+                    reason: "a tag is longer than the limit",
+                    ..
+                })
+            ));
+            assert!(first_text(b"<abcdefghijklmnop>t</abcdefghijklmnop>", chunk, 8).is_ok());
+            assert!(matches!(
+                first_text(b"<abcdefghijklmnopq>t</a>", chunk, 8),
+                Err(XlsxError::MalformedXml {
+                    reason: "a tag is longer than the limit",
+                    ..
+                })
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn doctype_and_undeclared_entities_are_refused() {
         assert!(matches!(
