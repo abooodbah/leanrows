@@ -6,6 +6,23 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
+Find is faster in large files, and large text files finish loading sooner.
+
+### Changed
+
+- Find reads many rows at a time instead of one by one, and skips bytes that
+  cannot start a match. In a 127 MB file with 3 million rows, looking for text that is not in the
+  file went from 8.2 to 0.5 seconds, and reading the whole file to find its rows
+  went from 0.89 to 0.46 seconds. Both were measured on Linux; Windows and macOS
+  were not timed.
+- LeanRows steps over runs of ordinary characters when it looks for the ends of
+  rows in CSV, TSV, JSON Lines, log and text files, and when it reads Excel
+  workbooks.
+- Release builds are optimized as one unit and carry no symbol table, so the
+  Linux package is smaller.
+
 ## [0.10.0] - 2026-12-21
 
 LeanRows is now available in Russian on Windows, Linux and macOS.
@@ -484,6 +501,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.10.1]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.1
 [0.10.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.0
 [0.9.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.9.0
 [0.8.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.8.0

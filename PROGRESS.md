@@ -1,6 +1,6 @@
 # Progress
 
-Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, 0.9.0, and 0.10.0. This file is updated with every merge.
+Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, 0.9.0, 0.10.0, and its 0.10.1 patch. This file is updated with every merge.
 
 ## Goal for 0.5.0
 
@@ -127,7 +127,9 @@ measured the same way.
 | 42. Release re-runs | [#121](https://github.com/abooodbah/leanrows/pull/121) | `--clobber` on the Linux and macOS uploads; 30 s for the AppImage unmount. |
 | 43. Version 0.9.0 | [#122](https://github.com/abooodbah/leanrows/pull/122) | `docs/releases/v0.9.0.md`. Supersedes #98 (the macOS README and site text). |
 | 44. Russian interface (0.10.0) | [#133](https://github.com/abooodbah/leanrows/pull/133) | Russian on Windows, Linux and macOS, picked by the display language and by the Language group. |
-| 45. Version 0.10.0 | this pull request | `docs/releases/v0.10.0.md`. Also carries the `windows` crate update ([#128](https://github.com/abooodbah/leanrows/pull/128)). |
+| 45. Version 0.10.0 | [#134](https://github.com/abooodbah/leanrows/pull/134) | `docs/releases/v0.10.0.md`. Also carries the `windows` crate update ([#128](https://github.com/abooodbah/leanrows/pull/128)). |
+| 46. Faster Find and opening (0.10.1) | [#137](https://github.com/abooodbah/leanrows/pull/137), [#138](https://github.com/abooodbah/leanrows/pull/138), [#139](https://github.com/abooodbah/leanrows/pull/139), [#140](https://github.com/abooodbah/leanrows/pull/140), [#141](https://github.com/abooodbah/leanrows/pull/141), [#142](https://github.com/abooodbah/leanrows/pull/142) | Find, the row scanners, the Excel reader, and smaller release builds. |
+| 47. Version 0.10.1 | this pull request | `docs/releases/v0.10.1.md`. |
 
 ## In progress
 
@@ -135,7 +137,7 @@ measured the same way.
 
 ## Remaining
 
-0.10.0 is published and its post-release changes are made (screenshots workflow on `v0.10.0`, `docs/VALIDATION_STATUS.md`, and the 0.10.0 download sizes on the site and README). A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
+For 0.10.1: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.10.1`, record the published release in `docs/VALIDATION_STATUS.md`, and replace the v0.10.0 download sizes on the site and README with the 0.10.1 ones. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
 
 ## Known gaps
 
