@@ -10,6 +10,10 @@
 #       against its pinned SHA-256, in one tar with fixed names, order, owners,
 #       modes and times, checked against its own pinned SHA-256
 #
+# When an archive's own server cannot be reached, or answers with a file that
+# does not match, the copy an earlier LeanRows release carries is used instead
+# (the mirror line of the list). It has to match the same SHA-256.
+#
 # It refuses to write anything when the list is not for the runtime
 # scripts/package-appimage.sh pins.
 #
@@ -42,19 +46,31 @@ trap 'rm -rf "$work"' EXIT
 cache=${2:-"$work/cache"}
 mkdir -p "$cache" "$output"
 
-# Downloads $1 into the cache under $2 unless a file with digest $3 is there,
-# and refuses a file whose digest differs. Prints the cached path.
+mirror=$(sed -n 's/^mirror \([^ ]*\)$/\1/p' "$list")
+
+matches() { [ -f "$1" ] && [ "$(sha256sum < "$1" | cut -d' ' -f1)" = "$2" ]; }
+
+# Downloads the file with digest $3 into the cache under $2, unless it is there
+# already, from the first of the URLs $1 and $4 (which may be missing) that has
+# it. Prints the cached path.
 fetch() {
-  local url=$1 name=$2 digest=$3 target="$cache/$2"
-  if [ ! -f "$target" ] || [ "$(sha256sum < "$target" | cut -d' ' -f1)" != "$digest" ]; then
+  local name=$2 digest=$3 target="$cache/$2" url
+  if ! matches "$target" "$digest"; then
     rm -f "$target"
-    curl --fail --silent --show-error --location --retry 3 --output "$target.part" "$url"
-    mv "$target.part" "$target"
+    for url in "$1" ${4:+"$4"}; do
+      rm -f "$target.part"
+      if ! curl --fail --silent --show-error --location --connect-timeout 20 --retry 3 \
+        --output "$target.part" "$url"; then
+        echo "runtime sources: could not download $url" >&2
+      elif ! matches "$target.part" "$digest"; then
+        echo "runtime sources: SHA-256 of $url does not match the pinned digest" >&2
+      else
+        mv "$target.part" "$target"
+        break
+      fi
+    done
+    [ -f "$target" ] || fail "no source had $name with the pinned digest"
   fi
-  [ "$(sha256sum < "$target" | cut -d' ' -f1)" = "$digest" ] || {
-    rm -f "$target"
-    fail "SHA-256 of $url does not match the pinned digest"
-  }
   printf '%s\n' "$target"
 }
 
@@ -64,7 +80,7 @@ count=0
 while read -r kind first digest url; do
   case $kind in
     archive)
-      path=$(fetch "$url" "$first" "$digest")
+      path=$(fetch "$url" "$first" "$digest" "${mirror:+$mirror/$first}")
       cp "$path" "$output/$first"
       count=$((count + 1))
       ;;

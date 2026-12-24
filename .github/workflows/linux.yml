@@ -190,6 +190,9 @@ jobs:
           grep -Fq "could not read the GTK floor from crates/leanrows-gtk/Cargo.toml" "$RUNNER_TEMP/no-floor.txt"
           test ! -e "$RUNNER_TEMP/refused-appimage/LeanRows-v$LEANROWS_VERSION-linux-x86_64-preview.AppImage"
 
+      - name: The runtime source script copes with a server that is down
+        run: bash scripts/test-fetch-runtime-sources-cases.sh
+
       # The AppImage runtime's corresponding source, which the release
       # attaches next to the AppImage.
       - name: Fetch the AppImage runtime's source
