@@ -6,6 +6,10 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
+On Linux you can now make columns wider or narrower.
+
 ### Added
 
 - On Linux, drag the line between two column headers to make a column wider or
@@ -506,6 +510,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.11.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.11.0
 [0.10.1]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.1
 [0.10.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.0
 [0.9.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.9.0
