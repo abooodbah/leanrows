@@ -5,7 +5,7 @@ of row-oriented local files. The source file remains the primary backing store;
 the application does not import the document into a database or construct a
 whole-file in-memory model.
 
-This document describes the 0.10.1 Windows application. Future candidates are kept
+This document describes the 0.11.0 Windows application. Future candidates are kept
 in the [roadmap](../ROADMAP.md) rather than presented as current behavior.
 
 ## System boundary
@@ -40,7 +40,7 @@ The production interface uses Win32 common controls. It does not embed a
 browser engine, start a helper process, or use a GUI framework with a second
 runtime.
 
-The 0.10.1 shell uses warm, opaque light surfaces, coordinated dark surfaces, a
+The 0.11.0 shell uses warm, opaque light surfaces, coordinated dark surfaces, a
 single blue action accent, and restrained rules. Its top bar arranges file
 identity, inline search, and document commands in wide, default, or narrow
 layouts based on the DPI-scaled client width. Commands that do not fit remain
@@ -339,7 +339,7 @@ and registry registrations.
 Editing and saving, export, automatic type coercion, global in-memory sort, filtering, regular
 expressions, SQL, joins, charts, statistics, arbitrary JSON documents, remote
 sources, tail/follow, archives, compression, multiple-file merge, plug-ins,
-scripts, and AI features are outside the 0.10 boundary. The Linux and macOS
+scripts, and AI features are outside the 0.11 boundary. The Linux and macOS
 previews in 0.10 are separate window programs (`leanrows-gtk` and
 `leanrows-macos`) on the same portable crates; this document covers the
 Windows application.
