@@ -131,7 +131,7 @@ measured the same way.
 | 46. Faster Find and opening (0.10.1) | [#137](https://github.com/abooodbah/leanrows/pull/137), [#138](https://github.com/abooodbah/leanrows/pull/138), [#139](https://github.com/abooodbah/leanrows/pull/139), [#140](https://github.com/abooodbah/leanrows/pull/140), [#141](https://github.com/abooodbah/leanrows/pull/141), [#142](https://github.com/abooodbah/leanrows/pull/142) | Find, the row scanners, the Excel reader, and smaller release builds. |
 | 47. Version 0.10.1 | [#143](https://github.com/abooodbah/leanrows/pull/143) | `docs/releases/v0.10.1.md`. |
 | 48. Column widths on Linux (0.11.0) | [#145](https://github.com/abooodbah/leanrows/pull/145) | Drag the line between two headers; each tab keeps its widths. |
-| 49. Version 0.11.0 | this pull request | `docs/releases/v0.11.0.md`. |
+| 49. Version 0.11.0 | [#146](https://github.com/abooodbah/leanrows/pull/146) | `docs/releases/v0.11.0.md`. |
 
 ## In progress
 
@@ -139,7 +139,7 @@ measured the same way.
 
 ## Remaining
 
-For 0.11.0: the tag, then the post-tag steps: move `.github/workflows/screenshots.yml` to `v0.11.0`, record the published release in `docs/VALIDATION_STATUS.md`, and replace the v0.10.1 download sizes on the site and README with the 0.11.0 ones. A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
+0.11.0 is published and its post-release changes are made (screenshots workflow on `v0.11.0`, `docs/VALIDATION_STATUS.md`, and the 0.11.0 download sizes on the site and README). A person still has to check the Linux preview on a real GNOME or KDE desktop and with Orca, the macOS preview on a real Mac, and the Russian text with a native speaker.
 
 ## Known gaps
 
