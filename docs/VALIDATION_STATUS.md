@@ -1,10 +1,47 @@
 # Validation status
 
 **Status date:** 2026-12-24<br>
-**Scope:** LeanRows 0.10.1 published release (Windows x64, with the Linux and macOS previews), and the 0.10.0, 0.9.0, 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
+**Scope:** LeanRows 0.11.0 published release (Windows x64, with the Linux and macOS previews), and the 0.10.1, 0.10.0, 0.9.0, 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
 public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
-**Current public release:** LeanRows 0.10.1
+**Current public release:** LeanRows 0.11.0
+
+## Published v0.11.0 verification
+
+LeanRows 0.11.0 makes columns resizable in the Linux preview (#145). It is
+published on [GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.11.0).
+
+The release is anchored to commit `3c4d392022e7270712ef33cd6bae2aee297de316`
+(the merge of #146) and tag `v0.11.0`. All four tag workflows passed,
+the Linux one on its second attempt: the first could not reach musl.libc.org
+for the AppImage runtime's source.
+
+| Workflow | Run | Jobs |
+| --- | --- | --- |
+| Windows quality and release | [51552385439](https://github.com/abooodbah/leanrows/actions/runs/51552385439) | quality gates and Windows x64 package, published the release, deployed the product page |
+| Linux package | [51552385327](https://github.com/abooodbah/leanrows/actions/runs/51552385327) | `.deb` and AppImage built and checked, files attested and added to the release |
+| macOS app | [51552385424](https://github.com/abooodbah/leanrows/actions/runs/51552385424) | window and grid tests, universal package, ZIP attested and added to the release |
+| Microsoft Store package | [51552385325](https://github.com/abooodbah/leanrows/actions/runs/51552385325) | MSIX built from the published ZIP, installed test-signed, started and removed |
+
+| Published evidence field | v0.11.0 result |
+| --- | --- |
+| Release | [LeanRows v0.11.0](https://github.com/abooodbah/leanrows/releases/tag/v0.11.0), published 2026-12-24, not a draft or pre-release, has 17 files: the four packages below, each with a `.sha256` sidecar, the macOS `.metadata.json`, and the eight `runtime-source-*` files of the AppImage runtime. |
+| Windows package | `LeanRows-v0.11.0-windows-x64-unsigned.zip`, 626,331 bytes, SHA-256 `d653373b28e0c34dd45c4e8d2a8f33b3150b490879041295ed5446efdf7f9234`. The ZIP holds `leanrows.exe` at 1,322,496 bytes. |
+| Linux packages | `LeanRows-v0.11.0-linux-x86_64-preview.deb`, 640,436 bytes, SHA-256 `b80c550b80c84f2878e9318efadff8d22558e1f342b8523b079d3d1d5a682adb`; `LeanRows-v0.11.0-linux-x86_64-preview.AppImage`, 1,698,296 bytes, SHA-256 `888848323885a5fda418f9c29ba59989f05da91310b017b73f8794ad00a54afb`. |
+| macOS package | `LeanRows-v0.11.0-macos-universal-preview.zip`, 1,091,661 bytes, SHA-256 `2ffbb5774804c3d54889df48643e2839eebe52172baed1c6122b5763b8753609`. |
+| Public package | The four packages were downloaded from the release and each matched its `.sha256` sidecar. |
+| Build provenance | `gh attestation verify` passed for each of the four packages. Each attestation names `refs/tags/v0.11.0`, commit `3c4d392` and the workflow that built it (`windows.yml`, `linux.yml` or `macos.yml`). |
+| Store package | `LeanRows-v0.11.0-x64.msix`, identity version `0.11.0.0`, SHA-256 `13fc0207229f11394eff5f9143a47b345e886788573d50b99279d22499247357`, from the `.sha256` file of the Store package run. |
+
+The numbers come from `gh release view v0.11.0 --json assets`, the sidecars
+and the tag runs. No new performance measurement was made for 0.11.0; the pull
+request checks compared it with `main`. Not checked for 0.11.0: the full local
+QA receipt, the live installer cycle, and checks by hand, dragging a column
+with a real mouse included. A native Russian speaker has not read the Russian
+text. The Linux preview has not run on a real GNOME or KDE desktop or with
+Orca, and nothing in the macOS preview has been checked on a real Mac. This
+status update is a post-release documentation change on `main`; it is not part
+of the `v0.11.0` tag.
 
 ## Published v0.10.1 verification
 
