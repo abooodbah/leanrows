@@ -140,7 +140,8 @@ impl ColumnZoom {
 
 /// `width` at zoom `from`, scaled to zoom `to`, rounded to the nearest pixel
 /// and at least one pixel.
-fn scale_width(width: i32, from: u32, to: u32) -> i32 {
+#[must_use]
+pub fn scale_width(width: i32, from: u32, to: u32) -> i32 {
     let from = i64::from(from.max(1));
     let scaled = (i64::from(width) * i64::from(to) + from / 2) / from;
     i32::try_from(scaled).unwrap_or(i32::MAX).max(1)

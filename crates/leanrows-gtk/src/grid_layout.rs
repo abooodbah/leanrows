@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use leanrows_shell::zoom::{DEFAULT_ZOOM, scale_by_zoom};
+use leanrows_shell::zoom::{DEFAULT_ZOOM, scale_by_zoom, scale_width};
 
 /// Minimum height of each header or data row in device-independent pixels.
 pub const MIN_ROW_HEIGHT: f32 = 22.0;
@@ -17,6 +17,68 @@ pub const CELL_PADDING_X: f32 = 6.0;
 
 /// Default width of each data column in pixels.
 pub const DEFAULT_DATA_COL_WIDTH: f32 = 120.0;
+
+/// The narrowest a column can be dragged, in pixels: wide enough to see and
+/// to drag back.
+pub const MIN_COL_WIDTH: f32 = 24.0;
+
+/// How far from a divider in the header a press still takes hold of it.
+pub const DIVIDER_GRAB: f32 = 4.0;
+
+/// The column widths the reader set, by file column (0 for Row), so hiding
+/// a column leaves the others theirs.
+///
+/// Each is kept with the zoom it was set at and always scaled from there,
+/// so zooming out and back lands on the same width.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ColumnWidths {
+    set: Vec<SetWidth>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SetWidth {
+    column: usize,
+    width: i32,
+    zoom: u32,
+}
+
+impl ColumnWidths {
+    /// Makes file column `column` `width` pixels wide at `zoom`, in whole
+    /// pixels and at least [`MIN_COL_WIDTH`]. Returns whether that changed
+    /// its set width.
+    pub fn set(&mut self, column: usize, width: f32, zoom: u32) -> bool {
+        if !width.is_finite() {
+            return false;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let width = width.max(MIN_COL_WIDTH).round() as i32;
+        let next = SetWidth {
+            column,
+            width,
+            zoom,
+        };
+        match self.set.iter_mut().find(|set| set.column == column) {
+            Some(set) if *set == next => false,
+            Some(set) => {
+                *set = next;
+                true
+            }
+            None => {
+                self.set.push(next);
+                true
+            }
+        }
+    }
+
+    /// The width set for file column `column`, at `zoom`.
+    #[allow(clippy::cast_precision_loss)]
+    fn at(&self, column: usize, zoom: u32) -> Option<f32> {
+        self.set
+            .iter()
+            .find(|set| set.column == column)
+            .map(|set| scale_width(set.width, set.zoom, zoom) as f32)
+    }
+}
 
 /// Visible row window computed from the vertical adjustment and viewport height.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +146,21 @@ impl GridGeometry {
     /// comes from the zoomed font, so it is not scaled here.
     #[must_use]
     pub fn with_zoom(total_rows: u64, total_cols: usize, raw_row_height: f32, zoom: u32) -> Self {
+        let widths = ColumnWidths::default();
+        Self::with_widths(total_rows, total_cols, raw_row_height, zoom, &widths, Some)
+    }
+
+    /// Like [`Self::with_zoom`], with the widths the reader set.
+    /// `file_column` gives the file column a grid column shows.
+    #[must_use]
+    pub fn with_widths(
+        total_rows: u64,
+        total_cols: usize,
+        raw_row_height: f32,
+        zoom: u32,
+        widths: &ColumnWidths,
+        file_column: impl Fn(usize) -> Option<usize>,
+    ) -> Self {
         let row_height = if raw_row_height.is_finite() {
             raw_row_height.clamp(MIN_ROW_HEIGHT, 96.0)
         } else {
@@ -101,7 +178,9 @@ impl GridGeometry {
             } else {
                 DEFAULT_DATA_COL_WIDTH
             };
-            let width = zoomed_width(design, zoom);
+            let width = file_column(col_idx)
+                .and_then(|column| widths.at(column, zoom))
+                .unwrap_or_else(|| zoomed_width(design, zoom));
             col_widths.push(width);
             running_x += width;
             col_offsets.push(running_x);
@@ -294,6 +373,34 @@ impl GridGeometry {
         (col < self.total_cols).then_some(col)
     }
 
+    /// The column whose right edge is within [`DIVIDER_GRAB`] of `(x, y)`
+    /// in the header band, with the view scrolled `h_scroll` pixels to the
+    /// right.
+    #[must_use]
+    pub fn hit_test_divider(&self, x: f32, y: f32, h_scroll: f32) -> Option<usize> {
+        if self.total_cols == 0
+            || !x.is_finite()
+            || !y.is_finite()
+            || !h_scroll.is_finite()
+            || x < 0.0
+            || y < 0.0
+            || y >= self.row_height
+        {
+            return None;
+        }
+        let canvas_x = x + h_scroll.max(0.0);
+        let edges = &self.col_offsets[1..];
+        let after = edges.partition_point(|&edge| edge < canvas_x);
+        let distance = |col: usize| edges.get(col).map(|edge| (edge - canvas_x).abs());
+        [after.checked_sub(1), Some(after)]
+            .into_iter()
+            .flatten()
+            .filter_map(|col| distance(col).map(|far| (col, far)))
+            .filter(|(_, far)| *far <= DIVIDER_GRAB)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(col, _)| col)
+    }
+
     /// Computes the updated `(active_row, active_col)` after handling `key`.
     #[must_use]
     pub fn step_selection(
@@ -450,7 +557,112 @@ fn f64_to_f32_nonneg(val: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows};
+    use super::{
+        ColumnWidths, DEFAULT_DATA_COL_WIDTH, DIVIDER_GRAB, GridGeometry, MIN_COL_WIDTH,
+        MIN_ROW_HEIGHT, NavKey, VisibleRows,
+    };
+
+    /// The widths of every column, left to right.
+    fn widths(geo: &GridGeometry) -> Vec<f32> {
+        (0..geo.col_count())
+            .filter_map(|col| geo.col_bounds(col).map(|(_, width)| width))
+            .collect()
+    }
+
+    /// Row and three data columns with file columns `shown`.
+    fn sized(rows: u64, zoom: u32, set: &ColumnWidths, shown: &[usize]) -> GridGeometry {
+        GridGeometry::with_widths(rows, shown.len(), 24.0, zoom, set, |native| {
+            shown.get(native).copied()
+        })
+    }
+
+    #[test]
+    fn a_set_width_moves_the_columns_after_it_and_survives_more_rows() {
+        let mut set = ColumnWidths::default();
+        assert!(set.set(2, 200.4, 100));
+        // The same width again is no change.
+        assert!(!set.set(2, 200.0, 100));
+        let geo = sized(1_000, 100, &set, &[0, 1, 2, 3]);
+        assert_eq!(widths(&geo), [64.0, 120.0, 200.0, 120.0]);
+        assert_eq!(geo.col_bounds(3), Some((384.0, 120.0)));
+        assert!((geo.total_width() - 504.0).abs() < f32::EPSILON);
+        // The scan finds more rows: Row grows by itself, the set width stays.
+        let more = sized(20_000_001, 100, &set, &[0, 1, 2, 3]);
+        assert_eq!(widths(&more), [96.0, 120.0, 200.0, 120.0]);
+        // A Row column the reader set no longer follows the row count.
+        assert!(set.set(0, 80.0, 100));
+        assert_eq!(
+            widths(&sized(20_000_001, 100, &set, &[0, 1, 2, 3])),
+            [80.0, 120.0, 200.0, 120.0]
+        );
+    }
+
+    #[test]
+    fn a_set_width_belongs_to_its_file_column() {
+        let mut set = ColumnWidths::default();
+        set.set(3, 60.0, 100);
+        // File column 2 is hidden, so file column 3 is grid column 2.
+        assert_eq!(
+            widths(&sized(1_000, 100, &set, &[0, 1, 3])),
+            [64.0, 120.0, 60.0]
+        );
+    }
+
+    #[test]
+    fn a_set_width_scales_with_the_zoom_and_comes_back() {
+        let mut set = ColumnWidths::default();
+        set.set(1, 133.0, 110);
+        let at = |zoom| widths(&sized(1_000, zoom, &set, &[0, 1]))[1];
+        assert!((at(110) - 133.0).abs() < f32::EPSILON);
+        assert!((at(100) - 121.0).abs() < f32::EPSILON);
+        assert!((at(50) - 60.0).abs() < f32::EPSILON);
+        assert!((at(300) - 363.0).abs() < f32::EPSILON);
+        assert!((at(110) - 133.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_column_cannot_be_made_too_narrow_to_find_again() {
+        let mut set = ColumnWidths::default();
+        for narrow in [MIN_COL_WIDTH - 1.0, 0.0, -500.0] {
+            set.set(1, narrow, 100);
+            assert!((widths(&sized(9, 100, &set, &[0, 1]))[1] - MIN_COL_WIDTH).abs() < 0.01);
+        }
+        assert!(!set.set(1, f32::NAN, 100));
+        // Zoomed out, its middle is still a header and not a divider.
+        let geo = sized(9, 50, &set, &[0, 1]);
+        let (start, width) = geo.col_bounds(1).unwrap_or_default();
+        assert_eq!(geo.hit_test_divider(start + width / 2.0, 10.0, 0.0), None);
+    }
+
+    #[test]
+    fn the_divider_is_the_nearest_right_edge_in_the_header() {
+        let geo = GridGeometry::new(100, 3, 24.0);
+        // Right edges at 64, 184 and 304.
+        for (x, column) in [(64.0, 0), (184.0, 1), (304.0, 2)] {
+            for near in [x - DIVIDER_GRAB, x, x + DIVIDER_GRAB] {
+                assert_eq!(geo.hit_test_divider(near, 10.0, 0.0), Some(column));
+            }
+            assert_eq!(
+                geo.hit_test_divider(x - DIVIDER_GRAB - 0.5, 10.0, 0.0),
+                None
+            );
+            assert_eq!(
+                geo.hit_test_divider(x + DIVIDER_GRAB + 0.5, 10.0, 0.0),
+                None
+            );
+        }
+        // Only in the header band, and where the view is scrolled to.
+        assert_eq!(geo.hit_test_divider(64.0, 23.9, 0.0), Some(0));
+        assert_eq!(geo.hit_test_divider(64.0, 24.0, 0.0), None);
+        assert_eq!(geo.hit_test_divider(64.0, -1.0, 0.0), None);
+        assert_eq!(geo.hit_test_divider(84.0, 10.0, 100.0), Some(1));
+        assert_eq!(geo.hit_test_divider(-1.0, 10.0, 65.0), None);
+        assert_eq!(geo.hit_test_divider(f32::NAN, 10.0, 0.0), None);
+        assert_eq!(
+            GridGeometry::new(100, 0, 24.0).hit_test_divider(0.0, 10.0, 0.0),
+            None
+        );
+    }
 
     #[test]
     fn zoom_scales_the_column_widths_and_returns_to_them() {

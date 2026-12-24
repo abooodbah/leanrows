@@ -6,6 +6,11 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On Linux, drag the line between two column headers to make a column wider or
+  narrower, as on Windows. Each tab keeps its widths, and they follow the zoom.
+
 ## [0.10.1] - 2026-12-23
 
 Find is faster in large files, and large text files finish loading sooner.
