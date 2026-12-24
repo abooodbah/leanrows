@@ -27,6 +27,8 @@ use crate::column_view::{
     separator_key, sheet_choices,
 };
 use crate::find_input::gtk_mnemonic;
+use crate::grid_layout::ColumnWidths;
+use crate::grid_widget::HEADER_RESIZE_GESTURE;
 use crate::keys::Command;
 use crate::memory::svg_loader_mapped;
 use crate::smoke::escape_json;
@@ -221,6 +223,10 @@ impl Shell {
                 let Some(native) = grid.header_at(x, y) else {
                     return;
                 };
+                // A press on a divider resizes the column; it does not sort.
+                if gesture.button() == 1 && grid.divider_at(x, y).is_some() {
+                    return;
+                }
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
                 if gesture.button() == 1 {
                     shell.header_clicked(native);
@@ -609,6 +615,7 @@ impl Shell {
             tab.sort = None;
             tab.sort_column = 1;
             tab.hidden = HiddenColumns::NONE;
+            tab.widths = ColumnWidths::default();
             tab.latest = None;
             tab.view = TabView::default();
             tab.chrome = TabChrome::opening(name);
@@ -679,7 +686,7 @@ impl Shell {
                 let target = self.grid().and_then(|grid| {
                     let native = argument.parse::<usize>().ok()?;
                     let point = grid.header_point(native)?;
-                    let gesture = named_gesture(grid.upcast_ref(), name)?;
+                    let gesture = named_gesture::<gtk4::GestureClick>(grid.upcast_ref(), name)?;
                     Some((gesture, point))
                 });
                 let Some((gesture, (x, y))) = target else {
@@ -699,6 +706,7 @@ impl Shell {
                     self.print_menu_report(verb, model.as_ref(), open);
                 }
             }
+            "header-drag" => self.drag_header(argument),
             // As a click on the toolbar's button opens it.
             "more-menu" => {
                 if let Some(chrome) = self.chrome() {
@@ -760,6 +768,32 @@ impl Shell {
         true
     }
 
+    /// Drags the divider of a header, `column pixels`, through the grid's
+    /// own gestures. The press reaches the sort gesture too, as a real one
+    /// does.
+    fn drag_header(&self, argument: &str) {
+        let target = self.grid().and_then(|grid| {
+            let (native, moved) = argument.split_once(' ')?;
+            let moved = moved.parse::<f64>().ok()?;
+            let point = grid.divider_point(native.parse().ok()?)?;
+            let widget = grid.upcast_ref();
+            let sort = named_gesture::<gtk4::GestureClick>(widget, HEADER_SORT_GESTURE)?;
+            let drag = named_gesture::<gtk4::GestureDrag>(widget, HEADER_RESIZE_GESTURE)?;
+            Some((sort, drag, point, moved))
+        });
+        let Some((sort, drag, (x, y), moved)) = target else {
+            self.fail(&format!("header {argument} cannot be dragged"));
+            return;
+        };
+        sort.emit_by_name::<()>("pressed", &[&1_i32, &x, &y]);
+        drag.emit_by_name::<()>("drag-begin", &[&x, &y]);
+        for part in [0.5, 1.0] {
+            drag.emit_by_name::<()>("drag-update", &[&(moved * part), &0.0_f64]);
+        }
+        drag.emit_by_name::<()>("drag-end", &[&moved, &0.0_f64]);
+        self.print_sort_report("header-drag");
+    }
+
     fn close_menus(&self) {
         if let Some(chrome) = self.chrome() {
             chrome.more.popdown();
@@ -780,6 +814,10 @@ impl Shell {
         let view = grid.columns();
         let (active_row, active_col) = grid.active_cell();
         let headers: Vec<String> = (0..columns).map(|native| view.header(native)).collect();
+        let widths: Vec<String> = (0..columns)
+            .filter_map(|native| grid.col_width(native))
+            .map(|width| width.to_string())
+            .collect();
         let tabs = self.tabs.borrow();
         let tab = tabs.active();
         let cache = tab
@@ -826,7 +864,7 @@ impl Shell {
             .and_then(|event| event.encoding)
             .map_or("", |encoding| encoding_key(encoding.encoding));
         println!(
-            "{{\"schema\":\"leanrows.gtk-sort\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"rows\":{rows},\"columns\":{columns},\"headers\":{},\"cells\":[{}],\"active_row\":{active_row},\"active_column\":{active_col},\"sort\":\"{}\",\"asked\":\"{}\",\"tab_sorts\":{},\"sort_column\":{},\"hidden\":[{}],\"skipped\":[{}],\"sheet\":{sheet},\"separator\":\"{separator}\",\"encoding\":\"{encoding}\",\"focus\":\"{}\",\"held\":{}}}",
+            "{{\"schema\":\"leanrows.gtk-sort\",\"version\":1,\"reply\":\"{}\",\"status\":\"{}\",\"rows\":{rows},\"columns\":{columns},\"headers\":{},\"cells\":[{}],\"active_row\":{active_row},\"active_column\":{active_col},\"sort\":\"{}\",\"asked\":\"{}\",\"tab_sorts\":{},\"sort_column\":{},\"widths\":[{}],\"hidden\":[{}],\"skipped\":[{}],\"sheet\":{sheet},\"separator\":\"{separator}\",\"encoding\":\"{encoding}\",\"focus\":\"{}\",\"held\":{}}}",
             escape_json(reply),
             escape_json(&chrome.status.text()),
             json_strings(&headers),
@@ -839,6 +877,7 @@ impl Shell {
             ),
             json_strings(&sorts),
             tab.sort_column,
+            widths.join(","),
             hidden.join(","),
             skipped.join(","),
             self.focus_name(),
@@ -880,10 +919,13 @@ fn add_action(
 }
 
 /// The gesture named `name` on `widget`.
-fn named_gesture(widget: &gtk4::Widget, name: &str) -> Option<gtk4::GestureClick> {
+fn named_gesture<T: IsA<gtk4::EventController> + IsA<glib::Object>>(
+    widget: &gtk4::Widget,
+    name: &str,
+) -> Option<T> {
     let controllers = widget.observe_controllers();
     (0..controllers.n_items())
-        .filter_map(|index| controllers.item(index).and_downcast::<gtk4::GestureClick>())
+        .filter_map(|index| controllers.item(index).and_downcast::<T>())
         .find(|gesture| gesture.name().as_deref() == Some(name))
 }
 

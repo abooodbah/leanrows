@@ -24,8 +24,13 @@ use crate::grid_a11y::{
     AccessibleSpan, CellRole, active_cell_name, cell_facts, grid_facts, row_facts,
 };
 use crate::grid_accessible::GridRowAccessible;
-use crate::grid_layout::{CELL_PADDING_X, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows};
+use crate::grid_layout::{
+    CELL_PADDING_X, ColumnWidths, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows,
+};
 use crate::ink;
+
+/// The name of the gesture that drags a header divider.
+pub const HEADER_RESIZE_GESTURE: &str = "lr-header-resize";
 
 const ACTIVE_CELL_BORDER_COLOR: gdk::RGBA = gdk::RGBA::new(0.16, 0.45, 0.85, 1.0);
 
@@ -33,6 +38,11 @@ struct GridState {
     cache: Arc<ImmutableRowCache>,
     /// Which file column each grid column shows, and the sort.
     columns: ColumnView,
+    /// The widths the reader set in the tab that shows.
+    widths: ColumnWidths,
+    /// The column being dragged: its file column, and its width in pixels
+    /// when the drag began.
+    resizing: Option<(usize, f32)>,
     geometry: GridGeometry,
     font_height_px: f32,
     pango_layout: Option<pango::Layout>,
@@ -75,6 +85,8 @@ impl Default for GridState {
         Self {
             cache: Arc::new(ImmutableRowCache::default()),
             columns: ColumnView::EMPTY,
+            widths: ColumnWidths::default(),
+            resizing: None,
             geometry: GridGeometry::new(0, 0, MIN_ROW_HEIGHT),
             font_height_px: 16.0,
             pango_layout: None,
@@ -86,6 +98,22 @@ impl Default for GridState {
             high_contrast: false,
             zoom: DEFAULT_ZOOM,
         }
+    }
+}
+
+impl GridState {
+    /// Lays the columns out again for `rows` rows of `row_height`, from the
+    /// shown columns, the widths the reader set and the zoom.
+    fn lay_out(&mut self, rows: u64, row_height: f32) {
+        let columns = self.columns;
+        self.geometry = GridGeometry::with_widths(
+            rows,
+            columns.grid_columns(),
+            row_height,
+            self.zoom,
+            &self.widths,
+            |native| columns.file_column(native),
+        );
     }
 }
 
@@ -111,6 +139,8 @@ mod imp {
         pub(super) vscroll_policy: Cell<gtk4::ScrollablePolicy>,
         pub(super) state: RefCell<GridState>,
         pub(super) accessible: RefCell<AccessibleTree>,
+        /// Whether the pointer shows the resize cursor.
+        pub(super) resize_cursor: Cell<bool>,
     }
 
     impl Default for GridView {
@@ -124,6 +154,7 @@ mod imp {
                 vscroll_policy: Cell::new(gtk4::ScrollablePolicy::Minimum),
                 state: RefCell::new(GridState::default()),
                 accessible: RefCell::new(AccessibleTree::default()),
+                resize_cursor: Cell::new(false),
             }
         }
     }
@@ -158,6 +189,7 @@ mod imp {
                 }
             });
             obj.add_controller(click);
+            obj.add_resize_controllers();
 
             let key_ctrl = gtk4::EventControllerKey::new();
             let obj_key = obj.downgrade();
@@ -337,8 +369,7 @@ mod imp {
             state.pango_layout = Some(layout);
             state.font_height_px = (ascent_px.max(0.0) + descent_px.max(0.0)).max(12.0);
             let rows = state.geometry.row_count();
-            let cols = state.geometry.col_count();
-            state.geometry = GridGeometry::with_zoom(rows, cols, row_height, zoom);
+            state.lay_out(rows, row_height);
         }
 
         pub(super) fn sync_adjustments(&self, width: i32, height: i32) {
@@ -651,14 +682,14 @@ impl GridView {
             let mut state = self.imp().state.borrow_mut();
             let geometry = &state.geometry;
             let resized = geometry.row_count() != total_rows || geometry.col_count() != total_cols;
+            let row_h = geometry.row_height();
+            let changed = resized || state.columns != columns;
+            state.columns = columns;
             if resized {
-                let row_h = geometry.row_height();
-                state.geometry = GridGeometry::with_zoom(total_rows, total_cols, row_h, state.zoom);
+                state.lay_out(total_rows, row_h);
                 state.active_row = state.active_row.min(total_rows.saturating_sub(1));
                 state.active_col = state.active_col.min(total_cols.saturating_sub(1));
             }
-            let changed = resized || state.columns != columns;
-            state.columns = columns;
             (resized, changed)
         };
         if resized {
@@ -681,6 +712,146 @@ impl GridView {
     #[must_use]
     pub fn columns(&self) -> ColumnView {
         self.imp().state.borrow().columns
+    }
+
+    /// The widths the reader set, for the tab to keep.
+    #[must_use]
+    pub fn widths(&self) -> ColumnWidths {
+        self.imp().state.borrow().widths.clone()
+    }
+
+    /// Shows `columns` with the widths another tab kept. A drag in progress
+    /// ends, so it cannot move on to this tab's columns.
+    pub fn set_widths(&self, total_rows: u64, columns: ColumnView, widths: ColumnWidths) {
+        {
+            let mut state = self.imp().state.borrow_mut();
+            state.resizing = None;
+            state.widths = widths;
+        }
+        self.set_shape(total_rows, columns);
+        self.lay_out_widths();
+    }
+
+    /// Lays the columns out again after a width changed.
+    fn lay_out_widths(&self) {
+        {
+            let mut state = self.imp().state.borrow_mut();
+            let rows = state.geometry.row_count();
+            let row_h = state.geometry.row_height();
+            state.lay_out(rows, row_h);
+        }
+        self.imp().sync_adjustments(self.width(), self.height());
+        // The same rows and columns can be in view with other bounds.
+        self.imp().accessible.borrow_mut().applied = None;
+        self.queue_draw();
+        self.sync_accessible_children();
+    }
+
+    /// Dragging a header divider sets the width of the column on its left,
+    /// and the pointer shows the resize cursor over a divider.
+    fn add_resize_controllers(&self) {
+        let drag = gtk4::GestureDrag::new();
+        drag.set_button(gdk::BUTTON_PRIMARY);
+        drag.set_name(Some(HEADER_RESIZE_GESTURE));
+        let weak = self.downgrade();
+        drag.connect_drag_begin(move |gesture, x, y| {
+            let begun = weak.upgrade().is_some_and(|grid| grid.begin_resize(x, y));
+            gesture.set_state(if begun {
+                gtk4::EventSequenceState::Claimed
+            } else {
+                gtk4::EventSequenceState::Denied
+            });
+        });
+        let weak = self.downgrade();
+        drag.connect_drag_update(move |_, moved, _| {
+            if let Some(grid) = weak.upgrade() {
+                grid.resize_by(moved);
+            }
+        });
+        let weak = self.downgrade();
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(grid) = weak.upgrade() {
+                grid.imp().state.borrow_mut().resizing = None;
+            }
+        });
+        self.add_controller(drag);
+
+        let motion = gtk4::EventControllerMotion::new();
+        let weak = self.downgrade();
+        motion.connect_motion(move |_, x, y| {
+            if let Some(grid) = weak.upgrade() {
+                let resizing = grid.imp().state.borrow().resizing.is_some();
+                grid.show_resize_cursor(resizing || grid.divider_at(x, y).is_some());
+            }
+        });
+        let weak = self.downgrade();
+        motion.connect_leave(move |_| {
+            if let Some(grid) = weak.upgrade() {
+                grid.show_resize_cursor(false);
+            }
+        });
+        self.add_controller(motion);
+    }
+
+    fn show_resize_cursor(&self, show: bool) {
+        if self.imp().resize_cursor.replace(show) != show {
+            self.set_cursor_from_name(show.then_some("col-resize"));
+        }
+    }
+
+    /// Takes hold of the divider at `(x, y)`; `false` when there is none.
+    fn begin_resize(&self, x: f64, y: f64) -> bool {
+        let Some(native) = self.divider_at(x, y) else {
+            return false;
+        };
+        let mut state = self.imp().state.borrow_mut();
+        let held = state
+            .columns
+            .file_column(native)
+            .zip(state.geometry.col_bounds(native).map(|(_, width)| width));
+        state.resizing = held;
+        held.is_some()
+    }
+
+    /// Makes the held column `moved` pixels wider than when the drag began.
+    fn resize_by(&self, moved: f64) {
+        let changed = {
+            let mut state = self.imp().state.borrow_mut();
+            let Some((column, start)) = state.resizing else {
+                return;
+            };
+            let zoom = state.zoom;
+            #[allow(clippy::cast_possible_truncation)]
+            state.widths.set(column, start + moved as f32, zoom)
+        };
+        if changed {
+            self.lay_out_widths();
+        }
+    }
+
+    /// The grid column whose divider is at `(x, y)` in the widget.
+    #[must_use]
+    pub fn divider_at(&self, x: f64, y: f64) -> Option<usize> {
+        let h_scroll = self
+            .imp()
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let state = self.imp().state.borrow();
+        #[allow(clippy::cast_possible_truncation)]
+        state
+            .geometry
+            .hit_test_divider(x as f32, y as f32, h_scroll.max(0.0) as f32)
+    }
+
+    /// Where grid column `col`'s divider is in the header, when it is in
+    /// view.
+    #[must_use]
+    pub fn divider_point(&self, col: usize) -> Option<(f64, f64)> {
+        let (x, y) = self.header_point(col)?;
+        let x = x + f64::from(self.col_width(col)? / 2.0);
+        (x < f64::from(self.width())).then_some((x, y))
     }
 
     /// The grid column whose header is at `(x, y)` in the widget, or `None`

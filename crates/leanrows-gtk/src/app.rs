@@ -51,6 +51,7 @@ use crate::column_view::{ColumnView, order_changed};
 use crate::frame::FrameRecord;
 use crate::grid_a11y::active_cell_name;
 use crate::grid_accessible::live_objects;
+use crate::grid_layout::ColumnWidths;
 use crate::grid_widget::GridView;
 use crate::icons::{RESOURCE_PATH, SCALES, SYMBOLIC_SIZE, TITLE_BAR_ICONS};
 use crate::keys::{ACCELERATORS, Command};
@@ -279,6 +280,8 @@ struct TabDoc {
     sort_column: usize,
     /// The data columns the tab does not show.
     hidden: HiddenColumns,
+    /// The column widths the reader set, kept while another tab shows.
+    widths: ColumnWidths,
 }
 
 impl Default for TabDoc {
@@ -297,6 +300,7 @@ impl Default for TabDoc {
             sort: None,
             sort_column: 1,
             hidden: HiddenColumns::NONE,
+            widths: ColumnWidths::default(),
         }
     }
 }
@@ -816,7 +820,8 @@ impl Shell {
         }
     }
 
-    /// Keeps the grid's scroll position and active cell in the active tab.
+    /// Keeps the grid's scroll position, active cell and column widths in
+    /// the active tab.
     fn stash_view(&self) {
         let (Some(grid), Some(chrome)) = (self.grid(), self.chrome()) else {
             return;
@@ -828,7 +833,11 @@ impl Shell {
             row,
             col,
         };
-        self.tabs.borrow_mut().active_mut().view = view;
+        let widths = grid.widths();
+        let mut tabs = self.tabs.borrow_mut();
+        let tab = tabs.active_mut();
+        tab.view = view;
+        tab.widths = widths;
     }
 
     /// Shows the active tab: its rows, its place, its chrome and the strip.
@@ -838,7 +847,7 @@ impl Shell {
         else {
             return;
         };
-        let (shape, cache, view, tab_chrome, title) = {
+        let (shape, widths, cache, view, tab_chrome, title) = {
             let tabs = self.tabs.borrow();
             let tab = tabs.active();
             let cache = tab
@@ -856,9 +865,16 @@ impl Shell {
                     format!("{name} - LeanRows")
                 },
             );
-            (tab.shape(), cache, tab.view, tab.chrome.clone(), title)
+            (
+                tab.shape(),
+                tab.widths.clone(),
+                cache,
+                tab.view,
+                tab.chrome.clone(),
+                title,
+            )
         };
-        grid.set_shape(shape.0, shape.1);
+        grid.set_widths(shape.0, shape.1, widths);
         grid.set_cache(cache);
         grid.select_cell(view.row, view.col, false);
         chrome.scrolled.vadjustment().set_value(view.vertical);
