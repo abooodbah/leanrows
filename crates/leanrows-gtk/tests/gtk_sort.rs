@@ -470,6 +470,65 @@ fn header_clicks_and_menu_entries_sort_and_go_to_row_finds_the_file_row() -> Res
     ])
 }
 
+/// The column widths of a report, Row first.
+fn widths(line: &str) -> Vec<u32> {
+    line.split_once("\"widths\":[")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(list, _)| {
+            list.split(',')
+                .filter_map(|width| width.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+#[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
+fn dragging_a_header_divider_sets_the_width_each_tab_keeps() -> Result<(), String> {
+    let scratch = Scratch::new("widths")?;
+    let first = scratch.write("first.csv", COLUMNS_CSV.as_bytes())?;
+    // As many rows and columns as the first, so only the tab tells them apart.
+    let second = scratch.write("second.csv", COLUMNS_CSV.as_bytes())?;
+    let mut app = App::start(&scratch.cache())?;
+    assert_eq!(widths(&app.open(&first)?), [64, 120, 120, 120, 120]);
+
+    // The press on the divider resizes and does not sort.
+    let wider = app.run("header-drag 2 45", "header-drag")?;
+    assert_eq!(widths(&wider), [64, 120, 165, 120, 120]);
+    assert_eq!(text(&wider, "asked"), "none");
+    assert_eq!(text(&wider, "sort"), "none");
+    // Dragged far left, the column stops at the narrowest width.
+    let narrow = app.run("header-drag 3 -500", "header-drag")?;
+    assert_eq!(widths(&narrow), [64, 120, 165, 24, 120]);
+
+    // Hiding a column leaves the others their widths, and it comes back
+    // with its own.
+    let hidden = app.header_menu(1, "hide-header-column")?;
+    assert_eq!(widths(&hidden), [64, 165, 24, 120]);
+    app.more("show-all-columns")?;
+    assert_eq!(widths(&app.report()?), [64, 120, 165, 24, 120]);
+
+    // The other tab has its own widths; the first tab's come back with it.
+    assert_eq!(widths(&app.open(&second)?), [64, 120, 120, 120, 120]);
+    app.run("header-drag 1 30", "header-drag")?;
+    assert_eq!(widths(&app.open(&first)?), [64, 120, 165, 24, 120]);
+    assert_eq!(widths(&app.open(&second)?), [64, 150, 120, 120, 120]);
+
+    // The widths follow the zoom and return.
+    app.run("key <Control>plus", "key")?;
+    assert_eq!(widths(&app.report()?), [70, 165, 132, 132, 132]);
+    assert_eq!(widths(&app.open(&first)?), [70, 132, 182, 26, 132]);
+    app.run("key <Control>0", "key")?;
+    assert_eq!(widths(&app.report()?), [64, 120, 165, 24, 120]);
+
+    // Reload opens the file again with the usual widths, as on Windows.
+    app.run("key F5", "key")?;
+    app.until("the reload", |line| {
+        count(line, "rows") == 4 && widths(line) == [64, 120, 120, 120, 120]
+    })?;
+    app.finish()
+}
+
 #[test]
 #[ignore = "needs an X display; CI runs it under xvfb-run and dbus-run-session"]
 fn a_sort_finishes_in_a_background_tab_and_cancel_stops_a_waiting_sort() -> Result<(), String> {

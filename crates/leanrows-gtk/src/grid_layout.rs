@@ -450,7 +450,106 @@ fn f64_to_f32_nonneg(val: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_DATA_COL_WIDTH, GridGeometry, MIN_ROW_HEIGHT, NavKey, VisibleRows};
+    use super::{
+        ColumnWidths, DEFAULT_DATA_COL_WIDTH, DIVIDER_GRAB, GridGeometry, MIN_COL_WIDTH,
+        MIN_ROW_HEIGHT, NavKey, VisibleRows,
+    };
+
+    /// The widths of every column, left to right.
+    fn widths(geo: &GridGeometry) -> Vec<f32> {
+        (0..geo.col_count())
+            .filter_map(|col| geo.col_bounds(col).map(|(_, width)| width))
+            .collect()
+    }
+
+    /// Row and three data columns with file columns `shown`.
+    fn sized(rows: u64, zoom: u32, set: &ColumnWidths, shown: &[usize]) -> GridGeometry {
+        GridGeometry::with_widths(rows, shown.len(), 24.0, zoom, set, |native| {
+            shown.get(native).copied()
+        })
+    }
+
+    #[test]
+    fn a_set_width_moves_the_columns_after_it_and_survives_more_rows() {
+        let mut set = ColumnWidths::default();
+        assert!(set.set(2, 200.4, 100));
+        // The same width again is no change.
+        assert!(!set.set(2, 200.0, 100));
+        let geo = sized(1_000, 100, &set, &[0, 1, 2, 3]);
+        assert_eq!(widths(&geo), [64.0, 120.0, 200.0, 120.0]);
+        assert_eq!(geo.col_bounds(3), Some((384.0, 120.0)));
+        assert!((geo.total_width() - 504.0).abs() < f32::EPSILON);
+        // The scan finds more rows: Row grows by itself, the set width stays.
+        let more = sized(20_000_001, 100, &set, &[0, 1, 2, 3]);
+        assert_eq!(widths(&more), [96.0, 120.0, 200.0, 120.0]);
+        // A Row column the reader set no longer follows the row count.
+        assert!(set.set(0, 80.0, 100));
+        assert_eq!(
+            widths(&sized(20_000_001, 100, &set, &[0, 1, 2, 3])),
+            [80.0, 120.0, 200.0, 120.0]
+        );
+    }
+
+    #[test]
+    fn a_set_width_belongs_to_its_file_column() {
+        let mut set = ColumnWidths::default();
+        set.set(3, 60.0, 100);
+        // File column 2 is hidden, so file column 3 is grid column 2.
+        assert_eq!(
+            widths(&sized(1_000, 100, &set, &[0, 1, 3])),
+            [64.0, 120.0, 60.0]
+        );
+    }
+
+    #[test]
+    fn a_set_width_scales_with_the_zoom_and_comes_back() {
+        let mut set = ColumnWidths::default();
+        set.set(1, 133.0, 110);
+        let at = |zoom| widths(&sized(1_000, zoom, &set, &[0, 1]))[1];
+        assert!((at(110) - 133.0).abs() < f32::EPSILON);
+        assert!((at(100) - 121.0).abs() < f32::EPSILON);
+        assert!((at(50) - 60.0).abs() < f32::EPSILON);
+        assert!((at(300) - 363.0).abs() < f32::EPSILON);
+        assert!((at(110) - 133.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_column_cannot_be_made_too_narrow_to_find_again() {
+        let mut set = ColumnWidths::default();
+        for narrow in [MIN_COL_WIDTH - 1.0, 0.0, -500.0] {
+            set.set(1, narrow, 100);
+            assert!((widths(&sized(9, 100, &set, &[0, 1]))[1] - MIN_COL_WIDTH).abs() < 0.01);
+        }
+        assert!(!set.set(1, f32::NAN, 100));
+        // Zoomed out, its middle is still a header and not a divider.
+        let geo = sized(9, 50, &set, &[0, 1]);
+        let (start, width) = geo.col_bounds(1).unwrap_or_default();
+        assert_eq!(geo.hit_test_divider(start + width / 2.0, 10.0, 0.0), None);
+    }
+
+    #[test]
+    fn the_divider_is_the_nearest_right_edge_in_the_header() {
+        let geo = GridGeometry::new(100, 3, 24.0);
+        // Right edges at 64, 184 and 304.
+        for (x, column) in [(64.0, 0), (184.0, 1), (304.0, 2)] {
+            for near in [x - DIVIDER_GRAB, x, x + DIVIDER_GRAB] {
+                assert_eq!(geo.hit_test_divider(near, 10.0, 0.0), Some(column));
+            }
+            assert_eq!(geo.hit_test_divider(x - DIVIDER_GRAB - 0.5, 10.0, 0.0), None);
+            assert_eq!(geo.hit_test_divider(x + DIVIDER_GRAB + 0.5, 10.0, 0.0), None);
+        }
+        // Only in the header band, and where the view is scrolled to.
+        assert_eq!(geo.hit_test_divider(64.0, 23.9, 0.0), Some(0));
+        assert_eq!(geo.hit_test_divider(64.0, 24.0, 0.0), None);
+        assert_eq!(geo.hit_test_divider(64.0, -1.0, 0.0), None);
+        assert_eq!(geo.hit_test_divider(84.0, 10.0, 100.0), Some(1));
+        assert_eq!(geo.hit_test_divider(-1.0, 10.0, 65.0), None);
+        assert_eq!(geo.hit_test_divider(f32::NAN, 10.0, 0.0), None);
+        assert_eq!(
+            GridGeometry::new(100, 0, 24.0).hit_test_divider(0.0, 10.0, 0.0),
+            None
+        );
+    }
 
     #[test]
     fn zoom_scales_the_column_widths_and_returns_to_them() {
