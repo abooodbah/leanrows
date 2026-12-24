@@ -1,10 +1,45 @@
 # Validation status
 
-**Status date:** 2026-12-21<br>
-**Scope:** LeanRows 0.10.0 published release (Windows x64, with the Linux and macOS previews), and the 0.9.0, 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
+**Status date:** 2026-12-24<br>
+**Scope:** LeanRows 0.10.1 published release (Windows x64, with the Linux and macOS previews), and the 0.10.0, 0.9.0, 0.8.0, 0.7.0, 0.6.1 and 0.6.0 releases before it; tagged-CI,
 public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
-**Current public release:** LeanRows 0.10.0
+**Current public release:** LeanRows 0.10.1
+
+## Published v0.10.1 verification
+
+LeanRows 0.10.1 makes Find and the row scanners faster (#137, #138, #140, #141)
+and the release builds smaller (#139, #142). It is published on
+[GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.10.1).
+
+The release is anchored to commit `f66ed0bb27c3ce9c81bf2616ce329d6fde415d92`
+(the merge of #143) and tag `v0.10.1`. All four tag workflows passed:
+
+| Workflow | Run | Jobs |
+| --- | --- | --- |
+| Windows quality and release | [51500602499](https://github.com/abooodbah/leanrows/actions/runs/51500602499) | quality gates and Windows x64 package, published the release, deployed the product page |
+| Linux package | [51500602442](https://github.com/abooodbah/leanrows/actions/runs/51500602442) | `.deb` and AppImage built and checked, files attested and added to the release |
+| macOS app | [51500602554](https://github.com/abooodbah/leanrows/actions/runs/51500602554) | window and grid tests, universal package, ZIP attested and added to the release |
+| Microsoft Store package | [51500602426](https://github.com/abooodbah/leanrows/actions/runs/51500602426) | MSIX built from the published ZIP, installed test-signed, started and removed |
+
+| Published evidence field | v0.10.1 result |
+| --- | --- |
+| Release | [LeanRows v0.10.1](https://github.com/abooodbah/leanrows/releases/tag/v0.10.1), published 2026-12-24, not a draft or pre-release, has 17 files: the four packages below, each with a `.sha256` sidecar, the macOS `.metadata.json`, and the eight `runtime-source-*` files of the AppImage runtime. |
+| Windows package | `LeanRows-v0.10.1-windows-x64-unsigned.zip`, 626,383 bytes, SHA-256 `f287a39fb1287858e979653d7e5edf335d39dd564d99e3a92ff602185e3510e2`. The ZIP holds `leanrows.exe` at 1,322,496 bytes. |
+| Linux packages | `LeanRows-v0.10.1-linux-x86_64-preview.deb`, 635,844 bytes, SHA-256 `5b19591bc7fe0e7f705c4d2ec9be1f1cd36a29a80e8f7f6c412fc22222ac00dc`; `LeanRows-v0.10.1-linux-x86_64-preview.AppImage`, 1,694,200 bytes, SHA-256 `14290d0e478d24e18fb2cfc21e71f3fc451805f45d96620bc5e3ce90f8eab187`. |
+| macOS package | `LeanRows-v0.10.1-macos-universal-preview.zip`, 1,091,708 bytes, SHA-256 `ea3b462ed4f2aa5d214ea9d6c09d4c55c5c63275cce3624315d680c2097fbda7`. |
+| Public package | The four packages were downloaded from the release and each matched its `.sha256` sidecar. |
+| Build provenance | `gh attestation verify` passed for each of the four packages. Each attestation names `refs/tags/v0.10.1`, commit `f66ed0b` and the workflow that built it (`windows.yml`, `linux.yml` or `macos.yml`). |
+| Store package | `LeanRows-v0.10.1-x64.msix`, identity version `0.10.1.0`, SHA-256 `7584999d8a98b5c050c150ad80f87e055cbe9e55a2cc4a942b4a76935e674c8f`, from the `.sha256` file of the Store package run. |
+
+The numbers come from `gh release view v0.10.1 --json assets`, the sidecars
+and the tag runs. The Find and indexing times in the release notes were
+measured on Linux; Windows and macOS were not timed. Not checked for 0.10.1: the full local QA receipt, the live installer cycle, and
+checks by hand. A native Russian speaker has not read the Russian text. The
+Linux preview has not run on a real GNOME or KDE desktop or with Orca, and
+nothing in the macOS preview has been checked on a real Mac. This status update
+is a post-release documentation change on `main`; it is not part of the
+`v0.10.1` tag.
 
 ## Published v0.10.0 verification
 
