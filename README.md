@@ -279,8 +279,8 @@ The official Windows package is attached to the
 [GitHub release](https://github.com/abooodbah/leanrows/releases/latest) as:
 
 ```text
-LeanRows-v0.10.0-windows-x64-unsigned.zip
-LeanRows-v0.10.0-windows-x64-unsigned.sha256
+LeanRows-v0.10.1-windows-x64-unsigned.zip
+LeanRows-v0.10.1-windows-x64-unsigned.sha256
 ```
 
 The same release carries the previews for Linux and macOS, each with its
@@ -288,9 +288,9 @@ The same release carries the previews for Linux and macOS, each with its
 [macOS (preview)](#macos-preview)):
 
 ```text
-LeanRows-v0.10.0-linux-x86_64-preview.deb
-LeanRows-v0.10.0-linux-x86_64-preview.AppImage
-LeanRows-v0.10.0-macos-universal-preview.zip
+LeanRows-v0.10.1-linux-x86_64-preview.deb
+LeanRows-v0.10.1-linux-x86_64-preview.AppImage
+LeanRows-v0.10.1-macos-universal-preview.zip
 ```
 
 The `runtime-source-*` files in the release are the source of the runtime the
@@ -300,7 +300,7 @@ LeanRows 0.10 is not Authenticode-signed. Windows may therefore show a security
 warning. Verify the downloaded ZIP before running it:
 
 ```powershell
-Get-FileHash .\LeanRows-v0.10.0-windows-x64-unsigned.zip -Algorithm SHA256
+Get-FileHash .\LeanRows-v0.10.1-windows-x64-unsigned.zip -Algorithm SHA256
 ```
 
 The result must match the value in the accompanying `.sha256` file from the
@@ -594,7 +594,7 @@ cargo +1.97.1 clippy --workspace --all-targets --locked -- -D warnings
 - [Architecture](docs/ARCHITECTURE.md)
 - [Acceptance and assurance](docs/ACCEPTANCE.md)
 - [Validation status](docs/VALIDATION_STATUS.md)
-- [LeanRows 0.10.0 release notes](docs/releases/v0.10.0.md)
+- [LeanRows 0.10.1 release notes](docs/releases/v0.10.1.md)
 - [LeanRows 0.8.0 release notes](docs/releases/v0.8.0.md)
 - [LeanRows 0.7.0 release notes](docs/releases/v0.7.0.md)
 - [LeanRows 0.6.1 release notes](docs/releases/v0.6.1.md)

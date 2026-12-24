@@ -17,7 +17,7 @@ libraries statically:
 | --- | --- | --- | --- |
 | libfuse | 3.15.0, with the runtime's `patches/libfuse/mount.c.diff` | LGPL-2.1 | https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz |
 | squashfuse | 0.5.2 | BSD-2-Clause | https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz |
-| zlib | 1.3.1, Alpine package 1.3.1-r2 | Zlib | https://zlib.net/fossils/zlib-1.3.1.tar.gz |
+| zlib | 1.3.1, Alpine package 1.3.1-r2 | Zlib | https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz |
 | zstd | 1.5.6, Alpine package 1.5.6-r2 | BSD-3-Clause (zstd is also offered under GPL-2.0; these are the BSD terms) | https://github.com/facebook/zstd/archive/v1.5.6.tar.gz |
 | mimalloc | 2.1.7, Alpine package mimalloc2 2.1.7-r0 | MIT | https://github.com/microsoft/mimalloc/archive/v2.1.7/mimalloc-2.1.7.tar.gz |
 | musl | 1.2.5, Alpine package 1.2.5-r9 | MIT | https://musl.libc.org/releases/musl-1.2.5.tar.gz |
