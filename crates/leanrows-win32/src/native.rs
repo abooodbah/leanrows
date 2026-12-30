@@ -8198,6 +8198,7 @@ mod tests {
             sort: None,
             reveal_rank: None,
             query_rank: None,
+            resumed: None,
             path: PathBuf::from("fixture.log"),
             result: WorkerResult::Ready { size: 12 },
             serial: 7,

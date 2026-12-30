@@ -123,6 +123,7 @@ fn sorting_event(phase: SortPhase) -> WorkerEvent {
         }),
         reveal_rank: None,
         query_rank: None,
+        resumed: None,
     }
 }
 

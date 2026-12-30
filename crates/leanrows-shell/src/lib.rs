@@ -12,6 +12,7 @@ pub mod find;
 pub mod localization;
 pub mod mailbox;
 pub mod model;
+pub mod places;
 pub mod platform;
 pub mod scroll;
 pub mod shortcuts;

@@ -982,6 +982,41 @@ mod tests {
     }
 
     #[test]
+    fn delimiters_outside_quotes_do_not_end_a_run() -> Result<(), ScanError> {
+        let mut input = b"ab,".repeat(1_000);
+        input.extend_from_slice(b"\"q,\nq\",z\n");
+        PASSES.set(0);
+        let mut spans = Vec::new();
+        CsvBoundaryScanner::new(CsvDialect::csv()).feed(&input, |span| {
+            spans.push(span);
+            EmitControl::Continue
+        })?;
+        assert_eq!(spans.len(), 1);
+        assert!(PASSES.get() <= 8, "{} passes", PASSES.get());
+        Ok(())
+    }
+
+    #[test]
+    fn a_plain_run_ends_at_the_first_of_the_three_wherever_it_is() {
+        for length in 0..40 {
+            let plain = vec![b'a'; length];
+            assert_eq!(super::plain_run(&plain, b'"', b'\r', b'\n'), length);
+            for at in 0..length {
+                for found in *b"\"\r\n" {
+                    // The bytes one above a match are the ones a word test
+                    // can mark by mistake.
+                    let mut bytes = vec![found + 1; length];
+                    bytes[at] = found;
+                    if at + 1 < length {
+                        bytes[at + 1] = b'\n';
+                    }
+                    assert_eq!(super::plain_run(&bytes, b'"', b'\r', b'\n'), at);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_run_that_passes_the_last_offset_stops_there() {
         for input in [b"abcdef".as_slice(), b"\"bcdef"] {
             let start = u64::MAX - 4;

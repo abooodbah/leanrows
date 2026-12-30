@@ -225,6 +225,7 @@ pub struct WorkerEvent {
     pub sort: Option<WorkerSortState>,
     pub reveal_rank: Option<u64>,
     pub query_rank: Option<u64>,
+    pub resumed: Option<crate::places::ViewPlace>,
 }
 
 impl WorkerEvent {
@@ -432,6 +433,14 @@ impl Worker {
     pub fn submit_path(&self, path: PathBuf) -> u64 {
         self.submit_path_choices(path, OpenChoices::default())
     }
+
+    pub fn submit_path_resuming(&self, path: PathBuf) -> u64 {
+        self.submit_path(path)
+    }
+
+    pub fn keep_places_in(&self, _file: PathBuf) {}
+
+    pub fn note_view(&self, _serial: u64, _view: crate::places::ViewPlace) {}
 
     /// Like `submit_path`, with the reader's sheet or separator.
     pub fn submit_path_choices(&self, path: PathBuf, choices: OpenChoices) -> u64 {
@@ -1442,6 +1451,7 @@ fn emit_failed_open(runtime: &WorkerRuntime, path: PathBuf, serial: u64, message
         sort: None,
         reveal_rank: None,
         query_rank: None,
+        resumed: None,
     };
     emit_event(runtime, event)
 }
@@ -1502,6 +1512,7 @@ fn emit_active(
         sort: document.sort_state.clone(),
         reveal_rank: document.reveal_rank,
         query_rank,
+        resumed: None,
     };
     emit_event(runtime, event)
 }
