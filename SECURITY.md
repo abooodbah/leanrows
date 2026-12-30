@@ -45,7 +45,10 @@ The 0.10 implementation applies the following controls:
 - invalid UTF-8 bytes are escaped as inert text instead of being silently
   replaced;
 - content is rendered by native text controls and is never executed as HTML,
-  ANSI commands, spreadsheet formulas, scripts, shell input, or URLs; and
+  ANSI commands, spreadsheet formulas, scripts, shell input, or URLs;
+- the remembered places are read as data, at most 256 KiB of them: a line that
+  breaks the format is dropped, and a place is checked against the open file;
+  and
 - the application has no telemetry, updater, network retrieval, account, or
   cloud synchronization path; its only network request is the optional
   update check described below.

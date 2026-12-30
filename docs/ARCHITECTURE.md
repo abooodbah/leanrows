@@ -191,7 +191,7 @@ lose the file.
 Each tab has its own worker, retained file handle, index, and row cache. The
 shell has one grid, one set of columns, and one status strip, and only the
 active tab's document is bound to them. Switching tabs saves the outgoing tab's
-top row, selected row, column widths, and chrome text, then restores the
+top row, first column in view, selected row, column widths, and chrome text, then restores the
 incoming tab's. A tab that is not showing keeps scanning, and its worker events
 update the saved status. The row cache a background tab keeps is the same
 reference-counted allocation its worker holds, so switching copies no rows. At
@@ -331,6 +331,15 @@ delay-loaded WinHTTP, and none in the Microsoft Store edition. Viewing a
 document creates no database or sidecar beside the source. Find may create a quota-limited,
 application-owned scratch file below the user's local application-data
 directory; normal shutdown removes it, and startup recovery is path-confined.
+
+The document worker saves where the reader stopped in each file
+([ADR 0008](adr/0008-remembered-places.md)): one text file of at most 1,000
+lines and 256 KiB in the application-data folder, written whole and then moved
+into place. It holds hashes and numbers, no name, path or text. The worker
+reads it when a file opens and writes it when the view has rested for 400 ms,
+when another file replaces this one, and when the worker stops. A window only
+tells its worker what it shows and moves once when an event carries the place.
+
 The optional installer writes only the documented per-user application files
 and registry registrations.
 

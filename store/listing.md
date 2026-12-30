@@ -41,6 +41,7 @@ Free and MIT licensed. Install from the Microsoft Store, winget, Scoop or Chocol
 - JSON Lines, NDJSON, log, and text files shown one line per row
 - Excel .xlsx workbooks: the stored values, one worksheet at a time
 - Find text, forward and backward, with an optional case-insensitive mode
+- Opens a file again at the row and column where you stopped
 - Go to any row number
 - Copy selected rows as tab-separated text
 - Hide columns you do not need, per tab, without changing the file

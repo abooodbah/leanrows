@@ -141,6 +141,13 @@ shasum -a 256 -c LeanRows-v0.11.0-macos-universal-preview.sha256</code></pre>
             <li>macOS settings: the user defaults domain <code>io.github.abooodbah.LeanRows</code>
               (<code>~/Library/Preferences/io.github.abooodbah.LeanRows.plist</code>). Scratch
               data: <code>~/Library/Caches/LeanRows</code>.</li>
+            <li>From the version after 0.11.0, the row and column where a user stopped in each
+              file, for at most 1,000 files: numbers and hashes in one text file, without
+              file names, paths or text. It is <code>%LOCALAPPDATA%\LeanRows\places.txt</code>
+              on Windows, <code>~/.local/state/leanrows/places.txt</code> on Linux
+              (<code>$XDG_STATE_HOME</code> when it is set) and
+              <code>~/Library/Application Support/LeanRows/places.txt</code> on macOS. A
+              button in Settings deletes it.</li>
           </ul>
 
           <h2>Network</h2>
