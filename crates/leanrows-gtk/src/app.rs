@@ -22,6 +22,7 @@ use leanrows_shell::chrome::{EmptyKind, event_chrome, file_meta_text};
 use leanrows_shell::columns::HiddenColumns;
 use leanrows_shell::document_engine::CellEncoding;
 use leanrows_shell::localization::{english, fill, strings, translate_message};
+use leanrows_shell::places::ResumeGate;
 use leanrows_shell::platform::portable_platform;
 use leanrows_shell::sort_coordinator::SortPermit;
 use leanrows_shell::status::worker_status;
@@ -33,6 +34,8 @@ use leanrows_shell::worker::{Worker, WorkerEvent, WorkerResult, WorkerSortState}
 
 #[path = "app_find.rs"]
 mod find;
+#[path = "app_places.rs"]
+mod places;
 #[path = "app_settings.rs"]
 mod settings;
 #[path = "app_sort.rs"]
@@ -120,6 +123,9 @@ pub fn run() -> ExitCode {
         header_model: RefCell::new(None),
         held_sort: RefCell::new(None),
         wheel_pending: Cell::new(0),
+        placing: Cell::new(false),
+        drawn_tops: RefCell::new(Vec::new()),
+        places_file: places::places_file(&arguments),
         dialog: RefCell::new(None),
         waiting: RefCell::new(None),
         painted_since_change: Cell::new(false),
@@ -270,6 +276,8 @@ struct TabDoc {
     /// The latest event, kept to show the tab again and for the smoke.
     latest: Option<WorkerEvent>,
     view: TabView,
+    /// Whether the tab may still move to the remembered place.
+    resume: ResumeGate,
     chrome: TabChrome,
     /// The tab's search and the match it last moved to.
     find: TabFind,
@@ -295,6 +303,7 @@ impl Default for TabDoc {
             pending: None,
             latest: None,
             view: TabView::default(),
+            resume: ResumeGate::default(),
             chrome: TabChrome::welcome(),
             find: TabFind::default(),
             sort: None,
@@ -370,6 +379,8 @@ enum Waiting {
     FindReport(String),
     /// The settings test's report, named after its command.
     SettingsReport(String),
+    /// The remembered places test's report, named after its command.
+    PlacesReport(String),
 }
 
 /// Whether an SVG loader was mapped at each PSS reading.
@@ -453,6 +464,13 @@ struct Shell {
     held_sort: RefCell<Option<SortPermit>>,
     /// Ctrl+wheel movement not yet a whole notch.
     wheel_pending: Cell<i32>,
+    /// Whether the app itself is moving the grid, so the move is not the
+    /// reader's.
+    placing: Cell<bool>,
+    places_file: Option<PathBuf>,
+    /// The top row of each frame drawn with rows since the last report of
+    /// the remembered places test.
+    drawn_tops: RefCell<Vec<u64>>,
     /// The Open dialog's cancel switch while it is open.
     dialog: RefCell<Option<gio::Cancellable>>,
     waiting: RefCell<Option<Waiting>>,
@@ -475,6 +493,30 @@ impl Shell {
         self.chrome.borrow().clone()
     }
 
+    fn wire_scrolling(self: &Rc<Self>, chrome: &Chrome) {
+        // Ask for rows as soon as the scroll position changes, before the
+        // next frame is drawn, so a jump can be drawn with real cells.
+        let weak = Rc::downgrade(self);
+        chrome
+            .scrolled
+            .vadjustment()
+            .connect_value_changed(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.ensure_viewport();
+                    shell.note_view();
+                }
+            });
+        let weak = Rc::downgrade(self);
+        chrome
+            .scrolled
+            .hadjustment()
+            .connect_value_changed(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.note_view();
+                }
+            });
+    }
+
     fn ensure_window(self: &Rc<Self>) {
         if let Some(window) = self.window.borrow().as_ref() {
             window.present();
@@ -490,17 +532,7 @@ impl Shell {
             .build();
         window.set_child(Some(&chrome.root));
 
-        // Ask for rows as soon as the scroll position changes, before the
-        // next frame is drawn, so a jump can be drawn with real cells.
-        let weak = Rc::downgrade(self);
-        chrome
-            .scrolled
-            .vadjustment()
-            .connect_value_changed(move |_| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.ensure_viewport();
-                }
-            });
+        self.wire_scrolling(&chrome);
         for button in [&chrome.open, &chrome.empty_open] {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -799,13 +831,13 @@ impl Shell {
                 &[("count", &MAX_OPEN_TABS)],
             )),
             OpenPlan::UseActive => {
-                let document = start_document(path, key)?;
+                let document = start_document(path, key, self.places_file.as_deref())?;
                 *self.tabs.borrow_mut().active_mut() = document;
                 self.show_active();
                 Ok(())
             }
             OpenPlan::NewAfterActive => {
-                let document = start_document(path, key)?;
+                let document = start_document(path, key, self.places_file.as_deref())?;
                 self.stash_view();
                 let added = self.tabs.borrow_mut().insert_after_active(document);
                 if added.is_none() {
@@ -874,11 +906,21 @@ impl Shell {
                 title,
             )
         };
+        self.placing.set(true);
         grid.set_widths(shape.0, shape.1, widths);
         grid.set_cache(cache);
         grid.select_cell(view.row, view.col, false);
         chrome.scrolled.vadjustment().set_value(view.vertical);
         chrome.scrolled.hadjustment().set_value(view.horizontal);
+        self.placing.set(false);
+        let resumed = self
+            .tabs
+            .borrow()
+            .active()
+            .latest
+            .as_ref()
+            .and_then(|event| event.resumed);
+        self.show_resumed(&grid, resumed);
         chrome.show(&tab_chrome);
         window.set_title(Some(&title));
         self.painted_since_change.set(false);
@@ -1113,6 +1155,7 @@ impl Shell {
         let Some(grid) = self.grid() else {
             return;
         };
+        self.placing.set(true);
         grid.set_shape(event.progress.available_rows, view);
         grid.set_cache(Arc::clone(&event.cache));
         let (_, col) = grid.active_cell();
@@ -1122,6 +1165,8 @@ impl Shell {
                 chrome.scrolled.vadjustment().set_value(0.0);
             }
         }
+        self.placing.set(false);
+        self.show_resumed(&grid, event.resumed);
         if let Some(rank) = event.reveal_rank {
             grid.select_cell(rank, col, true);
         }
@@ -1198,7 +1243,10 @@ impl Shell {
             Mode::DocumentSmoke => self.finish_smoke_when_drawn(&grid, frame),
             Mode::Measure => self.measure_step(&grid, frame),
             Mode::HandoverTest => self.finish_handover_when_drawn(frame),
-            Mode::AccessibilityTest | Mode::TabsTest => self.reply_when_settled(&grid, frame),
+            Mode::AccessibilityTest | Mode::TabsTest => {
+                self.record_drawn_top(frame);
+                self.reply_when_settled(&grid, frame);
+            }
         }
     }
 
@@ -1316,6 +1364,7 @@ impl Shell {
         self.run_find_test_command(verb, argument)
             || self.run_sort_test_command(verb, argument)
             || self.run_settings_test_command(verb, argument)
+            || self.run_places_test_command(verb, argument)
             || self.run_update_test_command(verb, argument)
     }
 
@@ -1403,6 +1452,10 @@ impl Shell {
             Waiting::SettingsReport(reply) => {
                 self.waiting.borrow_mut().take();
                 self.print_settings_report(&reply);
+            }
+            Waiting::PlacesReport(reply) => {
+                self.waiting.borrow_mut().take();
+                self.print_places_report(&reply);
             }
         }
     }
@@ -2102,11 +2155,14 @@ fn dialog_icons(main: &gtk4::Window) -> (Vec<String>, Vec<String>) {
 }
 
 /// A tab for `path` with a worker reading it.
-fn start_document(path: &Path, key: PathBuf) -> Result<TabDoc, String> {
+fn start_document(path: &Path, key: PathBuf, places: Option<&Path>) -> Result<TabDoc, String> {
     let worker =
         Worker::start_with_platform(Arc::new(wake_ui), CellEncoding::Utf8, portable_platform())
             .map_err(|error| format!("the document worker could not start: {error}"))?;
-    let serial = worker.submit_path(path.to_path_buf());
+    if let Some(places) = places {
+        worker.keep_places_in(places.to_path_buf());
+    }
+    let serial = worker.submit_path_resuming(path.to_path_buf());
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),

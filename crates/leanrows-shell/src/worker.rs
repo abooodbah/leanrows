@@ -1,16 +1,18 @@
 //! One bounded document worker with coalesced document, query, and event slots.
 
+mod resume;
 mod sorting;
+use resume::{Resume, UnsavedView, ViewCommand};
 use sorting::{advance_sort, default_sort_directory, start_sort};
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leanrows_core::{
     CancellationGeneration, CancellationToken, LiteralMatchMode, QueryError, QuerySession,
@@ -24,6 +26,8 @@ use crate::document_engine::{
     DocumentQuerySource, DocumentScanStatus, DocumentSeparator, OpenChoices, SheetChoice,
     UiColumnKind, UiColumnLayout, UiRowSnapshot,
 };
+use crate::mailbox::TimedTake;
+use crate::places::{self, ViewPlace};
 use crate::platform::{PlatformHooks, portable_platform};
 use crate::sort_coordinator::{SortCoordinator, SortPermit};
 use crate::{CachedRow, CoalescingMailbox, DisplayCell, ImmutableRowCache, SendOutcome};
@@ -53,6 +57,8 @@ static NEXT_QUERY_ACTIVE_MARKER: AtomicU64 = AtomicU64::new(1);
 struct OpenCommand {
     path: PathBuf,
     choices: OpenChoices,
+    /// Whether the file opens where the reader stopped.
+    resume: bool,
     serial: u64,
     generation: CancellationGeneration,
 }
@@ -225,7 +231,11 @@ pub struct WorkerEvent {
     pub sort: Option<WorkerSortState>,
     pub reveal_rank: Option<u64>,
     pub query_rank: Option<u64>,
-    pub resumed: Option<crate::places::ViewPlace>,
+    /// Where the reader stopped the last time this file was open, once the
+    /// rows there can be shown. Every later event of the file repeats it,
+    /// since an event can replace one that was not read yet;
+    /// [`crate::places::ResumeGate`] uses it once.
+    pub resumed: Option<ViewPlace>,
 }
 
 impl WorkerEvent {
@@ -285,6 +295,8 @@ pub struct Worker {
     opens: Arc<CoalescingMailbox<OpenCommand>>,
     viewports: Arc<CoalescingMailbox<ViewportCommand>>,
     queries: Arc<CoalescingMailbox<QueryCommand>>,
+    views: Arc<CoalescingMailbox<ViewCommand>>,
+    places_file: Arc<OnceLock<PathBuf>>,
     signals: Arc<CoalescingMailbox<()>>,
     events: Arc<CoalescingMailbox<WorkerEvent>>,
     cancellation: Arc<CancellationToken>,
@@ -370,6 +382,8 @@ impl Worker {
         let opens = Arc::new(CoalescingMailbox::<OpenCommand>::new());
         let viewports = Arc::new(CoalescingMailbox::<ViewportCommand>::new());
         let queries = Arc::new(CoalescingMailbox::<QueryCommand>::new());
+        let views = Arc::new(CoalescingMailbox::<ViewCommand>::new());
+        let places_file = Arc::new(OnceLock::new());
         let signals = Arc::new(CoalescingMailbox::<()>::new());
         let events = Arc::new(CoalescingMailbox::<WorkerEvent>::new());
         let cancellation = Arc::new(CancellationToken::new());
@@ -391,6 +405,8 @@ impl Worker {
             opens: Arc::clone(&opens),
             viewports: Arc::clone(&viewports),
             queries: Arc::clone(&queries),
+            views: Arc::clone(&views),
+            places_file: Arc::clone(&places_file),
             signals: Arc::clone(&signals),
             events: Arc::clone(&events),
             cancellation: Arc::clone(&cancellation),
@@ -416,6 +432,8 @@ impl Worker {
             opens,
             viewports,
             queries,
+            views,
+            places_file,
             signals,
             events,
             cancellation,
@@ -434,16 +452,45 @@ impl Worker {
         self.submit_path_choices(path, OpenChoices::default())
     }
 
-    pub fn submit_path_resuming(&self, path: PathBuf) -> u64 {
-        self.submit_path(path)
-    }
-
-    pub fn keep_places_in(&self, _file: PathBuf) {}
-
-    pub fn note_view(&self, _serial: u64, _view: crate::places::ViewPlace) {}
-
     /// Like `submit_path`, with the reader's sheet or separator.
     pub fn submit_path_choices(&self, path: PathBuf, choices: OpenChoices) -> u64 {
+        self.submit(path, choices, false)
+    }
+
+    /// Like `submit_path`, but opens the file where the reader stopped, when
+    /// [`Self::keep_places_in`] named a store and it has a place. It is for
+    /// a file the reader opens, not for one opened again with a choice.
+    pub fn submit_path_resuming(&self, path: PathBuf) -> u64 {
+        self.submit(path, OpenChoices::default(), true)
+    }
+
+    /// Names the store of remembered places. Without it this worker reads
+    /// and saves none. Only the first call counts.
+    pub fn keep_places_in(&self, file: PathBuf) {
+        let _ = self.places_file.set(file);
+    }
+
+    /// Tells the worker what the window shows, in the file's own order. It
+    /// is saved once the view rests, and when the file or the app closes.
+    /// Views of another serial, and views while a sort is shown, are not
+    /// used.
+    pub fn note_view(&self, serial: u64, view: ViewPlace) {
+        if self.places_file.get().is_none() || self.latest_serial.load(Ordering::Acquire) != serial
+        {
+            return;
+        }
+        let noted = places::times_forgotten();
+        let command = ViewCommand {
+            serial,
+            view,
+            noted,
+        };
+        if self.views.send(command).is_ok() {
+            let _ = self.signals.send(());
+        }
+    }
+
+    fn submit(&self, path: PathBuf, choices: OpenChoices, resume: bool) -> u64 {
         // Hidden columns belong to one opened file.
         self.hidden_columns.store(0, Ordering::Release);
         self.sort_cancellation.cancel();
@@ -463,6 +510,7 @@ impl Worker {
             .send(OpenCommand {
                 path,
                 choices,
+                resume,
                 serial,
                 generation,
             })
@@ -648,6 +696,7 @@ impl Drop for Worker {
         self.opens.close();
         self.viewports.close();
         self.queries.close();
+        self.views.close();
         self.signals.close();
         self.events.close();
         if let Some(thread) = self.thread.take() {
@@ -670,6 +719,11 @@ struct ActiveDocument {
     unreported_bytes: u64,
     query: Option<ActiveQuery>,
     sheets: Option<Arc<WorkerSheets>>,
+    resume: Resume,
+    /// The last view the window told of, until it is saved.
+    unsaved: Option<UnsavedView>,
+    /// A viewport the scan has not reached yet.
+    waiting: Option<ViewportCommand>,
 }
 
 struct ActiveQuery {
@@ -727,6 +781,8 @@ struct WorkerRuntime {
     opens: Arc<CoalescingMailbox<OpenCommand>>,
     viewports: Arc<CoalescingMailbox<ViewportCommand>>,
     queries: Arc<CoalescingMailbox<QueryCommand>>,
+    views: Arc<CoalescingMailbox<ViewCommand>>,
+    places_file: Arc<OnceLock<PathBuf>>,
     signals: Arc<CoalescingMailbox<()>>,
     events: Arc<CoalescingMailbox<WorkerEvent>>,
     cancellation: Arc<CancellationToken>,
@@ -755,62 +811,85 @@ fn run_worker(runtime: &WorkerRuntime) {
     // Clear sort data left by a crash here, off the UI thread. A failure only
     // affects sorting, which retries when asked.
     let _ = default_sort_directory();
-    let mut active = None;
-    while runtime.signals.wait_take().is_some() {
-        loop {
-            let _ = runtime.signals.try_take();
-            if let Some(command) = runtime.opens.try_take() {
-                if !replace_document(runtime, &mut active, command) {
-                    return;
-                }
-                continue;
+    let mut active: Option<ActiveDocument> = None;
+    loop {
+        let save_at = active.as_ref().and_then(ActiveDocument::save_at);
+        match runtime.signals.wait_take_until(save_at) {
+            TimedTake::Closed => break,
+            TimedTake::TimedOut | TimedTake::Value(()) => {}
+        }
+        if !run_until_idle(runtime, &mut active) {
+            break;
+        }
+    }
+    if let Some(document) = active.as_mut() {
+        document.take_view(runtime);
+        document.save_view(runtime);
+    }
+}
+
+/// Does the work there is. Returns false once the window is gone.
+fn run_until_idle(runtime: &WorkerRuntime, active: &mut Option<ActiveDocument>) -> bool {
+    loop {
+        let _ = runtime.signals.try_take();
+        if let Some(command) = runtime.opens.try_take() {
+            if let Some(document) = active.as_mut() {
+                document.take_view(runtime);
+                document.save_view(runtime);
             }
-            if let Some(request) = runtime.viewports.try_take() {
-                if !apply_viewport_request(runtime, active.as_mut(), request) {
-                    return;
-                }
-                continue;
+            if !replace_document(runtime, active, command) {
+                return false;
             }
-            if let Some(command) = runtime.queries.try_take() {
-                if !apply_query_command(runtime, active.as_mut(), command) {
-                    return;
-                }
-                continue;
+            continue;
+        }
+        if let Some(request) = runtime.viewports.try_take() {
+            if !apply_viewport_request(runtime, active.as_mut(), request) {
+                return false;
             }
-            if let Some(command) = runtime.sorts.try_take() {
-                if let Some(document) = active.as_mut() {
-                    start_sort(runtime, document, command);
-                }
-                continue;
+            continue;
+        }
+        if let Some(command) = runtime.queries.try_take() {
+            if !apply_query_command(runtime, active.as_mut(), command) {
+                return false;
             }
-            let Some(document) = active.as_mut() else {
-                break;
-            };
+            continue;
+        }
+        if let Some(command) = runtime.sorts.try_take() {
+            if let Some(document) = active.as_mut() {
+                start_sort(runtime, document, command);
+            }
+            continue;
+        }
+        let Some(document) = active.as_mut() else {
+            return true;
+        };
+        document.take_view(runtime);
+        if document.save_at().is_some_and(|at| at <= Instant::now()) {
+            document.save_view(runtime);
+        }
+        if document.sort.is_some() {
+            advance_sort(runtime, document);
+        }
+        // A cancelled Find waits for the command that cancelled it (a new
+        // Find, a navigation, another file) or for the drop. Stepping it
+        // again would return cancelled again, and this loop would never
+        // go back to waiting for a signal.
+        if document.query.as_ref().is_some_and(|query| {
+            query.demand_hit.is_some() && !runtime.query_cancellation.is_cancelled(query.generation)
+        }) {
+            if !advance_query_once(runtime, document) {
+                return false;
+            }
+            continue;
+        }
+        if document.scan_complete {
             if document.sort.is_some() {
-                advance_sort(runtime, document);
-            }
-            // A cancelled Find waits for the command that cancelled it (a new
-            // Find, a navigation, another file) or for the drop. Stepping it
-            // again would return cancelled again, and this loop would never
-            // go back to waiting for a signal.
-            if document.query.as_ref().is_some_and(|query| {
-                query.demand_hit.is_some()
-                    && !runtime.query_cancellation.is_cancelled(query.generation)
-            }) {
-                if !advance_query_once(runtime, document) {
-                    return;
-                }
                 continue;
             }
-            if document.scan_complete {
-                if document.sort.is_some() {
-                    continue;
-                }
-                break;
-            }
-            if !scan_once(runtime, document) {
-                return;
-            }
+            return true;
+        }
+        if !scan_once(runtime, document) {
+            return false;
         }
     }
 }
@@ -821,21 +900,14 @@ fn replace_document(
     command: OpenCommand,
 ) -> bool {
     *active = None;
-    let opened = match DocumentEngine::open_sheet_with_options(
-        &command.path,
-        command.choices,
-        runtime.cell_encoding,
-        Arc::clone(&runtime.platform),
-        &runtime.cancellation,
-        command.generation,
-    ) {
+    let opened = match resume::open(runtime, &command) {
         Ok(opened) => opened,
         Err(DocumentEngineError::Cancelled) => return true,
         Err(error) => {
             return emit_failed_open(runtime, command.path, command.serial, error.to_string());
         }
     };
-    let (engine, first_snapshot) = opened.into_parts();
+    let (engine, first_snapshot, resume) = opened;
     let cache = match convert_cache(first_snapshot) {
         Ok(cache) => cache,
         Err(error) => {
@@ -861,8 +933,19 @@ fn replace_document(
         unreported_bytes: 0,
         query: None,
         sheets,
+        resume,
+        unsaved: None,
+        waiting: None,
     };
-    document.scan_complete = document.engine.progress().is_complete();
+    if !command.resume {
+        // A reload or another choice starts at the top, and that is the
+        // place from now on.
+        document.unsaved = Some(UnsavedView::now(ViewPlace::default()));
+    }
+    document.resume.grow_known_rows(&document.cache);
+    // A scan that looked for the place may be complete already. One more step
+    // then says so, as after any other open.
+    document.scan_complete = !command.resume && document.engine.progress().is_complete();
     runtime
         .active_serial
         .store(document.serial, Ordering::Release);
@@ -900,6 +983,12 @@ fn apply_viewport_request(
             }
         }
         document.reveal_rank = Some(request.first_row);
+    }
+    document.waiting = None;
+    if document.order.is_none() && document.waits_for_scan(request.first_row) {
+        document.reveal_rank = None;
+        document.waiting = Some(request);
+        return true;
     }
     runtime.apply_hidden_columns(&mut document.engine);
     let snapshot = match &document.order {
@@ -952,6 +1041,7 @@ fn apply_viewport_request(
             );
         }
     };
+    document.resume.grow_known_rows(&document.cache);
     let sent = emit_active(runtime, document, WorkerPhase::ViewportReady, None);
     // The reveal goes out once, with the rows that contain it.
     document.reveal_rank = None;
@@ -1412,18 +1502,38 @@ fn scan_once(runtime: &WorkerRuntime, document: &mut ActiveDocument) -> bool {
     document.unreported_bytes = document
         .unreported_bytes
         .saturating_add(u64::try_from(step.processed_bytes()).unwrap_or(u64::MAX));
-    match step.status() {
+    let shown_changed = match resume::follow_scan(runtime, document, generation) {
+        Ok(changed) => changed,
+        Err(DocumentEngineError::Cancelled) => false,
+        Err(error) => {
+            document.scan_complete = true;
+            invalidate_query(runtime, document);
+            return emit_active(
+                runtime,
+                document,
+                WorkerPhase::Failed,
+                Some(error.to_string()),
+            );
+        }
+    };
+    let sent = match step.status() {
         DocumentScanStatus::Complete => {
             document.scan_complete = true;
             document.unreported_bytes = 0;
             emit_active(runtime, document, WorkerPhase::Complete, None)
         }
-        DocumentScanStatus::Progress if document.unreported_bytes >= PROGRESS_EVENT_BYTES => {
+        DocumentScanStatus::Progress
+            if shown_changed || document.unreported_bytes >= PROGRESS_EVENT_BYTES =>
+        {
             document.unreported_bytes = 0;
             emit_active(runtime, document, WorkerPhase::Scanning, None)
         }
         DocumentScanStatus::Cancelled | DocumentScanStatus::Progress => true,
+    };
+    if shown_changed {
+        document.reveal_rank = None;
     }
+    sent
 }
 
 fn emit_failed_open(runtime: &WorkerRuntime, path: PathBuf, serial: u64, message: String) -> bool {
@@ -1463,6 +1573,7 @@ fn emit_active(
     failure: Option<String>,
 ) -> bool {
     let mut progress = worker_progress(document.engine.progress(), &document.cache);
+    progress.available_rows = progress.available_rows.max(document.resume.known_rows());
     if let Some(order) = &document.order {
         progress.available_rows = order.len();
     }
@@ -1512,7 +1623,7 @@ fn emit_active(
         sort: document.sort_state.clone(),
         reveal_rank: document.reveal_rank,
         query_rank,
-        resumed: None,
+        resumed: document.resume.view(),
     };
     emit_event(runtime, event)
 }

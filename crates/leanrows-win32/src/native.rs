@@ -11,6 +11,8 @@ mod hover;
 #[cfg(test)]
 mod label_widths;
 mod layout;
+mod places;
+mod places_smoke;
 mod process;
 mod progress;
 mod scrollbar;
@@ -142,6 +144,8 @@ const WM_APP_CLOSE_TAB: u32 = WM_APP + 4;
 const WM_APP_UPDATE_CHECK: u32 = WM_APP + 5;
 /// The update check's request has finished; its answer is in the mailbox.
 const WM_APP_UPDATE_FINISHED: u32 = WM_APP + 6;
+/// The rows moved: the view may be the place to remember.
+const WM_APP_VIEW_MOVED: u32 = WM_APP + 7;
 const DOCUMENT_SMOKE_TIMER_ID: usize = 1;
 const DOCUMENT_SMOKE_TIMEOUT_MS: u32 = 10_000;
 const ID_FILE_OPEN: u16 = 100;
@@ -325,6 +329,10 @@ struct WindowState {
     settings_open: bool,
     /// The optional update check, and the notice it shows.
     update: update_check::UpdateCheck,
+    /// The remembered places' store, if this launch keeps one, and what the
+    /// active tab still has to do with its place.
+    places_file: Option<PathBuf>,
+    place: places::TabPlace,
     notice: NoticeHandles,
     /// The version the notice shows now, if one does.
     notice_version: Option<crate::update::Version>,
@@ -415,6 +423,9 @@ struct BackgroundTab {
     rows: SlidingRowWindow,
     cache: Arc<ImmutableRowCache>,
     top_row: Option<u64>,
+    /// The first data column in view, from 0.
+    left_column: usize,
+    place: places::TabPlace,
     selected_row: Option<u64>,
     pending_reveal: Option<u64>,
     active_find: Option<ActiveFind>,
@@ -465,6 +476,19 @@ impl BackgroundTab {
         }
         self.rows = rows;
         self.cache = Arc::clone(&event.cache);
+        let reader_moved = self.sort.is_some()
+            || self.active_find.is_some()
+            || self.pending_reveal.is_some()
+            || self.top_row.is_some_and(|row| row > 0)
+            || self.selected_row.is_some_and(|row| row > 0)
+            || self.left_column > 0;
+        if let Some(place) = self.place.take_in_background(event.resumed, reader_moved) {
+            if self.rows.absolute_to_local(place.row).is_none() {
+                self.rows.center_on(place.row);
+            }
+            self.top_row = Some(place.row);
+            self.left_column = place.column;
+        }
         if let Some(rank) = event.reveal_rank {
             self.pending_reveal = Some(rank);
         }
@@ -616,6 +640,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         Arc::new(ImmutableRowCache::default())
     };
     let update = update_check::UpdateCheck::new(shell_smoke, &options.update_test);
+    let places_file = places::store(shell_smoke, &options.update_test);
     let state = Box::new(WindowState {
         window: HWND::default(),
         list: HWND::default(),
@@ -653,6 +678,8 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         settings: settings::SettingsHandles::default(),
         settings_open: false,
         update,
+        places_file,
+        place: places::TabPlace::default(),
         notice: NoticeHandles::default(),
         notice_version: None,
         language,
@@ -670,27 +697,32 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     let (window, state_pointer) = create_shell_window(instance, state, reclaimed.as_ref())?;
     initialize_window_title(window)?;
 
-    let smoke_evidence = if options.sort_smoke_test || options.sheet_smoke_test {
-        post_initial_presentation(window)?;
-        dispatch_initial_presentation(window)?;
-        let evidence = verify_shell_smoke(window, state_pointer, &smoke_verified)?;
-        let result = if options.sheet_smoke_test {
-            sheet_smoke::run(window, &initial_paths, accelerators.0)
+    let mut places_smoke_reopened = None;
+    let smoke_evidence =
+        if options.sort_smoke_test || options.sheet_smoke_test || options.places_smoke_test {
+            post_initial_presentation(window)?;
+            dispatch_initial_presentation(window)?;
+            let evidence = verify_shell_smoke(window, state_pointer, &smoke_verified)?;
+            let result = if options.sheet_smoke_test {
+                sheet_smoke::run(window, &initial_paths, accelerators.0)
+            } else if options.places_smoke_test {
+                places_smoke::run(window, &initial_paths)
+                    .map(|second| places_smoke_reopened = Some(second))
+            } else {
+                sort_smoke::run(window, initial_paths)
+            };
+            let _ = destroy_shell_window(window);
+            result?;
+            evidence
+        } else if options.smoke_test {
+            run_smoke(window, state_pointer, &smoke_verified)?
+        } else if options.document_smoke_test {
+            start_document_smoke(window, state_pointer, &smoke_verified, initial_paths)?
         } else {
-            sort_smoke::run(window, initial_paths)
+            open_documents(window, initial_paths);
+            post_initial_presentation(window)?;
+            SmokeEvidence::default()
         };
-        let _ = destroy_shell_window(window);
-        result?;
-        evidence
-    } else if options.smoke_test {
-        run_smoke(window, state_pointer, &smoke_verified)?
-    } else if options.document_smoke_test {
-        start_document_smoke(window, state_pointer, &smoke_verified, initial_paths)?
-    } else {
-        open_documents(window, initial_paths);
-        post_initial_presentation(window)?;
-        SmokeEvidence::default()
-    };
 
     message_loop_with_cleanup(window, accelerators.0)?;
     let document_smoke = take_document_smoke(&document_smoke_evidence);
@@ -702,6 +734,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
     Ok(ShellOutcome {
         sort_smoke_verified: options.sort_smoke_test,
         sheet_smoke_verified: options.sheet_smoke_test,
+        places_smoke_reopened,
         smoke_controls_verified: smoke_verified.load(Ordering::Acquire),
         smoke_accessibility_verified: smoke_evidence.accessibility,
         smoke_keyboard_focus_verified: smoke_evidence.keyboard_focus,
@@ -767,6 +800,7 @@ fn validate_shell_options(options: &ShellOptions) -> Result<bool, ShellError> {
         + u8::from(options.document_smoke_test)
         + u8::from(options.sort_smoke_test)
         + u8::from(options.sheet_smoke_test)
+        + u8::from(options.places_smoke_test)
         > 1
     {
         return Err(ShellError::new("native smoke modes are mutually exclusive"));
@@ -777,7 +811,7 @@ fn validate_shell_options(options: &ShellOptions) -> Result<bool, ShellError> {
             "document smoke requires exactly one input file",
         ));
     }
-    if options.sheet_smoke_test && options.initial_paths.len() != 2 {
+    if (options.sheet_smoke_test || options.places_smoke_test) && options.initial_paths.len() != 2 {
         return Err(ShellError::new(
             "the sheet smoke requires a workbook and one other file",
         ));
@@ -785,7 +819,8 @@ fn validate_shell_options(options: &ShellOptions) -> Result<bool, ShellError> {
     Ok(options.smoke_test
         || options.document_smoke_test
         || options.sort_smoke_test
-        || options.sheet_smoke_test)
+        || options.sheet_smoke_test
+        || options.places_smoke_test)
 }
 
 fn initialize_native_controls() -> Result<(), ShellError> {
@@ -2947,6 +2982,7 @@ fn handle_command(window: HWND, command: u16) {
         }
         ID_HELP_ABOUT => show_about(window),
         settings::ID_SETTINGS_UPDATE_CHECK => choose_update_check(window),
+        settings::ID_SETTINGS_FORGET_PLACES => places::forget(window),
         ID_UPDATE_OPEN => open_release(window),
         ID_UPDATE_DISMISS => dismiss_update(window),
         _ => {}
@@ -3782,11 +3818,13 @@ fn apply_settings_presentation(state: &WindowState) -> Result<(), ShellError> {
         panel.zoom_label,
         panel.language_label,
         panel.shortcuts_label,
+        panel.places_label,
         panel.updates_label,
     ] {
         apply_font(handle, fonts.legend());
     }
     apply_font(panel.update_check, fonts.body());
+    apply_font(panel.places_note, fonts.caption());
     apply_font(panel.update_note, fonts.caption());
     apply_font(panel.version, fonts.caption());
     sync_update_check_box(state);
@@ -4159,7 +4197,9 @@ fn handle_shell_keyboard(window: HWND, message: &MSG) -> bool {
             // SAFETY: The state is reread after the theme change; focus moves
             // to a live radio button of this window.
             if let Some(state) = unsafe { state_pointer_for(window).as_ref() } {
-                let _ = unsafe { SetFocus(Some(state.settings.theme_choice(next))) };
+                let choice = state.settings.theme_choice(next);
+                let _ = unsafe { SetFocus(Some(choice)) };
+                settings::reveal(&state.settings, choice, &state.theme);
             }
             return true;
         }
@@ -4181,7 +4221,9 @@ fn handle_shell_keyboard(window: HWND, message: &MSG) -> bool {
             // SAFETY: The state is reread after the change; focus moves to a
             // live radio button of this window.
             if let Some(state) = unsafe { state_pointer_for(window).as_ref() } {
-                let _ = unsafe { SetFocus(Some(state.settings.language_choice(next))) };
+                let choice = state.settings.language_choice(next);
+                let _ = unsafe { SetFocus(Some(choice)) };
+                settings::reveal(&state.settings, choice, &state.theme);
             }
             return true;
         }
@@ -4258,6 +4300,7 @@ fn focus_adjacent_control(state: &WindowState) {
             && unsafe { IsWindowEnabled(candidate) }.as_bool()
         {
             let _ = unsafe { SetFocus(Some(candidate)) };
+            settings::reveal(&state.settings, candidate, &state.theme);
             return;
         }
     }
@@ -4359,6 +4402,14 @@ unsafe extern "system" fn window_proc(
             finish_update_check(window);
             LRESULT(0)
         }
+        WM_APP_VIEW_MOVED => {
+            let pointer = state_pointer_for(window);
+            // SAFETY: Posted messages run on the UI thread that owns the state.
+            if let Some(state) = unsafe { pointer.as_mut() } {
+                places::note_view(state);
+            }
+            LRESULT(0)
+        }
         WM_APP_OPEN_PENDING | WM_APP_CLOSE_TAB => {
             handle_tab_message(window, message, wparam);
             LRESULT(0)
@@ -4435,6 +4486,7 @@ fn handle_destroy(window: HWND) {
     // SAFETY: The state remains attached through WM_NCDESTROY.
     let workers = unsafe { pointer.as_mut() }.map(|state| {
         state.closing = true;
+        places::note_view(state);
         let _ = state.clear_accessibility();
         (
             state.worker.take(),
@@ -4594,6 +4646,8 @@ fn control_color(window: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 state.settings.zoom_label,
                 state.settings.language_label,
                 state.settings.shortcuts_label,
+                state.settings.places_label,
+                state.settings.places_note,
                 state.settings.updates_label,
                 state.settings.update_note,
                 state.settings.version,
@@ -5284,7 +5338,17 @@ fn paint_settings_surface(window: HWND, panel: HWND, device: HDC) -> bool {
     let Some(state) = (unsafe { pointer.as_ref() }) else {
         return false;
     };
-    settings::paint_surface(&state.theme, panel, device)
+    settings::paint_surface(&state.settings, &state.theme, panel, device)
+}
+
+/// Scrolls the settings panel to a new offset, when it changes anything.
+fn scroll_settings(window: HWND, offset: impl FnOnce(&settings::PanelScroll) -> i32) {
+    let pointer = state_pointer_for(window);
+    // SAFETY: The state is attached while the panel exists.
+    if let Some(state) = unsafe { pointer.as_ref() } {
+        let to = offset(&state.settings.scroll);
+        settings::scroll_to(&state.settings, to, &state.theme);
+    }
 }
 
 /// Opens or closes the settings panel, as `Ctrl+/`, `F1` and the settings
@@ -5351,6 +5415,7 @@ fn open_settings(window: HWND) {
         let _ = SetFocus(Some(chosen));
         let _ = InvalidateRect(Some(button), None, true);
     }
+    settings::reveal(&state.settings, chosen, &state.theme);
 }
 
 /// Hides the panel, gives the rows their width back and returns focus.
@@ -6887,21 +6952,35 @@ fn switch_sheet(window: HWND, forward: bool) {
     }
 }
 
+/// Opens `path` in the active tab where the reader stopped.
 fn queue_path(window: HWND, path: PathBuf) -> Result<(), ShellError> {
-    queue_path_choices(window, path, OpenChoices::default())
+    queue_path_with(window, path, None)
 }
 
 /// Opens `path` in the active tab with the reader's choices: a new file, or
 /// the same file again with another sheet or separator.
 fn queue_path_choices(window: HWND, path: PathBuf, choices: OpenChoices) -> Result<(), ShellError> {
+    queue_path_with(window, path, Some(choices))
+}
+
+fn queue_path_with(
+    window: HWND,
+    path: PathBuf,
+    choices: Option<OpenChoices>,
+) -> Result<(), ShellError> {
     let pointer = state_pointer_for(window);
     // SAFETY: Commands are handled only while the window state is attached.
     let Some(state) = (unsafe { pointer.as_mut() }) else {
         return Err(ShellError::new("window state is unavailable"));
     };
     if state.worker.is_none() {
-        state.worker = Some(start_worker(window, state.tab_id)?);
+        let worker = start_worker(window, state.tab_id)?;
+        if let Some(file) = &state.places_file {
+            worker.keep_places_in(file.clone());
+        }
+        state.worker = Some(worker);
     }
+    places::note_view(state);
     set_document_title(window, &path)?;
     state.replace_cache(
         SlidingRowWindow::new(0, 0),
@@ -6919,7 +6998,11 @@ fn queue_path_choices(window: HWND, path: PathBuf, choices: OpenChoices) -> Resu
         .worker
         .as_ref()
         .ok_or_else(|| ShellError::new("document worker is unavailable"))?;
-    let serial = worker.submit_path_choices(path.clone(), choices);
+    let serial = match choices {
+        Some(choices) => worker.submit_path_choices(path.clone(), choices),
+        None => worker.submit_path_resuming(path.clone()),
+    };
+    state.place = places::TabPlace::default();
     state.sheets = None;
     state.separator = None;
     state.encoding = None;
@@ -7076,7 +7159,9 @@ fn open_pending(window: HWND) {
 
 /// Moves the active document out of the shared view, leaving the view empty.
 fn stash_active(state: &mut WindowState) -> Result<BackgroundTab, ShellError> {
+    places::note_view(state);
     let top_row = top_visible_row(state);
+    let left_column = places::left_column(state);
     let selected_row = first_selected_row(state);
     let column_widths = column_widths(state.list);
     let chrome = capture_chrome(state);
@@ -7103,6 +7188,8 @@ fn stash_active(state: &mut WindowState) -> Result<BackgroundTab, ShellError> {
         rows,
         cache,
         top_row,
+        left_column,
+        place: std::mem::take(&mut state.place),
         selected_row,
         pending_reveal: state.pending_reveal.take(),
         active_find: state.active_find.take(),
@@ -7129,6 +7216,7 @@ fn restore_tab(
     state.sort = tab.sort;
     state.sort_column = tab.sort_column;
     state.revealed_match = tab.revealed_match;
+    state.place = tab.place;
     state.pending_reveal = None;
 
     reset_data_columns(state)?;
@@ -7152,6 +7240,8 @@ fn restore_tab(
         None => initialize_window_title(window)?,
     }
     restore_view(state, tab.top_row, tab.selected_row);
+    places::show_column(state, tab.left_column);
+    places::moved_by_window(state);
     // SAFETY: The list is live and every visible row now belongs to this tab.
     let _ = unsafe { InvalidateRect(Some(state.list), None, true) };
     if let Some(row) = tab.pending_reveal {
@@ -7809,6 +7899,14 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
             )
         };
         scroll_to_top(state.list, 0, state.rows.visible_rows());
+        places::moved_by_window(state);
+    }
+    if let Err(error) = places::show_resumed(state, event.resumed) {
+        set_status_handle(
+            state.status,
+            &failed(strings().status_accessibility_failed, &error),
+        );
+        return state.document_smoke;
     }
     redraw_cached_rows(
         state.list,

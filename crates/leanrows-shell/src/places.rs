@@ -5,8 +5,6 @@
 //! text. The Android app keeps the same lines by the same rules, so the
 //! examples in the tests here are its examples too.
 
-#![allow(dead_code, reason = "the tests come first; nothing is remembered yet")]
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -252,16 +250,28 @@ impl Places {
     /// only the newest [`MAX_PLACES`] are kept.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let _ = text;
-        Self::default()
+        let mut lines: Vec<Line> = text.lines().filter_map(Line::parse).collect();
+        drop_oldest(&mut lines);
+        Self { lines }
     }
 
     /// [`Self::parse`] for one file: only the lines that may be its own are
     /// read whole, so opening does not wait for the other places.
     #[must_use]
     pub fn parse_for(text: &str, file: &FileKey) -> Self {
-        let _ = (text, file);
-        Self::default()
+        let lines: Vec<_> = text
+            .lines()
+            .filter_map(|line| Line::recognised_by(line).map(|parts| (line, parts)))
+            .collect();
+        let contents = file.contents(lines.iter().map(|(_, (_, length, _))| *length));
+        let lines = lines
+            .into_iter()
+            .filter(|(_, (content, length, path))| {
+                *path == file.path || contents.binary_search(&(*length, *content)).is_ok()
+            })
+            .filter_map(|(line, _)| Line::parse(line))
+            .collect();
+        Self { lines }
     }
 
     #[must_use]
@@ -289,8 +299,19 @@ impl Places {
     /// content wins, then the newest line.
     #[must_use]
     pub fn get(&self, file: &FileKey) -> Option<Place> {
-        let _ = file;
-        None
+        let contents = file.contents(self.lines.iter().map(|line| line.length));
+        self.lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                // A text file starts with the bytes the line was saved for.
+                let content = contents.binary_search(&(line.length, line.content)).is_ok();
+                let path = file.path != 0 && file.path == line.path;
+                let length = if content { line.length } else { 0 };
+                (content || path).then_some(((content, path, length, index), line.place))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, place)| place)
     }
 
     /// Saves a file's place as the newest line, in place of the line for the
@@ -298,8 +319,25 @@ impl Places {
     /// file is saved only over a place it had: a file read from its start
     /// leaves no line. Returns whether anything changed.
     pub fn set(&mut self, file: &FileKey, place: Place) -> bool {
-        let _ = (file, place);
-        false
+        if !place.is_valid() || (place.is_start() && self.get(file).is_none_or(|p| p.is_start())) {
+            return false;
+        }
+        let (content, length) = file.saved_content();
+        self.lines.retain(|line| {
+            if file.path == 0 {
+                line.path != 0 || line.content != content || line.length != length
+            } else {
+                line.path != file.path
+            }
+        });
+        self.lines.push(Line {
+            content,
+            length,
+            path: file.path,
+            place,
+        });
+        drop_oldest(&mut self.lines);
+        true
     }
 }
 
@@ -444,8 +482,9 @@ impl ResumeGate {
 
     /// The place to show now, if an event carries one that was not shown.
     pub fn take(&mut self, resumed: Option<ViewPlace>) -> Option<ViewPlace> {
-        let _ = resumed;
-        None
+        let view = resumed.filter(|_| !self.closed);
+        self.closed |= view.is_some();
+        view
     }
 }
 

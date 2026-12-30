@@ -24,6 +24,7 @@ use leanrows_shell::find::{
     parse_one_based_row, query_match_to_reveal, query_mode_description,
 };
 use leanrows_shell::localization::{english, fill, strings, translate_message};
+use leanrows_shell::places::{ResumeGate, ViewPlace};
 use leanrows_shell::platform::portable_platform;
 use leanrows_shell::sorting::next_header_sort;
 use leanrows_shell::worker::{QueryDirection, Worker, WorkerEvent, WorkerResult, WorkerSortState};
@@ -98,6 +99,12 @@ pub struct Doc {
     /// The display row the last find or go-to landed on.
     pub active_row: Option<u64>,
     pub last_error: Option<String>,
+    /// The remembered places' store, if this run keeps one.
+    pub places: Option<PathBuf>,
+    /// Whether the view may still move to the remembered place.
+    resume: ResumeGate,
+    /// Where the app itself moved the view, until the grid reports it.
+    placed: Option<ViewPlace>,
 }
 
 impl Doc {
@@ -245,6 +252,9 @@ impl Doc {
             latest: None,
             active_row: None,
             last_error: None,
+            places: None,
+            resume: ResumeGate::default(),
+            placed: None,
         }
     }
 
@@ -264,9 +274,12 @@ impl Doc {
             });
             let worker = Worker::start_with_platform(wake, CellEncoding::Utf8, portable_platform())
                 .map_err(|error| error.to_string())?;
+            if let Some(places) = &self.places {
+                worker.keep_places_in(places.clone());
+            }
             self.worker = Some(worker);
         }
-        self.submit(path, OpenChoices::default());
+        self.submit(path, None);
         Ok(())
     }
 
@@ -274,15 +287,21 @@ impl Doc {
     /// column shown, the file's order, no search, as GTK's `reopen`.
     pub fn reopen(&mut self, choices: OpenChoices) {
         if let Some(path) = self.path.clone() {
-            self.submit(&path, choices);
+            self.submit(&path, Some(choices));
         }
     }
 
-    fn submit(&mut self, path: &Path, choices: OpenChoices) {
+    /// Without `choices` the file opens where the reader stopped.
+    fn submit(&mut self, path: &Path, choices: Option<OpenChoices>) {
         let Some(worker) = &self.worker else {
             return;
         };
-        self.serial = worker.submit_path_choices(path.to_path_buf(), choices);
+        self.serial = match choices {
+            Some(choices) => worker.submit_path_choices(path.to_path_buf(), choices),
+            None => worker.submit_path_resuming(path.to_path_buf()),
+        };
+        self.resume = ResumeGate::default();
+        self.placed = None;
         self.path = Some(path.to_path_buf());
         self.cached = CachedRange::default();
         self.pending = None;
@@ -355,6 +374,7 @@ impl Doc {
         if let Some(sort) = &event.sort {
             self.apply_sort(sort.clone());
         }
+        self.show_resumed(event.resumed);
         // A go-to answer is sent once; the current find match is repeated
         // in every event and revealed only when it changes.
         if let Some(rank) = event.reveal_rank {
@@ -384,10 +404,48 @@ impl Doc {
             self.active_row = None;
             self.revealed = None;
             self.grid.set_active_row(None);
+            self.placed = Some(ViewPlace::default());
             self.grid.scroll_to_row(0);
         }
         self.grid.set_sort(sort.committed);
         self.sort = Some(sort);
+    }
+
+    /// Moves to `resumed`, the place the reader stopped at, when the view was
+    /// not moved there yet and the reader has not moved, sorted or searched.
+    fn show_resumed(&mut self, resumed: Option<ViewPlace>) {
+        let moved = self.active_row.is_some()
+            || self.sort.is_some()
+            || self.active_find.is_some()
+            || self.grid.place().unwrap_or_default() != ViewPlace::default();
+        if moved {
+            self.resume.reader_moved();
+        }
+        if let Some(place) = self.resume.take(resumed) {
+            self.placed = Some(place);
+            self.grid.show_place(place);
+        }
+    }
+
+    /// Tells the worker what the grid shows after the reader moved it. A
+    /// sorted view is not a place in the file.
+    pub fn note_view(&mut self) {
+        let Some(place) = self.grid.place() else {
+            return;
+        };
+        let sorted = self
+            .sort
+            .as_ref()
+            .is_some_and(|sort| sort.committed.is_some());
+        if self.placed.take() == Some(place) || self.latest.is_none() || sorted {
+            return;
+        }
+        if place != ViewPlace::default() {
+            self.resume.reader_moved();
+        }
+        if let Some(worker) = &self.worker {
+            worker.note_view(self.serial, place);
+        }
     }
 
     /// Shows display row `rank` at the top and marks it.

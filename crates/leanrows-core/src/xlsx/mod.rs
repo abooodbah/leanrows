@@ -608,6 +608,15 @@ fn read_relationships<R: PositionedRead + ?Sized>(
 }
 
 impl XlsxWorkbook {
+    /// The package's parts as its ZIP directory lists them: name, CRC-32 and
+    /// size. Together they identify what the workbook holds.
+    pub fn parts(&self) -> impl Iterator<Item = (&str, u32, u64)> {
+        self.directory
+            .entries()
+            .iter()
+            .map(|entry| (entry.name(), entry.crc32(), entry.uncompressed_bytes()))
+    }
+
     /// Reads the package structure, sheet list, number formats and shared
     /// strings. Worksheet data is not read here.
     ///

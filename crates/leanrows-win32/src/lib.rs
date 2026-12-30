@@ -42,6 +42,10 @@ pub struct ShellOptions {
     /// a workbook and on a file with one sheet: the first file is the
     /// workbook, the second the other file.
     pub sheet_smoke_test: bool,
+    /// Exercises reopening a file where the reader stopped: the first file is
+    /// a long and wide CSV, the second any other file. It needs the folder
+    /// named by `LEANROWS_TEST_PLACES_DIR`.
+    pub places_smoke_test: bool,
     /// The update check's test hooks; all empty in an ordinary launch.
     pub update_test: UpdateTestOptions,
 }
@@ -126,6 +130,9 @@ pub struct ShellOutcome {
     pub sort_smoke_verified: bool,
     /// True only after the sheet keys passed their native workflow checks.
     pub sheet_smoke_verified: bool,
+    /// Set only after the places smoke passed: whether this was the second
+    /// launch, which found the place the first one left.
+    pub places_smoke_reopened: Option<bool>,
     /// True only when smoke mode verified both native child controls.
     pub smoke_controls_verified: bool,
     /// True only when smoke mode retrieved the expected owner-data item name.

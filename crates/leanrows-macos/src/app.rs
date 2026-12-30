@@ -17,6 +17,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use leanrows_core::{Separator, SortDirection, SortMode, SortRequest, TextEncoding};
 use leanrows_shell::choices::{encoding_menu_label, separator_menu_label};
 use leanrows_shell::localization::{LanguageSetting, fill, set_current, strings};
+use leanrows_shell::places;
 use leanrows_shell::tabs::MAX_OPEN_TABS;
 use leanrows_shell::worker::{QueryDirection, Worker};
 use leanrows_shell::zoom::step_zoom;
@@ -86,6 +87,9 @@ pub(crate) struct App {
     pub(crate) prefs: Prefs,
     /// Where the settings are saved; `None` in the test modes.
     store: Option<Retained<NSUserDefaults>>,
+    /// The remembered places' store: the reader's own in an ordinary run,
+    /// and only the one a test names in the test modes.
+    places: Option<PathBuf>,
     pub(crate) settings: Option<SettingsWindow>,
     /// Match case in the Find menu, for every window, as the Windows
     /// window's one Find box has one setting. Not saved, as on Windows.
@@ -197,6 +201,11 @@ mod delegate {
                 }
             }
 
+            #[unsafe(method(forgetPlaces:))]
+            fn forget_places(&self, _sender: Option<&AnyObject>) {
+                super::forget_places();
+            }
+
             #[unsafe(method(findSubmitted:))]
             fn find_submitted(&self, _sender: Option<&AnyObject>) {
                 super::find_from_field();
@@ -286,6 +295,11 @@ pub fn run(arguments: &Arguments, started: Instant) -> i32 {
             third: arguments.paths.get(2).cloned(),
             prefs,
             store,
+            places: if arguments.mode == Mode::Normal {
+                places::default_file()
+            } else {
+                places::test_file()
+            },
             settings: None,
             match_case: false,
         });
@@ -573,10 +587,14 @@ fn drain_doc(id: u32) {
     }
 }
 
-/// The grid moved: ask for its rows now, or on the next main-queue turn if
+/// The grid moved: ask for its rows and note its place now, or on the next main-queue turn if
 /// the app is busy further up the stack.
 pub fn grid_scrolled(doc: u32) {
-    if with_doc(doc, Doc::ensure_viewport).is_none() {
+    let scrolled = |doc: &mut Doc| {
+        doc.ensure_viewport();
+        doc.note_view();
+    };
+    if with_doc(doc, scrolled).is_none() {
         DispatchQueue::main().exec_async(move || grid_scrolled(doc));
     }
 }
@@ -901,6 +919,23 @@ const fn colors_for(theme: EffectiveTheme) -> &'static ThemeColors {
     }
 }
 
+/// The settings window's button: every remembered place goes, and each
+/// window says so.
+fn forget_places() {
+    let _ = with_app(|app| {
+        let forgotten = app.places.as_deref().map_or(Ok(()), places::forget_all);
+        let status = match forgotten {
+            Ok(()) => strings().status_places_forgotten.to_owned(),
+            Err(error) => {
+                crate::status_words::failed(strings().status_places_failed, &error.to_string())
+            }
+        };
+        for doc in &app.docs {
+            doc.set_status(&status);
+        }
+    });
+}
+
 fn shut_down() {
     APP.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut()
@@ -1028,7 +1063,8 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let target: &AnyObject = &self.delegate;
-        let doc = Doc::new(self.mtm, id, &*self.delegate, target);
+        let mut doc = Doc::new(self.mtm, id, &*self.delegate, target);
+        doc.places.clone_from(&self.places);
         if self.docs.is_empty() {
             doc.window.center();
         }
@@ -1082,6 +1118,7 @@ impl App {
         let shows_rows = record.all_rows_cached && record.first_row.is_some() && rows > 0;
         if shows_rows && self.measurement.first_rows_us.is_none() {
             self.measurement.first_rows_us = Some(elapsed_us(self.started));
+            self.measurement.first_shown_row = record.first_row;
             self.measurement.footprint_first_paint = phys_footprint();
             if let Mode::Hold(seconds) = self.mode {
                 println!(

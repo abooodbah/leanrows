@@ -25,6 +25,8 @@ const HEIGHT: f64 = 600.0;
 const MARGIN: f64 = 20.0;
 const LINE: f64 = 22.0;
 const KEYS_WIDTH: f64 = 170.0;
+/// Three lines of the small note font.
+const NOTE_HEIGHT: f64 = 44.0;
 
 #[allow(unsafe_code)]
 mod flipped {
@@ -179,6 +181,29 @@ impl SettingsWindow {
             }
             y += 8.0;
         }
+
+        place_at(&section(mtm, text.settings_places), MARGIN, y, 300.0, LINE);
+        y += LINE + 4.0;
+        let note = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(text.settings_places_note),
+            mtm,
+        );
+        note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        place_at(&note, MARGIN, y, WIDTH - 2.0 * MARGIN, NOTE_HEIGHT);
+        y += NOTE_HEIGHT + 4.0;
+        // SAFETY: the target is the app delegate, which lives as long as the
+        // app; `forgetPlaces:` takes the sender.
+        #[allow(unsafe_code)]
+        let forget = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(text.settings_places_forget),
+                Some(target),
+                Some(sel!(forgetPlaces:)),
+                mtm,
+            )
+        };
+        place_at(&forget, MARGIN, y, 320.0, 26.0);
+        y += 44.0;
 
         // Esc closes the window, as on Windows.
         // SAFETY: `performClose:` is NSWindow's, sent to this panel.
