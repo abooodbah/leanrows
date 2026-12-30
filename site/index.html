@@ -37,7 +37,7 @@
         "url": "https://abooodbah.github.io/leanrows/",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows 10 and Windows 11 (x64); Linux x86-64 and macOS 11 or later (previews)",
-        "softwareVersion": "0.11.0",
+        "softwareVersion": "0.12.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -136,7 +136,7 @@
               </p>
               <p class="download-size">Windows ZIP, 626 KB (v0.11.0)</p>
               <p id="release-note">
-                v0.11.0 is an unsigned Windows x64 ZIP. Verify the accompanying
+                v0.12.0 is an unsigned Windows x64 ZIP. Verify the accompanying
                 <code>.sha256</code> file before running it. The same release has
                 previews for <a href="#linux">Linux</a> (a <code>.deb</code> and an
                 AppImage) and <a href="#macos">macOS</a> (a universal ZIP).
@@ -253,7 +253,7 @@
               <h2 id="capture-title">Full rows. A calmer frame.</h2>
             </div>
             <p>
-              LeanRows v0.11.0 keeps the virtual owner-data grid below a responsive
+              LeanRows v0.12.0 keeps the virtual owner-data grid below a responsive
               top bar with file context, inline search, and direct actions. Files open
               as tabs in one window, and a later launch hands its file to the window
               that is already running. The theme button cycles through System, Light,
@@ -468,7 +468,7 @@
       <section class="release-note-section" aria-labelledby="release-warning-title">
         <div class="shell release-note-grid">
           <div>
-            <p class="eyebrow">Before installing v0.11.0</p>
+            <p class="eyebrow">Before installing v0.12.0</p>
             <h2 id="release-warning-title">The Windows build is intentionally unsigned.</h2>
           </div>
           <div>
@@ -477,7 +477,7 @@
               matching SHA-256 sidecar from the same GitHub Release, then compare the
               published value before running or installing LeanRows.
             </p>
-            <pre aria-label="PowerShell checksum verification command"><code>Get-FileHash .\LeanRows-v0.11.0-windows-x64-unsigned.zip -Algorithm SHA256</code></pre>
+            <pre aria-label="PowerShell checksum verification command"><code>Get-FileHash .\LeanRows-v0.12.0-windows-x64-unsigned.zip -Algorithm SHA256</code></pre>
             <p>
               LeanRows is also in the winget community repository. winget installs
               the portable ZIP from the GitHub Release after checking its SHA-256
@@ -541,7 +541,7 @@ scoop install lean/leanrows</code></pre>
             </div>
             <div class="faq-item">
               <h3>Do I need to install anything?</h3>
-              <p>No. Extract the portable ZIP and run its single executable (1,322,496 bytes in v0.11.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>. From the version after 0.11.0 that folder also has the row and column where you stopped in each file, as numbers and hashes, without file names or text.</p>
+              <p>No. Extract the portable ZIP and run its single executable (1,322,496 bytes in v0.11.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>. From version 0.12.0 that folder also has the row and column where you stopped in each file, as numbers and hashes, without file names or text.</p>
             </div>
             <div class="faq-item">
               <h3>Can I search and jump to a row?</h3>
@@ -720,7 +720,7 @@ scoop install lean/leanrows</code></pre>
               delete the extracted folder. It also keeps its theme, zoom, language and update check settings
               under <code>HKCU\Software\LeanRows</code> and a search scratch folder
               under <code>%LOCALAPPDATA%\LeanRows</code>, which you can delete too.
-              From the version after 0.11.0 that folder also has the row and column
+              From version 0.12.0 that folder also has the row and column
               where you stopped in each file, as numbers and hashes, without file
               names or text. A button in Settings deletes them.
               If you ran the optional installer, remove LeanRows from Installed apps
