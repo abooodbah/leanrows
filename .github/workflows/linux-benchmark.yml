@@ -91,9 +91,23 @@ jobs:
           python3 head/.github/scripts/write_gtk_fixtures.py "$RUNNER_TEMP/fixtures"
           ls -l "$RUNNER_TEMP/fixtures"
 
+      - name: Write a full store of remembered places
+        run: python3 head/.github/scripts/write_full_places.py "$RUNNER_TEMP/places"
+
+      - name: Time opening and indexing through the document worker
+        env:
+          LEANROWS_TEST_PLACES_DIR: ${{ runner.temp }}/places
+        run: |
+          bash head/.github/scripts/build_index_measure.sh base head
+          python3 head/.github/scripts/compare_index.py '${{ inputs.base || 'main' }}' \
+            base/target/release/examples/index_measure head/target/release/examples/index_measure 15 \
+            "$RUNNER_TEMP/fixtures/shuffled-10000000.csv" "$RUNNER_TEMP/fixtures/wide_1m_64cols.csv"
+
       - name: Measure the base and the branch
         working-directory: head
         env:
+          LEANROWS_GTK_FULL_PLACES: ${{ runner.temp }}/places/places.txt
+          LEANROWS_GTK_BENCHMARK_ROUNDS: "11"
           LEANROWS_GTK_BASE_BINARY: ${{ runner.temp }}/base-leanrows-gtk
           LEANROWS_GTK_HEAD_BINARY: ${{ runner.temp }}/head-leanrows-gtk
           LEANROWS_GTK_BASE_NAME: ${{ inputs.base || 'main' }}
