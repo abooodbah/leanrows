@@ -153,7 +153,6 @@ jobs:
       - name: Capture the settings panel and a file opened a second time
         shell: pwsh
         run: |
-          ./docs/images/screenshot-source/set-resolution.ps1
           python .github/scripts/write_rows.py rows.csv
           $capture = @{ BinaryPath = './app/target/release/leanrows.exe'; Files = './rows.csv'; Width = 974; Height = 678 }
           foreach ($theme in 'light', 'dark') {
@@ -203,7 +202,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11 \
-            librsvg2-common xdotool imagemagick fonts-dejavu-core
+            librsvg2-common xdotool imagemagick fonts-dejavu-core fonts-noto-cjk
 
       - name: Build the release application
         working-directory: app

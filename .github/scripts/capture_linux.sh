@@ -31,6 +31,10 @@ for theme in Light Dark; do
   xdotool key F1
   sleep 2
   import -window "$window" "$out/linux-settings-$name.png"
+  # The panel's last groups are below the shortcuts.
+  xdotool mousemove --window "$window" 850 400 click --repeat 80 --delay 20 5
+  sleep 2
+  import -window "$window" "$out/linux-settings-end-$name.png"
   xdotool key Escape
   sleep 1
   xdotool key ctrl+End

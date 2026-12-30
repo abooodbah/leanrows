@@ -23,6 +23,12 @@ for theme in light dark; do
   press 'keystroke "," using command down'
   sleep 2
   screencapture -x -o "$out/macos-settings-$theme.png"
+  # The window's last groups are below the shortcuts.
+  osascript -l JavaScript -e "ObjC.import('CoreGraphics');
+    \$.CGWarpMouseCursorPosition({x: \$.CGDisplayBounds(\$.CGMainDisplayID()).size.width / 2, y: \$.CGDisplayBounds(\$.CGMainDisplayID()).size.height / 2});
+    for (let i = 0; i < 60; i++) { \$.CGEventPost(0, \$.CGEventCreateScrollWheelEvent2(null, 1, 1, -10, 0, 0)); delay(0.02); }"
+  sleep 2
+  screencapture -x -o "$out/macos-settings-end-$theme.png"
   press 'key code 53'
   sleep 1
   press 'key code 119 using command down'
