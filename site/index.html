@@ -541,7 +541,7 @@ scoop install lean/leanrows</code></pre>
             </div>
             <div class="faq-item">
               <h3>Do I need to install anything?</h3>
-              <p>No. Extract the portable ZIP and run its single executable (1,322,496 bytes in v0.11.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>.</p>
+              <p>No. Extract the portable ZIP and run its single executable (1,322,496 bytes in v0.11.0); it needs no administrator rights, and an optional per-user installer is included. Outside its folder it writes only its theme, zoom, language and update check settings under <code>HKCU\Software\LeanRows</code> and a search scratch folder under <code>%LOCALAPPDATA%\LeanRows</code>. From the version after 0.11.0 that folder also has the row and column where you stopped in each file, as numbers and hashes, without file names or text.</p>
             </div>
             <div class="faq-item">
               <h3>Can I search and jump to a row?</h3>
@@ -720,6 +720,9 @@ scoop install lean/leanrows</code></pre>
               delete the extracted folder. It also keeps its theme, zoom, language and update check settings
               under <code>HKCU\Software\LeanRows</code> and a search scratch folder
               under <code>%LOCALAPPDATA%\LeanRows</code>, which you can delete too.
+              From the version after 0.11.0 that folder also has the row and column
+              where you stopped in each file, as numbers and hashes, without file
+              names or text. A button in Settings deletes them.
               If you ran the optional installer, remove LeanRows from Installed apps
               first.
             </p>

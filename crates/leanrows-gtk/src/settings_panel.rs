@@ -37,6 +37,10 @@ pub struct SettingsPanel {
     pub languages: [gtk4::CheckButton; 5],
     pub shortcuts_heading: gtk4::Label,
     pub shortcuts: gtk4::ListBox,
+    pub places_heading: gtk4::Label,
+    /// What the app remembers of a file, and where.
+    pub places_note: gtk4::Label,
+    pub places_forget: gtk4::Button,
     pub updates_heading: gtk4::Label,
     /// The update check's tick box; its words are `update_check_label`,
     /// which wraps inside the panel.
@@ -86,21 +90,9 @@ impl SettingsPanel {
         shortcuts.add_css_class("lr-shortcuts");
         shortcuts.set_selection_mode(gtk4::SelectionMode::None);
 
-        let updates_heading = heading("lr-settings-heading");
-        let update_check_label = gtk4::Label::new(None);
-        update_check_label.set_xalign(0.0);
-        update_check_label.set_wrap(true);
-        update_check_label.set_hexpand(true);
-        let update_check = gtk4::CheckButton::new();
-        update_check.set_child(Some(&update_check_label));
-        let update_note = gtk4::Label::new(None);
-        update_note.set_xalign(0.0);
-        update_note.set_wrap(true);
-        update_note.add_css_class("lr-file-meta");
-        update_check.update_relation(&[
-            gtk4::accessible::Relation::LabelledBy(&[update_check_label.upcast_ref()]),
-            gtk4::accessible::Relation::DescribedBy(&[update_note.upcast_ref()]),
-        ]);
+        let (places_heading, places_note, places_forget) = places_controls();
+
+        let (updates_heading, update_check, update_check_label, update_note) = update_controls();
 
         let version = gtk4::Label::new(None);
         version.set_xalign(0.0);
@@ -110,21 +102,25 @@ impl SettingsPanel {
         content.add_css_class("lr-settings-panel");
         content.append(&header);
         content.append(&theme_heading);
-        for button in &themes {
-            content.append(button);
-        }
+        append_all(&content, themes.iter().map(Cast::upcast_ref));
         content.append(&zoom_heading);
         content.append(&zoom_row);
         content.append(&language_heading);
-        for button in &languages {
-            content.append(button);
-        }
+        append_all(&content, languages.iter().map(Cast::upcast_ref));
         content.append(&shortcuts_heading);
         content.append(&shortcuts);
-        content.append(&updates_heading);
-        content.append(&update_check);
-        content.append(&update_note);
-        content.append(&version);
+        append_all(
+            &content,
+            [
+                places_heading.upcast_ref(),
+                places_note.upcast_ref(),
+                places_forget.upcast_ref(),
+                updates_heading.upcast_ref(),
+                update_check.upcast_ref(),
+                update_note.upcast_ref(),
+                version.upcast_ref(),
+            ],
+        );
 
         let root = gtk4::ScrolledWindow::builder()
             .child(&content)
@@ -153,6 +149,9 @@ impl SettingsPanel {
             languages,
             shortcuts_heading,
             shortcuts,
+            places_heading,
+            places_note,
+            places_forget,
             updates_heading,
             update_check,
             update_check_label,
@@ -196,6 +195,9 @@ impl SettingsPanel {
                 text.settings_shortcut_list,
             )]);
         self.fill_shortcuts();
+        self.places_heading.set_text(text.settings_places);
+        self.places_note.set_text(text.settings_places_note);
+        self.places_forget.set_label(text.settings_places_forget);
         self.updates_heading.set_text(text.settings_updates);
         self.update_check_label.set_text(text.settings_update_check);
         self.update_note.set_text(text.settings_update_note);
@@ -268,6 +270,55 @@ impl SettingsPanel {
                 .build();
             self.shortcuts.append(&row);
         }
+    }
+}
+
+/// The remembered places' heading, explanation and button.
+fn places_controls() -> (gtk4::Label, gtk4::Label, gtk4::Button) {
+    let places_heading = heading("lr-settings-heading");
+    let places_note = note();
+    let places_forget = gtk4::Button::new();
+    places_forget.set_halign(gtk4::Align::Start);
+    places_forget.update_relation(&[gtk4::accessible::Relation::DescribedBy(&[
+        places_note.upcast_ref()
+    ])]);
+    (places_heading, places_note, places_forget)
+}
+
+/// The update check's heading, tick box, its words and its explanation.
+fn update_controls() -> (gtk4::Label, gtk4::CheckButton, gtk4::Label, gtk4::Label) {
+    let updates_heading = heading("lr-settings-heading");
+    let update_check_label = gtk4::Label::new(None);
+    update_check_label.set_xalign(0.0);
+    update_check_label.set_wrap(true);
+    update_check_label.set_hexpand(true);
+    let update_check = gtk4::CheckButton::new();
+    update_check.set_child(Some(&update_check_label));
+    let update_note = note();
+    update_check.update_relation(&[
+        gtk4::accessible::Relation::LabelledBy(&[update_check_label.upcast_ref()]),
+        gtk4::accessible::Relation::DescribedBy(&[update_note.upcast_ref()]),
+    ]);
+    (
+        updates_heading,
+        update_check,
+        update_check_label,
+        update_note,
+    )
+}
+
+/// A small wrapped explanation.
+fn note() -> gtk4::Label {
+    let note = gtk4::Label::new(None);
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.add_css_class("lr-file-meta");
+    note
+}
+
+fn append_all<'a>(content: &gtk4::Box, widgets: impl IntoIterator<Item = &'a gtk4::Widget>) {
+    for widget in widgets {
+        content.append(widget);
     }
 }
 

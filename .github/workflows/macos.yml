@@ -73,6 +73,11 @@ jobs:
           cargo +1.97.1 test --release --locked -p leanrows-macos --test macos_features -- \
             --ignored --nocapture
 
+      - name: A file opens where the reader stopped
+        run: |
+          cargo +1.97.1 test --release --locked -p leanrows-macos --test macos_places -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Capture the window showing ten million rows
         run: |
           mkdir -p "$RUNNER_TEMP/capture"

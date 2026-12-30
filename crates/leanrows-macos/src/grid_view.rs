@@ -34,6 +34,7 @@ use leanrows_shell::localization::english;
 use crate::geometry::{CELL_PADDING_X, Geometry, ROW_PADDING_Y, f64_to_u64};
 use crate::row_names::row_name;
 use crate::text::CellFont;
+use leanrows_shell::places::ViewPlace;
 use leanrows_shell::themes::{LIGHT, Rgb, ThemeColors};
 
 /// The size of the grid's text at 100% zoom, in points.
@@ -703,6 +704,46 @@ impl GridView {
         self.scrolled();
     }
 
+    /// What the grid shows, in the file's own columns: the top row, and the
+    /// first data column in view. `None` without rows.
+    #[must_use]
+    pub fn place(&self) -> Option<ViewPlace> {
+        let (row, _) = self.visible_rows()?;
+        let (body_width, _) = self.body_size();
+        let state = self.ivars().state.borrow();
+        let first = state
+            .geometry
+            .visible_data_columns(state.left, body_width)
+            .start;
+        let column = state.view.file_column(first)?.saturating_sub(1);
+        Some(ViewPlace { row, column })
+    }
+
+    /// Shows `place`: its row at the top and its column next to the row
+    /// numbers, or as near as the ends allow.
+    pub fn show_place(&self, place: ViewPlace) {
+        let left = {
+            let state = self.ivars().state.borrow();
+            let start = |native| state.geometry.column_bounds(native).map(|(x, _)| x);
+            state
+                .view
+                .native_column(place.column.saturating_add(1))
+                .and_then(start)
+                .zip(start(1))
+                .map_or(0.0, |(column, first)| column - first)
+        };
+        self.ivars().state.borrow_mut().left = self.clamp_left(left);
+        self.scroll_to_row(place.row);
+    }
+
+    fn clamp_left(&self, left: f64) -> f64 {
+        let (body_width, _) = self.body_size();
+        let state = self.ivars().state.borrow();
+        let numbers = state.geometry.column_bounds(0).map_or(0.0, |(_, w)| w);
+        let max_left = (state.geometry.total_width() - numbers - (body_width - numbers)).max(0.0);
+        left.clamp(0.0, max_left)
+    }
+
     /// Scrolls by `delta` rows, as a wheel or trackpad does; the end of the
     /// file stops it.
     pub fn scroll_by_rows(&self, delta: f64) {
@@ -719,15 +760,10 @@ impl GridView {
     }
 
     fn scroll_columns(&self, delta: f64) {
-        let (body_width, _) = self.body_size();
-        {
-            let mut state = self.ivars().state.borrow_mut();
-            let numbers = state.geometry.column_bounds(0).map_or(0.0, |(_, w)| w);
-            let max_left =
-                (state.geometry.total_width() - numbers - (body_width - numbers)).max(0.0);
-            state.left = (state.left + delta).clamp(0.0, max_left);
-        }
+        let left = self.clamp_left(self.columns_offset() + delta);
+        self.ivars().state.borrow_mut().left = left;
         self.setNeedsDisplay(true);
+        crate::app::grid_scrolled(self.ivars().doc);
     }
 
     fn scrolled(&self) {

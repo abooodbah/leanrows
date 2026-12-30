@@ -29,8 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GWLP_ID,
     GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
     GetWindowRect, HMENU, HWND_TOP, IDC_ARROW, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, RegisterClassExW, SB_ENDSCROLL, SB_HORZ, SB_PAGEDOWN, SB_PAGEUP, SB_VERT,
-    SCROLLINFO, SIF_ALL, SM_CXVSCROLL, SM_CYHSCROLL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    MA_NOACTIVATE, PostMessageW, RegisterClassExW, SB_ENDSCROLL, SB_HORZ, SB_PAGEDOWN, SB_PAGEUP,
+    SB_VERT, SCROLLINFO, SIF_ALL, SM_CXVSCROLL, SM_CYHSCROLL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
@@ -114,6 +114,8 @@ struct Overlay {
     owner: HWND,
     enabled: bool,
     syncing: bool,
+    /// Where the list was scrolled to, down and across.
+    position: (i32, i32),
     /// The list's own window procedure, which gets every message first.
     original: WNDPROC,
     bars: [Bar; 2],
@@ -186,6 +188,7 @@ pub(super) fn install(list: HWND, owner: HWND, enabled: bool) -> Result<(), Shel
         owner,
         enabled,
         syncing: false,
+        position: (0, 0),
         original: None,
         bars: [
             Bar::new(vertical, Axis::Vertical),
@@ -369,6 +372,7 @@ unsafe extern "system" fn list_proc(
                 // SAFETY: As above; `sync` guards against re-entry.
                 if let Some(overlay) = unsafe { pointer.as_mut() } {
                     sync(overlay);
+                    report_move(overlay);
                 }
             }
             result
@@ -435,6 +439,32 @@ fn range_of(list: HWND, axis: Axis) -> ScrollRange {
         max: info.nMax,
         page: info.nPage,
         pos: info.nPos,
+    }
+}
+
+/// How far the list is scrolled across, in pixels.
+#[must_use]
+pub(super) fn horizontal_position(list: HWND) -> i32 {
+    range_of(list, Axis::Horizontal).pos
+}
+
+/// Tells the owner, once its current work is done, that the rows moved.
+fn report_move(overlay: &mut Overlay) {
+    let position = (
+        range_of(overlay.list, Axis::Vertical).pos,
+        range_of(overlay.list, Axis::Horizontal).pos,
+    );
+    if position != overlay.position {
+        overlay.position = position;
+        // SAFETY: The message carries no pointers.
+        let _ = unsafe {
+            PostMessageW(
+                Some(overlay.owner),
+                super::WM_APP_VIEW_MOVED,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
 }
 

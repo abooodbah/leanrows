@@ -87,6 +87,7 @@ fn sorting_event() -> WorkerEvent {
         }),
         reveal_rank: None,
         query_rank: None,
+        resumed: None,
     }
 }
 

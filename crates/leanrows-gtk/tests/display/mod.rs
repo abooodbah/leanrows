@@ -61,6 +61,7 @@ pub fn command_for(binary: &std::ffi::OsStr) -> Command {
         .env_remove("GSK_RENDERER")
         .env_remove("GDK_DEBUG")
         .env("XDG_CONFIG_HOME", scratch_config())
+        .env_remove("LEANROWS_TEST_PLACES_DIR")
         .env_remove("LANGUAGE")
         .env("LC_ALL", "C.UTF-8")
         .env_remove("LC_MESSAGES")
@@ -78,8 +79,18 @@ pub fn run_binary(
     binary: &std::ffi::OsStr,
     arguments: &[&std::ffi::OsStr],
 ) -> Result<Output, String> {
+    run_binary_with(binary, arguments, &[])
+}
+
+/// [`run_binary`] with more environment variables.
+pub fn run_binary_with(
+    binary: &std::ffi::OsStr,
+    arguments: &[&std::ffi::OsStr],
+    variables: &[(&str, &std::ffi::OsStr)],
+) -> Result<Output, String> {
     let child = command_for(binary)
         .args(arguments)
+        .envs(variables.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

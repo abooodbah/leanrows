@@ -16,7 +16,9 @@
 //! package ships, taken before the test build relinks it),
 //! `LEANROWS_GTK_BASE_NAME`, `LEANROWS_GTK_BASE_COMMIT`,
 //! `LEANROWS_GTK_HEAD_COMMIT`, `LEANROWS_GTK_FIXTURES` and
-//! `LEANROWS_GTK_BACKEND`. It needs a display, so it is ignored in the
+//! `LEANROWS_GTK_BACKEND`. `LEANROWS_GTK_FULL_PLACES` names a full store of
+//! remembered places that every launch starts with, and
+//! `LEANROWS_GTK_BENCHMARK_ROUNDS` the rounds. It needs a display, so it is ignored in the
 //! ordinary test run; CI runs it under `xvfb-run` and `dbus-run-session`.
 
 #![cfg(target_os = "linux")]
@@ -31,6 +33,14 @@ use leanrows_gtk::benchmark::{
     Builds, FixtureRuns, Sample, budget_failures, regression_failures, table,
 };
 use leanrows_gtk::budget::{DisplayBackend, RUNS_PER_FIXTURE};
+
+/// Measured launches of each build on each fixture.
+fn rounds() -> usize {
+    std::env::var("LEANROWS_GTK_BENCHMARK_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(RUNS_PER_FIXTURE)
+}
 
 fn variable(name: &str) -> Result<String, String> {
     match std::env::var(name) {
@@ -49,7 +59,20 @@ fn measure(
     columns: u64,
     backend: DisplayBackend,
 ) -> Result<Sample, String> {
-    let output = display::run_binary(binary, &["--measure-test".as_ref(), path.as_os_str()])?;
+    // A full store of remembered places, fresh for each launch: the
+    // measurement scrolls, and the next one must open at the top again.
+    let store = std::env::temp_dir().join(format!("leanrows-benchmark-{}", std::process::id()));
+    if let Some(full) = std::env::var_os("LEANROWS_GTK_FULL_PLACES") {
+        std::fs::create_dir_all(&store)
+            .and_then(|()| std::fs::copy(full, store.join("places.txt")))
+            .map_err(|error| format!("cannot write the store: {error}"))?;
+    }
+    let output = display::run_binary_with(
+        binary,
+        &["--measure-test".as_ref(), path.as_os_str()],
+        &[("LEANROWS_TEST_PLACES_DIR", store.as_os_str())],
+    )?;
+    let _ = std::fs::remove_dir_all(&store);
     if !output.success {
         return Err(format!(
             "{} --measure-test failed\nstdout: {}\nstderr: {}",
@@ -107,7 +130,7 @@ const FIXTURES: [Fixture; 2] = [
 
 /// The base and this build on one fixture: one unmeasured launch of each,
 /// because the first launch on a fixture reads it cold, then
-/// `RUNS_PER_FIXTURE` measured launches of each, taking turns.
+/// [`rounds`] measured launches of each, taking turns.
 fn measure_both(
     base_binary: &std::path::Path,
     head_binary: &std::path::Path,
@@ -130,7 +153,7 @@ fn measure_both(
     launch(head_binary)?;
     let mut base = Vec::new();
     let mut head = Vec::new();
-    for run in 0..RUNS_PER_FIXTURE {
+    for run in 0..rounds() {
         if run % 2 == 0 {
             base.push(launch(base_binary)?);
             head.push(launch(head_binary)?);
@@ -193,8 +216,9 @@ fn the_branch_meets_the_budget_measured_next_to_the_base() -> Result<(), String>
         .collect();
     let text = table(&builds, &fixture_runs, backend);
     let report = format!(
-        "## Linux benchmark ({}, {RUNS_PER_FIXTURE} runs per build and fixture)\n\n{text}\nThe two binaries are {}.\n",
+        "## Linux benchmark ({}, {} runs per build and fixture)\n\n{text}\nThe two binaries are {}.\n",
         backend.as_str(),
+        rounds(),
         if same_binary {
             "identical"
         } else {

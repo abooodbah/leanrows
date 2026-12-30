@@ -61,6 +61,8 @@ pub struct Measurement {
     pub window_visible_us: Option<u64>,
     /// The first frame that drew text from the file.
     pub first_rows_us: Option<u64>,
+    /// The row at the top of that frame.
+    pub first_shown_row: Option<u64>,
     /// The worker reported the index complete.
     pub scan_complete_us: Option<u64>,
     pub footprint_first_paint: Option<u64>,
@@ -105,6 +107,7 @@ impl Measurement {
             ("row_jump_on_screen_us", self.row_jump_on_screen_us),
             ("body_ink_samples", self.body_ink_samples),
             ("nudge_requests", self.nudge_requests),
+            ("first_shown_row", self.first_shown_row),
         ] {
             match value {
                 Some(value) => {

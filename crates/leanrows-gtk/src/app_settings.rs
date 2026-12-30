@@ -431,7 +431,10 @@ impl Shell {
     }
 
     /// The panel, built and placed beside the rows the first time.
-    fn settings_panel(self: &Rc<Self>, chrome: &crate::chrome::Chrome) -> Rc<SettingsPanel> {
+    pub(super) fn settings_panel(
+        self: &Rc<Self>,
+        chrome: &crate::chrome::Chrome,
+    ) -> Rc<SettingsPanel> {
         if let Some(panel) = self.settings.panel.borrow().as_ref() {
             return Rc::clone(panel);
         }
@@ -473,6 +476,7 @@ impl Shell {
         }
         chrome.body.append(&panel.root);
         *self.settings.panel.borrow_mut() = Some(Rc::clone(&panel));
+        self.wire_places(&panel);
         self.wire_update_check(&panel);
         panel
     }

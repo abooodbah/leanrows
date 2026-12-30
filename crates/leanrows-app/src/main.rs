@@ -25,6 +25,7 @@ struct Arguments {
     document_smoke_test: bool,
     sort_smoke_test: bool,
     sheet_smoke_test: bool,
+    places_smoke_test: bool,
     update: UpdateTestOptions,
 }
 
@@ -46,9 +47,11 @@ fn main() {
         document_smoke_test,
         sort_smoke_test,
         sheet_smoke_test,
+        places_smoke_test,
         update,
     } = arguments;
-    let automation = smoke_test || document_smoke_test || sort_smoke_test || sheet_smoke_test;
+    let two_files = sheet_smoke_test || places_smoke_test;
+    let automation = smoke_test || document_smoke_test || sort_smoke_test || two_files;
 
     match run_shell(ShellOptions {
         initial_paths: paths,
@@ -56,6 +59,7 @@ fn main() {
         document_smoke_test,
         sort_smoke_test,
         sheet_smoke_test,
+        places_smoke_test,
         update_test: update,
     }) {
         Ok(outcome) => {
@@ -67,6 +71,7 @@ fn main() {
                     "{{\"schema\":\"leanrows.sheet-smoke\",\"version\":1,\"native_workflow\":true}}"
                 );
             }
+            print_places_receipt(&outcome);
             if sort_smoke_test {
                 if !outcome.sort_smoke_verified {
                     std::process::exit(1);
@@ -133,9 +138,17 @@ fn main() {
     }
 }
 
+/// The places smoke's receipt. A failed one ended in an error before this.
+fn print_places_receipt(outcome: &ShellOutcome) {
+    if let Some(reopened) = outcome.places_smoke_reopened {
+        println!("{{\"schema\":\"leanrows.places-smoke\",\"version\":1,\"reopened\":{reopened}}}");
+    }
+}
+
 /// Files may follow `--` when their names start with `--`. Automation takes
 /// at most one file, the document smoke needs exactly one, and the sheet
-/// smoke exactly two: a workbook, then a file with one sheet.
+/// smoke exactly two: a workbook, then a file with one sheet. The places
+/// smoke takes two files as well.
 fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments, UsageError> {
     let arguments: Vec<OsString> = arguments.into_iter().collect();
     let automation = arguments
@@ -158,6 +171,8 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
             parsed.sort_smoke_test = true;
         } else if argument == "--sheet-smoke" {
             parsed.sheet_smoke_test = true;
+        } else if argument == "--places-smoke" {
+            parsed.places_smoke_test = true;
         } else if let Some(hook) = argument
             .to_str()
             .filter(|text| text.starts_with("--update-check-"))
@@ -185,11 +200,13 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<Argu
         + u8::from(parsed.document_smoke_test)
         + u8::from(parsed.sort_smoke_test)
         + u8::from(parsed.sheet_smoke_test)
+        + u8::from(parsed.places_smoke_test)
         > 1;
+    let two_files = parsed.sheet_smoke_test || parsed.places_smoke_test;
     let missing_document = ((parsed.document_smoke_test || parsed.sort_smoke_test)
         && parsed.paths.len() != 1)
-        || (parsed.sheet_smoke_test && parsed.paths.len() != 2);
-    let too_many_files = automation && !parsed.sheet_smoke_test && parsed.paths.len() > 1;
+        || (two_files && parsed.paths.len() != 2);
+    let too_many_files = automation && !two_files && parsed.paths.len() > 1;
     if conflicting || missing_document || too_many_files {
         return Err(usage);
     }

@@ -127,6 +127,13 @@ jobs:
             cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_tabs -- \
             --ignored --test-threads=1 --nocapture
 
+      - name: Reopening a file where the reader stopped
+        if: success() || failure()
+        run: |
+          timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            cargo +1.97.1 test --release --locked -p leanrows-gtk --test gtk_places -- \
+            --ignored --test-threads=1 --nocapture
+
       - name: Write the large fixtures
         if: success() || failure()
         run: |

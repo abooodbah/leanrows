@@ -6,6 +6,32 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+LeanRows opens a file where you stopped, and reads large CSV files to the end
+in less time.
+
+### Added
+
+- A file opens where you left it: the same top row, the same first column and
+  the same sheet of a workbook, on Windows, Linux and macOS. LeanRows
+  remembers the newest 1,000 files, on this computer only, as numbers and
+  hashes: no file name, no path and no text from the file. A file that grew
+  opens at the old place, and a shorter one at its last row. The view never
+  moves after you have started to scroll, sort or search.
+- "Forget all remembered places" in the settings panel.
+- The settings panel on Windows scrolls when the window is too short for it.
+
+### Changed
+
+- The CSV scanner no longer stops at every separator when it looks for the
+  ends of rows, and it tests eight bytes at a time. On GitHub's Linux runner
+  a CSV file of 10,000,000 rows was indexed in 170 ms (331 ms in 0.11.0), and
+  one of 1,000,000 rows and 64 columns in 214 ms (873 ms). On its Windows
+  runner the first file took 381 ms (576 ms).
+- While a file is indexed, the window hears of the progress at most 30 times a
+  second.
+- On Windows, a tab keeps the first column in view when you switch to another
+  tab and back.
+
 ## [0.11.0] - 2026-12-24
 
 On Linux you can now make columns wider or narrower.

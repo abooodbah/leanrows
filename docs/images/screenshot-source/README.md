@@ -51,6 +51,12 @@ artifact. For the `main` build it also prints both PNGs to the job log as
 base64 between `BEGIN-PNG <name> <sha256>` and `END-PNG <name>`, for
 environments that cannot download artifacts.
 
+The same workflow captures the settings panel and a file opened a second time
+on Windows, Linux and macOS, in the Light and the Dark theme, for the chosen
+ref and the latest release tag, and prints them to the log. On Windows
+`capture.ps1` does it with `-Settings`, `-PanelNotches` (how far to scroll the
+panel) and `-LeaveAtRow`; `.github/scripts/` has the Linux and macOS scripts.
+
 ## Commit
 
 Copy `leanrows-20m-rows.png` to `docs/images/` and `leanrows-app.png` to

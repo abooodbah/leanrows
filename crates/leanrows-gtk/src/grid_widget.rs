@@ -15,6 +15,7 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use leanrows_shell::ImmutableRowCache;
+use leanrows_shell::places::ViewPlace;
 use leanrows_shell::zoom::{DEFAULT_ZOOM, normalize_zoom};
 
 use crate::column_view::ColumnView;
@@ -1047,6 +1048,50 @@ impl GridView {
         };
         self.select_cell(next_row, next_col, true);
         true
+    }
+
+    /// What the viewport shows, in the file's own columns: the top row, and
+    /// the first data column in view. `None` before the grid has a size.
+    #[must_use]
+    pub fn place(&self) -> Option<ViewPlace> {
+        let (row, _) = self.visible_rows()?;
+        let scroll = self
+            .imp()
+            .hadjustment
+            .borrow()
+            .as_ref()
+            .map_or(0.0, gtk4::Adjustment::value);
+        let width = i32_to_nonneg_f32(self.width());
+        let state = self.imp().state.borrow();
+        let first = state.geometry.visible_cols(scroll, width)?.start;
+        let column = state.columns.file_column(first)?.saturating_sub(1);
+        Some(ViewPlace { row, column })
+    }
+
+    /// Shows `place`: its row at the top and its column at the left. The
+    /// row's cell becomes the active one, so the keys go on from there.
+    pub fn show_place(&self, place: ViewPlace) {
+        // The first data column has the row numbers before it.
+        let native = if place.column == 0 {
+            Some(0)
+        } else {
+            self.columns().native_column(place.column.saturating_add(1))
+        };
+        let left = native.and_then(|native| {
+            let state = self.imp().state.borrow();
+            let left = state.geometry.col_bounds(native)?.0;
+            Some((native, f64::from(left)))
+        });
+        self.select_cell(place.row, left.map_or(0, |(native, _)| native), false);
+        let vadj = self.imp().vadjustment.borrow().clone();
+        let hadj = self.imp().hadjustment.borrow().clone();
+        if let Some(vadj) = vadj {
+            #[allow(clippy::cast_precision_loss)]
+            vadj.set_value(place.row as f64);
+        }
+        if let (Some(hadj), Some((_, left))) = (hadj, left) {
+            hadj.set_value(left);
+        }
     }
 
     /// Scrolls so the last row is at the bottom of the viewport. Returns

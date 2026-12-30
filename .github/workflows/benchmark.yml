@@ -114,14 +114,30 @@ jobs:
           Get-Item $fixture | Format-Table Name, Length
           (Get-FileHash $fixture -Algorithm SHA256).Hash
 
+      - name: Write a full store of remembered places
+        shell: bash
+        run: python head/.github/scripts/write_full_places.py "$RUNNER_TEMP/places"
+
+      - name: Time opening and indexing through the document worker
+        shell: bash
+        env:
+          LEANROWS_TEST_PLACES_DIR: ${{ runner.temp }}/places
+        run: |
+          bash head/.github/scripts/build_index_measure.sh base head
+          python head/.github/scripts/compare_index.py '${{ inputs.base || 'main' }}' \
+            base/target/release/examples/index_measure.exe head/target/release/examples/index_measure.exe 15 \
+            "$RUNNER_TEMP/shuffled-10000000.csv"
+
       - name: Measure main and the branch
         shell: pwsh
+        env:
+          LEANROWS_TEST_PLACES_DIR: ${{ runner.temp }}/places
         run: |
           $arguments = @{
             BaseDirectory = './base'
             HeadDirectory = './head'
             FixturePath = (Join-Path $env:RUNNER_TEMP 'shuffled-10000000.csv')
-            StartRuns = 5
+            StartRuns = 15
             OutputPath = (Join-Path $env:RUNNER_TEMP 'comparison.json')
             BaseName = '${{ inputs.base || 'main' }}'
           }

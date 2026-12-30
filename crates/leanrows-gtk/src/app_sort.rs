@@ -17,6 +17,7 @@ use leanrows_shell::choices::{encoding_menu_label, separator_menu_label};
 use leanrows_shell::columns::{HiddenColumns, column_title, hidden_status, hide_refusal};
 use leanrows_shell::document_engine::OpenChoices;
 use leanrows_shell::localization::{english, fill, strings, translate_message};
+use leanrows_shell::places::ResumeGate;
 use leanrows_shell::sort_coordinator::SortCoordinator;
 
 use super::{Shell, TabChrome, TabView, json_strings};
@@ -618,6 +619,7 @@ impl Shell {
             tab.widths = ColumnWidths::default();
             tab.latest = None;
             tab.view = TabView::default();
+            tab.resume = ResumeGate::default();
             tab.chrome = TabChrome::opening(name);
         }
         self.show_active();

@@ -176,6 +176,29 @@ All Windows numbers are from `windows-2022` CI runners. Each benchmark run
 builds main and the branch and measures both on the same runner, so compare
 numbers within one run, not across runs.
 
+Unreleased, remembered places and the faster scanner, medians, builds taking
+turns. Every build had a store of 1,000 places. "Same code" is the branch
+against itself, to show the noise.
+
+| What | main | branch | Same code | Where |
+| --- | --- | --- | --- | --- |
+| 10M-row CSV indexed, Linux | 331.43 ms | 170.29 ms | 185.60, 186.11 ms | [run 52724627396](https://github.com/abooodbah/leanrows/actions/runs/52724627396), noise [run 52720956277](https://github.com/abooodbah/leanrows/actions/runs/52720956277) |
+| 1M rows x 64 columns indexed, Linux | 873.14 ms | 213.91 ms | 231.38, 229.35 ms | same runs |
+| First rows ready in the worker, 10M rows, Linux | 0.55 ms | 0.75 ms | 0.88, 0.89 ms | same runs; the 0.2 ms are the look into the store |
+| First rows on screen, 10M rows, GTK | 42.20 ms | 41.15 ms | 42.50, 41.38 ms | same runs |
+| First rows on screen, 64 columns, GTK | 61.13 ms | 60.99 ms | 59.65, 61.40 ms | same runs; 64.38 and 68.58 ms in [run 52721820506](https://github.com/abooodbah/leanrows/actions/runs/52721820506) |
+| Memory (PSS), 10M rows, GTK | 20.90 MiB | 20.85 MiB | 21.00, 20.98 MiB | same runs |
+| 10M-row CSV indexed, Windows | 576.39 ms | 380.75 ms | 414.46, 415.65 ms | [run 52723486404](https://github.com/abooodbah/leanrows/actions/runs/52723486404), noise [run 52720959503](https://github.com/abooodbah/leanrows/actions/runs/52720959503) |
+| Start to input idle, 10M rows, Windows | 108 ms | 82 ms | see below | same run |
+| Peak working set, 10M rows, Windows | 16.4 MiB | 16.5 MiB | 16.5, 16.5 MiB | same runs |
+| Executable size, Windows | 1,322,496 bytes | 1,395,200 bytes | | same run |
+
+The first version of the faster scanner made start to input idle on Windows
+worse, 141 to 654 ms ([run 52718460438](https://github.com/abooodbah/leanrows/actions/runs/52718460438)):
+it reported progress faster than the window drew it. Reports now keep 33 ms
+between them. The noise run was made before that change, so its idle times
+(531 and 523 ms) are not comparable.
+
 | What | main | branch | Where |
 | --- | --- | --- | --- |
 | Executable size, #29 | 918,528 bytes | 917,504 bytes | [run 41983511717](https://github.com/abooodbah/leanrows/actions/runs/41983511717) |

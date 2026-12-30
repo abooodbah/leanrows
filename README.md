@@ -43,9 +43,9 @@ for macOS (a universal ZIP), attached to the same release. See
 Download the portable ZIP from the
 [latest release](https://github.com/abooodbah/leanrows/releases/latest), extract
 it, and run `leanrows.exe`. Outside that folder, LeanRows writes only its
-theme, zoom, language and update check settings, under `HKCU\Software\LeanRows`, and a scratch folder for
-search results, under `%LOCALAPPDATA%\LeanRows`. Column sorting also keeps
-temporary sort data there.
+theme, zoom, language and update check settings, under `HKCU\Software\LeanRows`, and a folder,
+`%LOCALAPPDATA%\LeanRows`. The folder has scratch data for search and sorting,
+and [where you stopped in each file](#reopening-a-file-where-you-stopped).
 
 ### winget
 
@@ -138,12 +138,14 @@ It is a preview: its tests run in CI under X11 and headless Wayland
 compositors, and the packages are installed and run in clean Ubuntu 24.04,
 Fedora 45 and Arch Linux containers, but it has not been checked on a real
 GNOME or KDE desktop or with the Orca screen reader. It keeps its settings in
-`~/.config/leanrows/settings.ini` and search and sort scratch data in
-`~/.cache/leanrows` (or under `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME`). To
-remove them:
+`~/.config/leanrows/settings.ini`,
+[where you stopped in each file](#reopening-a-file-where-you-stopped) in
+`~/.local/state/leanrows/places.txt`, and search and sort scratch data in
+`~/.cache/leanrows` (or under `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME` and
+`$XDG_CACHE_HOME`). To remove them:
 
 ```sh
-rm -rf ~/.config/leanrows ~/.cache/leanrows
+rm -rf ~/.config/leanrows ~/.local/state/leanrows ~/.cache/leanrows
 ```
 
 ### macOS (preview)
@@ -209,12 +211,14 @@ gh attestation verify LeanRows-v<version>-macos-universal-preview.zip --repo abo
 
 The macOS app never connects to the network: it has no update check. It saves
 its settings with macOS's user defaults (`io.github.abooodbah.LeanRows`) and
-keeps search and sort scratch data in `~/Library/Caches/LeanRows`. To remove
+keeps search and sort scratch data in `~/Library/Caches/LeanRows` and
+[where you stopped in each file](#reopening-a-file-where-you-stopped) in
+`~/Library/Application Support/LeanRows/places.txt`. To remove
 everything, delete `LeanRows.app`, then run:
 
 ```sh
 defaults delete io.github.abooodbah.LeanRows
-rm -rf ~/Library/Caches/LeanRows
+rm -rf ~/Library/Caches/LeanRows ~/Library/Application\ Support/LeanRows
 ```
 
 ### Android (closed test)
@@ -488,6 +492,33 @@ allocator overhead, and the operating-system file cache are separate. Release
 qualification records full process-tree memory independently; see
 [Acceptance and assurance](docs/ACCEPTANCE.md).
 
+## Reopening a file where you stopped
+
+LeanRows opens a file where you left it: the same row at the top, the same
+column at the left, and the same sheet of a workbook. This works after closing
+the tab or the app, and after the app was ended by force up to the last half
+second or so. It is on for every file and needs no setting.
+
+- A place is a row and a column of the file itself. LeanRows does not sort a
+  file again or hide its columns again, and it does not save a sorted view.
+  When the column was hidden, it is shown again and the view starts there.
+- A large file shows its first rows at once, as before. When the place is
+  found within a frame, the first rows are the ones at the place. Otherwise
+  the view moves there once, when the indexing reaches it, and not at all if
+  you have scrolled, chosen a row, sorted or searched.
+- A file that grew opens at the old place. A shorter file opens at its last
+  row. A file edited above the place opens at the same row number.
+- Reload, and choosing a separator, an encoding or a sheet, open at the top,
+  as before. That is the place from then on.
+- The places are in one small text file on this computer. It has numbers and
+  hashes: a hash of the start of the file and of its path, the row, the
+  column, the sheet, and a byte position. It has no file name, no path and no
+  text. It keeps the newest 1,000 files. LeanRows never writes to the files
+  you open.
+- **Forget all remembered places** in the settings panel deletes that file.
+
+[ADR 0008](docs/adr/0008-remembered-places.md) gives the rules.
+
 ## Keyboard and accessibility
 
 - `Ctrl+O` opens the native file picker.
@@ -505,8 +536,8 @@ qualification records full process-tree memory independently; see
   are LeanMark's, from 50% to 300%. Only the rows and their column titles
   zoom; the toolbar and tabs keep their size. The zoom is remembered.
 - `Ctrl+/` or `F1` opens the settings panel, and `Escape` closes it. The
-  panel, as in LeanMark, has the theme, the zoom, the language, the update
-  check, the list of every keyboard shortcut and mouse action, sorting
+  panel, as in LeanMark, has the theme, the zoom, the language, a button that
+  forgets the remembered places, the update check, the list of every keyboard shortcut and mouse action, sorting
   included, and the version of LeanRows that is running. The settings button
   next to Open does the same.
 - Updates in the settings panel has one tick box, "Check for a new version
@@ -627,6 +658,12 @@ In practice LeanRows makes no network connections at all, except the update
 check if you turn it on in Settings. It has no telemetry, account system, or
 network retrieval path, and it refuses remote and UNC file paths.
 
+LeanRows remembers where you stopped in up to 1,000 files, on this computer
+only. It keeps numbers and hashes, not file names, paths or text. A hash does
+not show what was hashed, but someone who has the same file, or who guesses
+its path, can check whether you opened it here. **Forget all remembered
+places** in the settings panel deletes them all.
+
 ## Uninstallation
 
 LeanRows is portable. To remove it, close it and delete the folder you
@@ -635,7 +672,8 @@ as well:
 
 - the theme, zoom, language and update check settings, under
   `HKCU\Software\LeanRows`
-- a scratch folder for search results, under `%LOCALAPPDATA%\LeanRows`
+- a folder with scratch data for search and sorting and the places where you
+  stopped in each file, `%LOCALAPPDATA%\LeanRows`
 
 ```powershell
 Remove-Item -Path 'HKCU:\Software\LeanRows' -Recurse
@@ -650,5 +688,6 @@ If you ran the optional `install.ps1`, uninstall it first, either from
 Installed apps in Windows Settings or with
 `& "$env:LOCALAPPDATA\Programs\LeanRows\uninstall.ps1"`. That removes the
 installed files, the Start menu shortcut, the file associations, and the
-Installed apps entry. It leaves the theme, zoom, language and update check settings and the scratch folder,
+Installed apps entry. It leaves the theme, zoom, language and update check settings and the folder
+with the scratch data and the remembered places,
 which you can then delete with the two commands above.

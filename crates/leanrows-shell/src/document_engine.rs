@@ -13,16 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use leanrows_core::{
-    BudgetError, CancellationGeneration, CancellationToken, CsvDiagnostic, Decoded, DocumentFormat,
-    EngineLimits, FieldProjectionError, FieldProjectionLimits, FileSource, ManagedMemoryBudget,
-    PositionedRead, RecordPreview, SEPARATOR_SAMPLE_BYTES, ScanSession, ScanSessionConfig,
-    ScanSessionError, ScanStepStatus, Separator, SeparatorEvidence, SourceChange,
-    SourceFingerprint, TextEncoding, ViewportError, ViewportFormat, XlsxError, XlsxLimits, XlsxRow,
-    XlsxRowLimits, XlsxScanStatus, XlsxSheetScan, XlsxWorkbook, project_delimited_record,
-    read_viewport,
+    BudgetError, CancellationGeneration, CancellationToken, Checkpoint, CheckpointLookup,
+    CsvDiagnostic, Decoded, DocumentFormat, EngineLimits, FieldProjectionError,
+    FieldProjectionLimits, FileSource, ManagedMemoryBudget, PositionedRead, RecordPreview,
+    SEPARATOR_SAMPLE_BYTES, ScanSession, ScanSessionConfig, ScanSessionError, ScanStepStatus,
+    Separator, SeparatorEvidence, SourceChange, SourceFingerprint, TextEncoding, ViewportError,
+    ViewportFormat, XlsxError, XlsxLimits, XlsxRow, XlsxRowLimits, XlsxScanStatus, XlsxSheetScan,
+    XlsxWorkbook, project_delimited_record, read_viewport,
 };
 
 use crate::columns::HiddenColumns;
+use crate::places::{FileKey, HEAD_BYTES, Hash};
 use crate::platform::{PlatformHooks, portable_platform};
 
 const INDEX_CAPACITY: usize = 4_096;
@@ -31,7 +32,7 @@ const READ_BUFFER_BYTES: usize = 64 * 1_024;
 const READ_BUFFER_BYTES_U64: u64 = 64 * 1_024;
 const CANCELLATION_CHECK_BYTES: usize = 16 * 1_024;
 const MAX_SCAN_STEP_BYTES: usize = 64 * 1_024;
-const MAX_VIEWPORT_ROWS: usize = 128;
+pub(crate) const MAX_VIEWPORT_ROWS: usize = 128;
 const MAX_RECORD_PREVIEW_BYTES: usize = 4 * 1_024;
 const MAX_VIEWPORT_PAYLOAD_BYTES: usize = MAX_VIEWPORT_ROWS * MAX_RECORD_PREVIEW_BYTES;
 const VIEWPORT_SCRATCH_BYTES: usize = 128 * 1_024;
@@ -49,6 +50,8 @@ pub const MAX_PREVIEW_UTF16_UNITS: usize = 1_024;
 const MAX_ROW_NUMBER_UTF16_UNITS: usize = 20;
 const MAX_PATH_STORAGE_BYTES: usize = 64 * 1_024;
 const STRONG_PATH_CHECK_BYTES: u64 = 4 * 1_024 * 1_024;
+/// The bytes on each side of an anchor that its evidence covers.
+const ANCHOR_EVIDENCE_BYTES: usize = 128;
 
 /// Target representation produced by the engine for display cell payloads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -446,12 +449,14 @@ impl DocumentSeparator {
     }
 }
 
-/// Reads at most the first `SEPARATOR_SAMPLE_BYTES` of the snapshot, and
-/// whether they are the whole file.
-fn read_sample(source: &FileSource, size: u64) -> Result<Sample, DocumentEngineError> {
-    let length = usize::try_from(size)
-        .unwrap_or(usize::MAX)
-        .min(SEPARATOR_SAMPLE_BYTES);
+/// Reads at most the first `limit` bytes of the snapshot, and whether they
+/// are the whole file.
+fn read_sample(
+    source: &FileSource,
+    size: u64,
+    limit: usize,
+) -> Result<Sample, DocumentEngineError> {
+    let length = usize::try_from(size).unwrap_or(usize::MAX).min(limit);
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
@@ -516,6 +521,26 @@ pub struct DocumentEngine {
     bytes_since_strong_path_check: u64,
     /// Fields the next viewports leave empty instead of decoding.
     hidden: HiddenColumns,
+    /// What recognises the file when it opens again.
+    key: FileKey,
+    /// A row start from the last time this file was open, while the scan has
+    /// not reached it. Viewports at and after it start from it.
+    anchor: Option<Checkpoint>,
+}
+
+/// The scan's index and, before the scan reaches it, the anchor.
+struct IndexAndAnchor<'a> {
+    index: &'a leanrows_core::AdaptiveRowIndex,
+    anchor: Option<Checkpoint>,
+}
+
+impl CheckpointLookup for IndexAndAnchor<'_> {
+    fn nearest_checkpoint(&self, row: u64) -> Checkpoint {
+        let indexed = self.index.nearest_checkpoint(row);
+        self.anchor
+            .filter(|anchor| anchor.row() <= row && anchor.row() > indexed.row())
+            .unwrap_or(indexed)
+    }
 }
 
 impl DocumentEngine {
@@ -564,7 +589,29 @@ impl DocumentEngine {
         token: &CancellationToken,
         generation: CancellationGeneration,
     ) -> Result<OpenedDocument, DocumentEngineError> {
-        let sheet = choices.sheet;
+        let engine =
+            Self::open_without_rows(path, choices, cell_encoding, platform, token, generation)?;
+        let first_snapshot = engine.snapshot(0, token, generation)?;
+        Ok(OpenedDocument {
+            engine,
+            first_snapshot,
+        })
+    }
+
+    /// Opens a document and reads no rows yet, for a caller that chooses
+    /// which rows to show first.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when path validation, open, sampling
+    /// or initial scan setup fails.
+    pub fn open_without_rows(
+        path: &Path,
+        choices: OpenChoices,
+        cell_encoding: CellEncoding,
+        platform: Arc<dyn PlatformHooks>,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<Self, DocumentEngineError> {
         let kind = infer_format(path)?;
         let path = validate_local_regular_path_with(path, platform.as_ref())?;
         let file = open_source_file(&path).map_err(|source| DocumentEngineError::Io {
@@ -596,54 +643,28 @@ impl DocumentEngine {
                 operation: "capture opened file fingerprint",
                 source,
             })?;
-        let content = match kind {
+        let path_hash = Hash::of(path.as_os_str().as_encoded_bytes()).value();
+        let (content, key) = match kind {
             DocumentKind::Text(format) => {
-                // The encoding and the separator are decided here, on the
-                // document worker, before the scan starts, from one read of
-                // the first bytes. The sample is freed before the scan session
-                // allocates its own read buffer.
-                let needs_sample = choices.encoding.is_none()
-                    || (format == DocumentFormat::Csv && choices.separator.is_none());
-                let sample = if needs_sample {
-                    Some(read_sample(&source, source_snapshot.size())?)
-                } else {
-                    None
-                };
-                let encoding = DocumentEncoding::decide(choices.encoding, sample.as_ref());
-                let separator =
-                    DocumentSeparator::decide(format, choices.separator, sample.as_ref());
-                drop(sample);
-                if token.is_cancelled(generation) {
-                    return Err(DocumentEngineError::Cancelled);
-                }
-                DocumentContent::Text {
-                    #[cfg(test)]
-                    format,
-                    separator,
-                    encoding,
-                    scan: ScanSession::new(
-                        &source,
-                        DocumentSeparator::rules(separator),
-                        ScanSessionConfig::new(
-                            INDEX_CAPACITY,
-                            INITIAL_ROW_STRIDE,
-                            READ_BUFFER_BYTES,
-                            CANCELLATION_CHECK_BYTES,
-                        ),
-                    )?,
-                }
+                let size = source_snapshot.size();
+                open_text(&source, size, format, choices, path_hash)?
             }
             DocumentKind::Xlsx => {
-                DocumentContent::Xlsx(Box::new(open_xlsx(&source, sheet, token, generation)?))
+                let xlsx = open_xlsx(&source, choices.sheet, token, generation)?;
+                let key = FileKey::workbook(package_hash(&xlsx.workbook), path_hash);
+                (DocumentContent::Xlsx(Box::new(xlsx)), key)
             }
         };
+        if token.is_cancelled(generation) {
+            return Err(DocumentEngineError::Cancelled);
+        }
         let viewport_limits = viewport_limits()?;
         let projection_limits = FieldProjectionLimits::new(
             MAX_PROJECTED_FIELDS,
             MAX_DECODED_BYTES_PER_FIELD,
             MAX_DECODED_BYTES_PER_ROW,
         )?;
-        let engine = Self {
+        Ok(Self {
             path,
             source,
             source_snapshot,
@@ -656,12 +677,153 @@ impl DocumentEngine {
             integrity_failed: Cell::new(false),
             bytes_since_strong_path_check: 0,
             hidden: HiddenColumns::NONE,
-        };
-        let first_snapshot = engine.snapshot(0, token, generation)?;
-        Ok(OpenedDocument {
-            engine,
-            first_snapshot,
+            key,
+            anchor: None,
         })
+    }
+
+    /// What recognises this file when it opens again.
+    #[must_use]
+    pub const fn key(&self) -> &FileKey {
+        &self.key
+    }
+
+    /// Shows another sheet of a workbook whose scan has not started. Returns
+    /// whether the workbook offers it.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when the sheet cannot be read.
+    pub fn choose_sheet(&mut self, sheet: usize) -> Result<bool, DocumentEngineError> {
+        let DocumentContent::Xlsx(xlsx) = &mut self.content else {
+            return Ok(false);
+        };
+        if !xlsx.sheets.iter().any(|choice| choice.index == sheet) {
+            return Ok(false);
+        }
+        if xlsx.scan.sheet() != sheet {
+            xlsx.scan =
+                XlsxSheetScan::new(&self.source, &xlsx.workbook, sheet).map_err(map_xlsx_error)?;
+        }
+        Ok(true)
+    }
+
+    /// The nearest row start at or above `row` that needs no scan to find,
+    /// and the evidence that finds it again; `None` without one after the
+    /// first row, for a workbook, or when the file cannot be read.
+    #[must_use]
+    pub fn anchor_for(&self, row: u64) -> Option<(Checkpoint, u64)> {
+        let DocumentContent::Text { scan, .. } = &self.content else {
+            return None;
+        };
+        let anchor = IndexAndAnchor {
+            index: scan.index(),
+            anchor: self.anchor,
+        }
+        .nearest_checkpoint(row);
+        (anchor.row() > 0).then_some(())?;
+        Some((anchor, self.anchor_evidence(anchor)?))
+    }
+
+    /// Lets viewports start at `anchor` until the scan reaches it, when
+    /// `evidence` says that the file still has a row there: the same bytes
+    /// around it and the same separator. A file that only grew does. The
+    /// scan checks the row's number later, in [`Self::check_anchor`].
+    /// Returns whether the anchor is used.
+    pub fn use_anchor(&mut self, anchor: Checkpoint, evidence: u64) -> bool {
+        let known = anchor.row() > 0 && self.anchor_evidence(anchor) == Some(evidence);
+        self.anchor = known.then_some(anchor);
+        known
+    }
+
+    /// Whether rows from `row` on can be read without scanning up to them:
+    /// the scan passed `row`, or an anchor is at or above it.
+    #[must_use]
+    pub fn reaches(&self, row: u64) -> bool {
+        let progress = self.progress();
+        progress.is_complete()
+            || progress.row_count() > row
+            || self.anchor.is_some_and(|anchor| anchor.row() <= row)
+    }
+
+    /// Whether the document holds a row start its own scan has not reached.
+    #[must_use]
+    pub const fn has_anchor(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// Once the scan has passed the anchor, checks it against the scan and
+    /// lets it go. Returns false when the scan found the row elsewhere, so
+    /// rows shown from the anchor carry wrong numbers and must be read again.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when the row cannot be read.
+    pub fn check_anchor(
+        &mut self,
+        token: &CancellationToken,
+        generation: CancellationGeneration,
+    ) -> Result<bool, DocumentEngineError> {
+        let Some(anchor) = self.anchor else {
+            return Ok(true);
+        };
+        let DocumentContent::Text {
+            separator, scan, ..
+        } = &self.content
+        else {
+            return Ok(true);
+        };
+        if scan.record_count() <= anchor.row() {
+            if scan.is_complete() {
+                self.anchor = None;
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        let viewport = read_viewport(
+            &self.source,
+            DocumentSeparator::rules(*separator),
+            scan.index(),
+            anchor.row(),
+            self.viewport_limits,
+            token,
+            generation,
+        )
+        .map_err(map_viewport_error)?;
+        self.anchor = None;
+        Ok(viewport
+            .records()
+            .first()
+            .is_some_and(|record| record.span().start() == anchor.offset()))
+    }
+
+    fn anchor_evidence(&self, anchor: Checkpoint) -> Option<u64> {
+        let DocumentContent::Text { separator, .. } = &self.content else {
+            return None;
+        };
+        let size = self.source_snapshot.size();
+        if anchor.offset() == 0 || anchor.offset() >= size {
+            return None;
+        }
+        let reach = u64::try_from(ANCHOR_EVIDENCE_BYTES).ok()?;
+        let start = anchor.offset().saturating_sub(reach);
+        let end = anchor.offset().saturating_add(reach).min(size);
+        let mut around = [0_u8; 2 * ANCHOR_EVIDENCE_BYTES];
+        let around = around.get_mut(..usize::try_from(end - start).ok()?)?;
+        let mut filled = 0;
+        while filled < around.len() {
+            let offset = start + u64::try_from(filled).ok()?;
+            match self.source.read_at(offset, &mut around[filled..]) {
+                Ok(count) if count > 0 => filled += count,
+                _ => return None,
+            }
+        }
+        let separator = separator.map_or(0, |separator| separator.separator.dialect().delimiter());
+        Some(
+            Hash::of(&[separator])
+                .with_number(anchor.row())
+                .with_number(anchor.offset())
+                .with(around)
+                .value(),
+        )
     }
 
     #[cfg(test)]
@@ -847,7 +1009,10 @@ impl DocumentEngine {
         let viewport = match read_viewport(
             &self.source,
             rules,
-            scan.index(),
+            &IndexAndAnchor {
+                index: scan.index(),
+                anchor: self.anchor,
+            },
             first_row,
             self.viewport_limits,
             token,
@@ -1476,7 +1641,6 @@ impl UiRowSnapshot {
         self.hidden
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn reached_eof(&self) -> bool {
         self.reached_eof
@@ -1954,6 +2118,63 @@ fn build_xlsx_row(
         display_truncated,
         escaped_non_utf8,
     })
+}
+
+/// Decides how a text file is read, from one read of its first bytes, on the
+/// document worker and before the scan starts. The sample is freed before the
+/// scan session allocates its own read buffer.
+fn open_text(
+    source: &FileSource,
+    size: u64,
+    format: DocumentFormat,
+    choices: OpenChoices,
+    path_hash: u64,
+) -> Result<(DocumentContent, FileKey), DocumentEngineError> {
+    let decides = choices.encoding.is_none()
+        || (format == DocumentFormat::Csv && choices.separator.is_none());
+    // With nothing to decide, only the file's key needs its first bytes.
+    let limit = if decides {
+        SEPARATOR_SAMPLE_BYTES
+    } else {
+        HEAD_BYTES
+    };
+    let sample = read_sample(source, size, limit)?;
+    let key = FileKey::text(&sample.bytes, path_hash);
+    let sample = decides.then_some(sample);
+    let encoding = DocumentEncoding::decide(choices.encoding, sample.as_ref());
+    let separator = DocumentSeparator::decide(format, choices.separator, sample.as_ref());
+    drop(sample);
+    let scan = ScanSession::new(
+        source,
+        DocumentSeparator::rules(separator),
+        ScanSessionConfig::new(
+            INDEX_CAPACITY,
+            INITIAL_ROW_STRIDE,
+            READ_BUFFER_BYTES,
+            CANCELLATION_CHECK_BYTES,
+        ),
+    )?;
+    let content = DocumentContent::Text {
+        #[cfg(test)]
+        format,
+        separator,
+        encoding,
+        scan,
+    };
+    Ok((content, key))
+}
+
+/// What a workbook holds, from its ZIP directory: the name, checksum and
+/// size of each part.
+fn package_hash(workbook: &XlsxWorkbook) -> u64 {
+    workbook
+        .parts()
+        .fold(Hash::default(), |hash, (name, crc32, bytes)| {
+            hash.with(name.as_bytes())
+                .with_number(u64::from(crc32))
+                .with_number(bytes)
+        })
+        .value()
 }
 
 fn open_xlsx(

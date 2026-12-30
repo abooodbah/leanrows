@@ -43,6 +43,14 @@ impl ZipEntry {
         &self.name
     }
 
+    pub(crate) const fn crc32(&self) -> u32 {
+        self.crc32
+    }
+
+    pub(crate) const fn uncompressed_bytes(&self) -> u64 {
+        self.uncompressed
+    }
+
     pub(crate) const fn compressed_bytes(&self) -> u64 {
         self.compressed
     }
@@ -103,6 +111,10 @@ fn zeroed(length: usize) -> Result<Vec<u8>, XlsxError> {
 }
 
 impl ZipDirectory {
+    pub(crate) fn entries(&self) -> &[ZipEntry] {
+        &self.entries
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the end record and central directory are checked in file order"

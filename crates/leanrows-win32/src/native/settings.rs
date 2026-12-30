@@ -7,13 +7,15 @@
 //! their commands, notifications and colour requests to the main window, which
 //! paints them with the shared theme.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    DrawTextW, EndPaint, FillRect, HDC, HGDIOBJ, PAINTSTRUCT, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    BeginPaint, DC_BRUSH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, DrawTextW, EndPaint, FillRect, GetStockObject, HBRUSH, HDC, HGDIOBJ,
+    MapWindowPoints, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow,
+    SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, HIMAGELIST,
@@ -22,12 +24,14 @@ use windows::Win32::UI::Controls::{
     LVM_INSERTITEMW, LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETIMAGELIST, LVM_SETITEMW,
     LVS_NOCOLUMNHEADER, LVS_REPORT, LVS_SINGLESEL, LVSIL_SMALL, NMLVCUSTOMDRAW, WC_LISTVIEWW,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW,
-    GetClientRect, GetParent, IDC_ARROW, LoadCursorW, RegisterClassExW, SendMessageW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_NOTIFY, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP,
-    WS_TABSTOP, WS_VISIBLE,
+    GetClientRect, GetParent, GetWindowRect, IDC_ARROW, LoadCursorW, RegisterClassExW,
+    SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NOTIFY, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -49,8 +53,57 @@ pub(super) const ID_SETTINGS_LANGUAGE_LAST: u16 = 170;
 /// "Check for a new version once a day". 171 and 172 are the update
 /// notice's buttons.
 pub(super) const ID_SETTINGS_UPDATE_CHECK: u16 = 173;
+/// "Forget all remembered places".
+pub(super) const ID_SETTINGS_FORGET_PLACES: u16 = 174;
 /// Item data marking a group heading in the shortcut list.
 const HEADING: isize = 1;
+/// The shortcut list's least height, in lines of 24 DIP.
+const SHORTEST_LIST_LINES: i32 = 10;
+
+/// How far the panel is scrolled, and the heights it scrolls between. The
+/// panel scrolls when the window is too short for every group.
+#[derive(Default)]
+pub(super) struct PanelScroll {
+    offset: Cell<i32>,
+    content: Cell<i32>,
+    height: Cell<i32>,
+}
+
+impl PanelScroll {
+    pub(super) fn after_wheel(&self, delta: i32) -> i32 {
+        // Half the panel for one notch.
+        self.offset.get().saturating_sub(
+            self.height
+                .get()
+                .saturating_mul(delta)
+                .checked_div(240)
+                .unwrap_or(0),
+        )
+    }
+
+    /// The offset that puts the middle of the thumb at `y`.
+    pub(super) fn at_thumb(&self, y: i32) -> i32 {
+        let height = self.height.get().max(1);
+        let middle = i64::from(y) * i64::from(self.content.get()) / i64::from(height);
+        i32::try_from(middle)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(height / 2)
+    }
+
+    fn limit(&self) -> i32 {
+        self.content.get().saturating_sub(self.height.get()).max(0)
+    }
+
+    /// The thumb's top and height in the panel, when there is more to see.
+    fn thumb(&self) -> Option<(i32, i32)> {
+        let (content, height) = (i64::from(self.content.get()), i64::from(self.height.get()));
+        if content <= height || height <= 0 {
+            return None;
+        }
+        let part = |value: i64| i32::try_from(value * height / content).unwrap_or_default();
+        Some((part(i64::from(self.offset.get())), part(height)))
+    }
+}
 
 /// Every child of the panel. All handles are null until `create` runs.
 #[derive(Default)]
@@ -69,17 +122,21 @@ pub(super) struct SettingsHandles {
     pub(super) languages: [HWND; 5],
     pub(super) shortcuts_label: HWND,
     pub(super) shortcuts: HWND,
+    pub(super) places_label: HWND,
+    pub(super) places_note: HWND,
+    pub(super) places_forget: HWND,
     /// The update check's group; null in a Store install, which has none.
     pub(super) updates_label: HWND,
     pub(super) update_check: HWND,
     pub(super) update_note: HWND,
     /// "`LeanRows` X.Y.Z", in every install.
     pub(super) version: HWND,
+    pub(super) scroll: PanelScroll,
 }
 
 impl SettingsHandles {
     /// The panel's static labels, painted on the panel's surface.
-    pub(super) fn labels(&self) -> [HWND; 9] {
+    pub(super) fn labels(&self) -> [HWND; 11] {
         [
             self.title,
             self.theme_label,
@@ -87,6 +144,8 @@ impl SettingsHandles {
             self.zoom_value,
             self.language_label,
             self.shortcuts_label,
+            self.places_label,
+            self.places_note,
             self.updates_label,
             self.update_note,
             self.version,
@@ -94,8 +153,14 @@ impl SettingsHandles {
     }
 
     /// The panel's push buttons, owner-drawn like the toolbar's.
-    pub(super) fn buttons(&self) -> [HWND; 4] {
-        [self.close, self.zoom_out, self.zoom_in, self.zoom_reset]
+    pub(super) fn buttons(&self) -> [HWND; 5] {
+        [
+            self.close,
+            self.zoom_out,
+            self.zoom_in,
+            self.zoom_reset,
+            self.places_forget,
+        ]
     }
 
     /// The radio button for `mode`.
@@ -131,7 +196,7 @@ impl SettingsHandles {
     }
 
     /// The controls Tab moves through while the panel is open, in order.
-    pub(super) fn focus_order(&self, chosen: ThemeMode, language: LanguageSetting) -> [HWND; 8] {
+    pub(super) fn focus_order(&self, chosen: ThemeMode, language: LanguageSetting) -> [HWND; 9] {
         [
             self.close,
             self.theme_choice(chosen),
@@ -139,6 +204,7 @@ impl SettingsHandles {
             self.zoom_in,
             self.zoom_reset,
             self.language_choice(language),
+            self.places_forget,
             self.update_check,
             self.shortcuts,
         ]
@@ -221,6 +287,9 @@ pub(super) fn create(
     for (index, slot) in languages.iter_mut().enumerate() {
         *slot = radio(instance, panel, ID_SETTINGS_LANGUAGE_FIRST, index)?;
     }
+    let places_label = label(w!(""))?;
+    let places_note = label(w!(""))?;
+    let places_forget = button(w!(""), ID_SETTINGS_FORGET_PLACES)?;
     let shortcuts_label = label(w!(""))?;
     let shortcuts = child(
         instance,
@@ -268,10 +337,14 @@ pub(super) fn create(
         languages,
         shortcuts_label,
         shortcuts,
+        places_label,
+        places_note,
+        places_forget,
         updates_label,
         update_check,
         update_note,
         version,
+        scroll: PanelScroll::default(),
     };
     insert_columns(shortcuts)?;
     relabel(&handles)?;
@@ -306,6 +379,9 @@ pub(super) fn relabel(handles: &SettingsHandles) -> Result<(), ()> {
     for (choice, setting) in handles.languages.iter().zip(LanguageSetting::ALL) {
         set(*choice, &setting.label_in(crate::localization::current()))?;
     }
+    set(handles.places_label, text.settings_places)?;
+    set(handles.places_note, text.settings_places_note)?;
+    set(handles.places_forget, text.settings_places_forget)?;
     set(handles.shortcuts_label, text.settings_shortcuts)?;
     set(handles.shortcuts, text.settings_shortcut_list)?;
     if !handles.update_check.0.is_null() {
@@ -506,7 +582,7 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
     let left = side;
     let right = bounds.width.saturating_sub(side).max(left);
     let width = right.saturating_sub(left);
-    let mut y = m.space_4;
+    let mut y = m.space_4.saturating_sub(handles.scroll.offset.get());
     let place = |handle: HWND, x: i32, y: i32, w: i32, h: i32| {
         // SAFETY: Every handle is a live child of the panel.
         unsafe {
@@ -585,6 +661,20 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
     let language_rows = i32::try_from(handles.languages.len().div_ceil(2)).unwrap_or(2);
     y = y.saturating_add(choice_height.saturating_mul(language_rows));
     y = y.saturating_add(m.space_4.saturating_add(m.space_1));
+    place(handles.places_label, left, y, width, label_height);
+    y = y.saturating_add(label_height).saturating_add(m.space_2);
+    let note_height = text_height(
+        handles.places_note,
+        theme.fonts.caption(),
+        width,
+        label_height,
+    );
+    place(handles.places_note, left, y, width, note_height);
+    y = y.saturating_add(note_height).saturating_add(m.space_2);
+    place(handles.places_forget, left, y, width, button);
+    y = y
+        .saturating_add(button)
+        .saturating_add(m.space_4.saturating_add(m.space_1));
     if !handles.update_check.0.is_null() {
         place(handles.updates_label, left, y, width, label_height);
         y = y.saturating_add(label_height).saturating_add(m.space_2);
@@ -612,11 +702,17 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
     }
     place(handles.shortcuts_label, left, y, width, label_height);
     y = y.saturating_add(label_height).saturating_add(m.space_1);
-    // The version line sits at the foot of the panel.
-    let version_top = bounds
+    // The version line sits at the foot of the panel, or below a list of a
+    // usable height when the panel is too short and scrolls.
+    let foot = bounds
         .height
         .saturating_sub(m.space_4)
         .saturating_sub(label_height);
+    let list_end = y
+        .saturating_add(m.space_6.saturating_mul(SHORTEST_LIST_LINES))
+        .saturating_add(m.space_2);
+    let scroll = &handles.scroll;
+    let version_top = foot.saturating_sub(scroll.offset.get()).max(list_end);
     place(handles.version, left, version_top, width, label_height);
     let list_height = version_top.saturating_sub(y).saturating_sub(m.space_2);
     place(handles.shortcuts, left, y, width, list_height);
@@ -633,6 +729,13 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
         }
     }
     fit_rows(handles.shortcuts, theme);
+    scroll.height.set(bounds.height);
+    scroll.content.set(
+        version_top
+            .saturating_add(label_height)
+            .saturating_add(m.space_4)
+            .saturating_add(scroll.offset.get()),
+    );
     // SAFETY: The list colour message carries a COLORREF value only.
     unsafe {
         SendMessageW(
@@ -643,6 +746,72 @@ pub(super) fn layout(handles: &SettingsHandles, bounds: UiRect, theme: &ThemeRes
                 isize::try_from(theme.palette.surface.colorref().0).unwrap_or_default(),
             )),
         );
+    }
+}
+
+/// Scrolls the panel to `offset`, or as near as its ends allow.
+pub(super) fn scroll_to(handles: &SettingsHandles, offset: i32, theme: &ThemeResources) {
+    let offset = offset.clamp(0, handles.scroll.limit());
+    if handles.panel.0.is_null() || offset == handles.scroll.offset.get() {
+        return;
+    }
+    handles.scroll.offset.set(offset);
+    let mut client = RECT::default();
+    // SAFETY: The panel is live; the rectangle is writable.
+    let _ = unsafe { GetClientRect(handles.panel, &raw mut client) };
+    layout(
+        handles,
+        UiRect {
+            x: 0,
+            y: 0,
+            width: client.right,
+            height: client.bottom,
+        },
+        theme,
+    );
+    // SAFETY: The panel repaints its surface and its children with it.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(handles.panel),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        )
+    };
+}
+
+/// Scrolls the panel so `control`, which has the keyboard now, is in view.
+/// Controls outside the panel are left alone.
+pub(super) fn reveal(handles: &SettingsHandles, control: HWND, theme: &ThemeResources) {
+    let mut place = RECT::default();
+    // SAFETY: Both windows are live; the calls only read them.
+    let inside = unsafe {
+        GetParent(control).is_ok_and(|parent| parent == handles.panel)
+            && GetWindowRect(control, &raw mut place).is_ok()
+    };
+    if handles.panel.0.is_null() || !inside {
+        return;
+    }
+    let mut corners = [
+        POINT {
+            x: place.left,
+            y: place.top,
+        },
+        POINT {
+            x: place.right,
+            y: place.bottom,
+        },
+    ];
+    // SAFETY: Maps two points from the screen to the live panel.
+    unsafe { MapWindowPoints(None, Some(handles.panel), &mut corners) };
+    let [top, bottom] = corners.map(|corner| corner.y);
+    let (offset, height) = (handles.scroll.offset.get(), handles.scroll.height.get());
+    let room = theme.metrics.space_4;
+    let below = bottom.saturating_add(room).saturating_sub(height);
+    if top < room {
+        scroll_to(handles, offset.saturating_add(top - room), theme);
+    } else if below > 0 {
+        scroll_to(handles, offset.saturating_add(below), theme);
     }
 }
 
@@ -969,6 +1138,37 @@ fn fill(device: HDC, rect: RECT, brush: windows::Win32::Graphics::Gdi::HBRUSH) {
 
 /// Paints the panel's surface and its left border, and hands its controls'
 /// messages to the main window, which owns the theme.
+/// Scrolls the panel to where the mouse holds its bar.
+fn drag_bar(panel: HWND, message: u32, lparam: LPARAM) {
+    let word = |value: isize| {
+        let word = u16::try_from(value & 0xffff).unwrap_or_default();
+        i32::from(i16::from_le_bytes(word.to_le_bytes()))
+    };
+    let (x, y) = (word(lparam.0), word(lparam.0 >> 16));
+    if message == WM_LBUTTONUP {
+        // SAFETY: Releases the capture this thread took below, if any.
+        let _ = unsafe { ReleaseCapture() };
+        return;
+    }
+    if message == WM_LBUTTONDOWN {
+        let mut client = RECT::default();
+        // SAFETY: The panel is live; the rectangle is writable.
+        unsafe {
+            let _ = GetClientRect(panel, &raw mut client);
+            let strip = 16 * i32::try_from(GetDpiForWindow(panel)).unwrap_or(96) / 96;
+            if x < client.right - strip {
+                return;
+            }
+            SetCapture(panel);
+        }
+    }
+    // SAFETY: Reads this thread's capture and the panel's live parent.
+    let (held, parent) = unsafe { (GetCapture() == panel, GetParent(panel).unwrap_or_default()) };
+    if held {
+        super::scroll_settings(parent, |scroll| scroll.at_thumb(y));
+    }
+}
+
 unsafe extern "system" fn panel_proc(
     panel: HWND,
     message: u32,
@@ -1003,13 +1203,35 @@ unsafe extern "system" fn panel_proc(
             }
             LRESULT(0)
         }
+        // A control hands on the wheel it does not use.
+        WM_MOUSEWHEEL => {
+            // SAFETY: The panel's parent is the live main window.
+            let parent = unsafe { GetParent(panel) }.unwrap_or_default();
+            let delta = i32::from(i16::from_le_bytes(
+                u16::try_from((wparam.0 >> 16) & 0xffff)
+                    .unwrap_or_default()
+                    .to_le_bytes(),
+            ));
+            super::scroll_settings(parent, |scroll| scroll.after_wheel(delta));
+            LRESULT(0)
+        }
+        // The bar at the right edge follows the mouse while it is held.
+        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+            drag_bar(panel, message, lparam);
+            LRESULT(0)
+        }
         // SAFETY: Default processing for every other message.
         _ => unsafe { DefWindowProcW(panel, message, wparam, lparam) },
     }
 }
 
 /// Fills the panel with the surface colour and draws its left border.
-pub(super) fn paint_surface(theme: &ThemeResources, panel: HWND, device: HDC) -> bool {
+pub(super) fn paint_surface(
+    handles: &SettingsHandles,
+    theme: &ThemeResources,
+    panel: HWND,
+    device: HDC,
+) -> bool {
     let mut client = RECT::default();
     // SAFETY: The panel is live and RECT is writable.
     if unsafe { GetClientRect(panel, &raw mut client) }.is_err() {
@@ -1023,5 +1245,20 @@ pub(super) fn paint_surface(theme: &ThemeResources, panel: HWND, device: HDC) ->
         ..client
     };
     fill(device, border, theme.brushes.border());
+    if let Some((top, height)) = handles.scroll.thumb() {
+        let m = theme.metrics;
+        let right = client.right.saturating_sub(m.space_1);
+        let bar = RECT {
+            left: right.saturating_sub(m.space_1),
+            top,
+            right,
+            bottom: top.saturating_add(height),
+        };
+        // SAFETY: The stock DC brush is always valid; the DC is this paint's.
+        unsafe {
+            SetDCBrushColor(device, theme.palette.text_disabled.colorref());
+            FillRect(device, &raw const bar, HBRUSH(GetStockObject(DC_BRUSH).0));
+        }
+    }
     true
 }

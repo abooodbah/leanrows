@@ -18,8 +18,8 @@ param(
 # Measures main and a branch the same way on one machine: executable size,
 # start time, working set with a large file open, and, when asked, a
 # whole-file sort through the core engine and through the app's worker.
-# Runs alternate between the two builds so that drift on the runner falls on
-# both alike.
+# Runs alternate between the two builds, and every round turns their order
+# round, so that drift on the runner falls on both alike.
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -184,7 +184,9 @@ foreach ($build in $builds) {
 }
 
 for ($run = 0; $run -lt $StartRuns; $run++) {
-    foreach ($build in $builds) {
+    # The base goes first in odd rounds, the branch in even ones.
+    $order = if ($run % 2 -eq 0) { $builds } else { $builds[1], $builds[0] }
+    foreach ($build in $order) {
         $results[$build.name].cold.Add((Measure-Start -Build $build))
         $results[$build.name].open.Add((Measure-Start -Build $build -Document $fixture))
     }
