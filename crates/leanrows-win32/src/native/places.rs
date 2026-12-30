@@ -14,8 +14,10 @@ use windows::Win32::UI::Controls::LVM_SCROLL;
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TabPlace {
     gate: ResumeGate,
-    /// Where the window itself moved the rows, until it hears of the move.
-    placed: Option<ViewPlace>,
+    /// The last view the worker knows: where the window itself moved the
+    /// rows, or what it last heard. The same view again is no move, so one
+    /// that was forgotten is not saved again.
+    known: Option<ViewPlace>,
 }
 
 /// The store this launch uses: the reader's own for an ordinary window, and
@@ -107,7 +109,7 @@ fn view(state: &WindowState) -> Option<ViewPlace> {
 
 /// Marks the place shown now as the window's own move, not the reader's.
 pub(super) fn moved_by_window(state: &mut WindowState) {
-    state.place.placed = view(state);
+    state.place.known = view(state);
 }
 
 /// Tells the active tab's worker what the rows show, after they moved. A
@@ -116,9 +118,10 @@ pub(super) fn note_view(state: &mut WindowState) {
     let Some(view) = view(state) else {
         return;
     };
-    if state.place.placed.take() == Some(view) || is_sorted(state) {
+    if state.place.known == Some(view) || is_sorted(state) {
         return;
     }
+    state.place.known = Some(view);
     if view != ViewPlace::default() {
         state.place.gate.reader_moved();
     }
