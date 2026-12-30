@@ -505,9 +505,7 @@ impl CsvBoundaryScanner {
 
             let mut run = 1;
             match self.state {
-                // Only a quote can change anything inside a quoted field, and
-                // only a delimiter or a line end inside an unquoted one: step
-                // over the bytes before it at once, up to the next check.
+                // Only a quote can change anything inside a quoted field.
                 CsvState::Quoted if byte != self.dialect.quote => {
                     let quote = self.dialect.quote;
                     run = plain_run(position.rest(chunk), quote, quote, quote);
@@ -519,8 +517,19 @@ impl CsvBoundaryScanner {
                     self.consume(1, position)?;
                     return Ok(self.complete_record(record_end));
                 }
-                CsvState::Unquoted if byte != self.dialect.delimiter => {
-                    run = plain_run(position.rest(chunk), self.dialect.delimiter, b'\r', b'\n');
+                // Outside quotes the bytes before the next quote or line end
+                // are fields and their delimiters. Step over them at once, up
+                // to the next check: only the last of them says whether the
+                // next byte starts a field.
+                _ if byte != self.dialect.quote => {
+                    let rest = position.rest(chunk);
+                    run = plain_run(rest, self.dialect.quote, b'\r', b'\n');
+                    let last = rest.get(run.wrapping_sub(1)).copied().unwrap_or(byte);
+                    self.state = if last == self.dialect.delimiter {
+                        CsvState::FieldStart
+                    } else {
+                        CsvState::Unquoted
+                    };
                 }
                 state => self.state = csv_state_after!(state, byte, self.dialect),
             }
@@ -658,11 +667,33 @@ enum ScanStep {
     End(ScanStatus),
 }
 
-/// How many bytes at the start of `rest` are none of the three.
+/// How many bytes at the start of `rest` are none of the three. It tests
+/// eight bytes at a time.
 fn plain_run(rest: &[u8], first: u8, second: u8, third: u8) -> usize {
-    rest.iter()
+    let (words, tail) = rest.as_chunks::<8>();
+    let [one, two, three] = [first, second, third].map(|byte| u64::from_ne_bytes([byte; 8]));
+    let mut run = 0;
+    for word in words {
+        let word = u64::from_le_bytes(*word);
+        let found = zero_bytes(word ^ one) | zero_bytes(word ^ two) | zero_bytes(word ^ three);
+        if found != 0 {
+            // The lowest mark is exact, and the lowest byte comes first.
+            return run + (found.trailing_zeros() / 8) as usize;
+        }
+        run += 8;
+    }
+    run + tail
+        .iter()
         .position(|byte| *byte == first || *byte == second || *byte == third)
-        .unwrap_or(rest.len())
+        .unwrap_or(tail.len())
+}
+
+/// A word whose top bit is set in each zero byte of `word`. A byte above a
+/// zero byte can be marked too; the lowest mark is always a zero byte.
+const fn zero_bytes(word: u64) -> u64 {
+    const LOW: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    word.wrapping_sub(LOW) & !word & HIGH
 }
 
 /// Moves a scanner's offset past `bytes`, or to the last offset when they
