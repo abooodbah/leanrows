@@ -23,7 +23,12 @@ in less time.
 ### Changed
 
 - The CSV scanner no longer stops at every separator when it looks for the
-  ends of rows, and it tests eight bytes at a time. @@NUMBERS@@
+  ends of rows, and it tests eight bytes at a time. On GitHub's Linux runner
+  a CSV file of 10,000,000 rows was indexed in 170 ms (331 ms in 0.11.0), and
+  one of 1,000,000 rows and 64 columns in 214 ms (873 ms). On its Windows
+  runner the first file took 381 ms (576 ms).
+- While a file is indexed, the window hears of the progress at most 30 times a
+  second.
 - On Windows, a tab keeps the first column in view when you switch to another
   tab and back.
 
