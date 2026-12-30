@@ -6,8 +6,18 @@ name: Screenshots
 # uploaded as an artifact, and for the main build also printed to the job log
 # as base64 with their SHA-256. See docs/images/screenshot-source/README.md.
 
+#
+# The interface jobs capture the settings and a file opened a second time, in
+# light and dark, on Windows, Linux and macOS: for `ref`, and for the latest
+# release to compare with.
+
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref to capture"
+        type: string
+        default: main
   push:
     branches-ignore:
       - main
@@ -32,7 +42,7 @@ jobs:
       matrix:
         # main is what the images show; the latest release is measured the
         # same way so that the figures can be compared with it.
-        ref: [main, v0.11.0]
+        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
 
     steps:
       - name: Check out the capture scripts
@@ -100,7 +110,7 @@ jobs:
           retention-days: 30
 
       - name: Print the captures as base64
-        if: ${{ matrix.ref == 'main' }}
+        if: ${{ matrix.ref != 'v0.11.0' }}
         shell: pwsh
         run: |
           foreach ($name in 'leanrows-20m-rows.png', 'leanrows-app.png') {
@@ -113,3 +123,149 @@ jobs:
             }
             "END-PNG $name"
           }
+
+  interface-windows:
+    name: Settings and a reopened file on Windows (${{ matrix.ref }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+
+    steps:
+      - name: Check out the capture scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out the app source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Build the release application
+        working-directory: app
+        run: cargo +1.97.1 build --release --locked -p leanrows-app
+
+      - name: Capture the settings panel and a file opened a second time
+        shell: pwsh
+        run: |
+          ./docs/images/screenshot-source/set-resolution.ps1
+          python .github/scripts/write_rows.py rows.csv
+          $capture = @{ BinaryPath = './app/target/release/leanrows.exe'; Files = './rows.csv'; Width = 974; Height = 678 }
+          foreach ($theme in 'light', 'dark') {
+            ./docs/images/screenshot-source/capture.ps1 @capture -Theme $theme -Settings `
+              -OutputPng "./screenshots/windows-settings-$theme.png"
+            ./docs/images/screenshot-source/capture.ps1 @capture -Theme $theme -Settings -PanelNotches 20 `
+              -OutputPng "./screenshots/windows-settings-end-$theme.png"
+            ./docs/images/screenshot-source/capture.ps1 @capture -Theme $theme -LeaveAtRow 40000 `
+              -OutputPng "./screenshots/windows-reopened-$theme.png"
+          }
+
+      - name: Upload the captures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interface-windows-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print the captures as base64
+        shell: bash
+        run: .github/scripts/print_pngs.sh screenshots
+
+  interface-linux:
+    name: Settings and a reopened file on Linux (${{ matrix.ref }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+
+    steps:
+      - name: Check out the capture scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out the app source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Install GTK 4, Xvfb and the capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-x11 \
+            librsvg2-common xdotool imagemagick fonts-dejavu-core
+
+      - name: Build the release application
+        working-directory: app
+        run: cargo +1.97.1 build --release --locked -p leanrows-gtk
+
+      - name: Capture the settings panel and a file opened a second time
+        run: |
+          python3 .github/scripts/write_rows.py rows.csv
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            .github/scripts/capture_linux.sh app/target/release/leanrows-gtk rows.csv screenshots
+
+      - name: Upload the captures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interface-linux-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print the captures as base64
+        shell: bash
+        run: .github/scripts/print_pngs.sh screenshots
+
+  interface-macos:
+    name: Settings and a reopened file on macOS (${{ matrix.ref }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+
+    steps:
+      - name: Check out the capture scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out the app source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Build the release application
+        working-directory: app
+        run: cargo +1.97.1 build --release --locked -p leanrows-macos
+
+      - name: Capture the settings window and a file opened a second time
+        run: |
+          python3 .github/scripts/write_rows.py rows.csv
+          .github/scripts/capture_macos_settings.sh app/target/release/leanrows-macos rows.csv screenshots
+
+      - name: Upload the captures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interface-macos-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print the captures as base64
+        shell: bash
+        run: .github/scripts/print_pngs.sh screenshots

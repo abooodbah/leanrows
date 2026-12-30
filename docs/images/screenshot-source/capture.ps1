@@ -8,6 +8,11 @@ param(
     [int]$Width = 1400,
     [int]$Height = 792,
     [ValidateSet('light', 'dark', 'system', 'dim', 'dusk')][string]$Theme = 'dark',
+    # Open the settings panel first, and turn the wheel down over it.
+    [switch]$Settings,
+    [ValidateRange(0, 50)][int]$PanelNotches = 0,
+    # Before the capture, open the files once, scroll to this row and close.
+    [ValidateRange(0, 1000000)][int]$LeaveAtRow = 0,
     [ValidateRange(10, 1800)][int]$TimeoutSeconds = 900
 )
 
@@ -32,6 +37,27 @@ public static class LeanRowsCapture
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string name, string title);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+
+    // WM_COMMAND with the settings button's command, then the wheel.
+    public static void ShowSettings(IntPtr window, int command, int notches)
+    {
+        SendMessageW(window, 0x0111, (IntPtr)command, IntPtr.Zero);
+        IntPtr panel = FindWindowExW(window, IntPtr.Zero, "LeanRows.SettingsPanel", null);
+        if (panel == IntPtr.Zero) throw new InvalidOperationException("No settings panel.");
+        for (int i = 0; i < notches; i++) SendMessageW(panel, 0x020A, (IntPtr)(-120 << 16), IntPtr.Zero);
+    }
+
+    // LVM_ENSUREVISIBLE on the rows, which carries no pointer.
+    public static void ShowRow(IntPtr window, int row)
+    {
+        IntPtr list = FindWindowExW(window, IntPtr.Zero, "SysListView32", null);
+        if (list == IntPtr.Zero) throw new InvalidOperationException("No rows.");
+        SendMessageW(list, 0x1013, (IntPtr)row, IntPtr.Zero);
+    }
 
     private delegate bool EnumProc(IntPtr window, IntPtr parameter);
 
@@ -115,6 +141,15 @@ $savedTheme = if ($null -ne $savedKey) { $savedKey.GetValue('Theme', $null) } el
 Set-SavedTheme -Value $Theme
 
 $arguments = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+if ($LeaveAtRow -gt 0) {
+    $first = Start-Process -FilePath $binary -ArgumentList $arguments -PassThru
+    Start-Sleep -Seconds 5
+    $window = [LeanRowsCapture]::MainWindow($first.Id)
+    [LeanRowsCapture]::ShowRow($window, $LeaveAtRow)
+    Start-Sleep -Seconds 1
+    $null = [LeanRowsCapture]::PostMessageW($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $first.WaitForExit(20000)) { throw 'The first launch did not close.' }
+}
 $process = Start-Process -FilePath $binary -ArgumentList $arguments -PassThru
 try {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -157,6 +192,11 @@ try {
     $process.Refresh()
     $peakWorkingSet = [long]$process.PeakWorkingSet64
     $workingSet = [long]$process.WorkingSet64
+    if ($Settings) {
+        $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../../crates/leanrows-win32/src/native.rs') -Raw
+        if ($source -notmatch 'const ID_VIEW_SETTINGS: u16 = (\d+);') { throw 'No settings command.' }
+        [LeanRowsCapture]::ShowSettings($window, [int]$Matches[1], $PanelNotches)
+    }
     Start-Sleep -Milliseconds 1500
 
     $outer = New-Object LeanRowsCapture+RECT
