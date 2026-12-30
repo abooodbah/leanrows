@@ -382,14 +382,14 @@ for (const [page, extraHosts] of Object.entries(pageHosts)) {
   }
 }
 
-// Download sizes next to the download buttons, from the v0.11.0 release
-// assets (gh release view v0.11.0 --json assets). Decimal units: below
+// Download sizes next to the download buttons, from the v0.12.0 release
+// assets (gh release view v0.12.0 --json assets). Decimal units: below
 // 1,000,000 bytes in whole KB, otherwise in MB to one decimal place.
 const releaseAssetBytes = {
-  "Windows ZIP": 626331, // LeanRows-v0.11.0-windows-x64-unsigned.zip
-  "Linux .deb": 640436, // LeanRows-v0.11.0-linux-x86_64-preview.deb
-  "Linux AppImage": 1698296, // LeanRows-v0.11.0-linux-x86_64-preview.AppImage
-  "macOS ZIP": 1091661, // LeanRows-v0.11.0-macos-universal-preview.zip
+  "Windows ZIP": 661216, // LeanRows-v0.12.0-windows-x64-unsigned.zip
+  "Linux .deb": 663460, // LeanRows-v0.12.0-linux-x86_64-preview.deb
+  "Linux AppImage": 1726968, // LeanRows-v0.12.0-linux-x86_64-preview.AppImage
+  "macOS ZIP": 1144962, // LeanRows-v0.12.0-macos-universal-preview.zip
 };
 function downloadSize(bytes) {
   return bytes < 1000000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1000000).toFixed(1)} MB`;
@@ -398,8 +398,8 @@ for (const [label, bytes] of Object.entries(releaseAssetBytes)) {
   const size = downloadSize(bytes);
   requireMatch(
     html,
-    new RegExp(`<p class="download-size">[^<]*${label.replace(".", "\\.")}, ${size}[^<]*\\(v0\\.11\\.0\\)</p>`),
-    `a download button must show the ${label} size: ${label}, ${size} (v0.11.0)`,
+    new RegExp(`<p class="download-size">[^<]*${label.replace(".", "\\.")}, ${size}[^<]*\\(v0\\.12\\.0\\)</p>`),
+    `a download button must show the ${label} size: ${label}, ${size} (v0.12.0)`,
   );
 }
 

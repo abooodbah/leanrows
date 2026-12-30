@@ -6,6 +6,39 @@ public-package, CI-runner and maintainer-laptop measurements, and the local
 QA receipt on the release commit.<br>
 **Current public release:** LeanRows 0.11.0
 
+## Published v0.12.0 verification
+
+LeanRows 0.12.0 opens a file where the reader stopped and indexes CSV files in
+less time (#152). It is published on
+[GitHub Releases](https://github.com/abooodbah/leanrows/releases/tag/v0.12.0).
+
+The release is anchored to commit `203dc28482416d2196903d56d6e7b90e5a5703d6`
+(the merge of #153) and tag `v0.12.0`. All four tag workflows passed.
+
+| Workflow | Run |
+| --- | --- |
+| Windows quality and release | [52839355975](https://github.com/abooodbah/leanrows/actions/runs/52839355975) |
+| Linux package | [52839356034](https://github.com/abooodbah/leanrows/actions/runs/52839356034) |
+| macOS app | [52839355893](https://github.com/abooodbah/leanrows/actions/runs/52839355893) |
+| Microsoft Store package | [52839356064](https://github.com/abooodbah/leanrows/actions/runs/52839356064) |
+
+| Published evidence field | v0.12.0 result |
+| --- | --- |
+| Release | [LeanRows v0.12.0](https://github.com/abooodbah/leanrows/releases/tag/v0.12.0), published 2026-12-30, not a draft or pre-release, has 17 files. |
+| Windows package | `LeanRows-v0.12.0-windows-x64-unsigned.zip`, 661,216 bytes, SHA-256 `7b60cb6a1b299b0031f4ab1dadd926730be889f4155823ee343683f56db7edff`. The ZIP holds `leanrows.exe` at 1,395,200 bytes. |
+| Linux packages | `LeanRows-v0.12.0-linux-x86_64-preview.deb`, 663,460 bytes, SHA-256 `9d86b236a12f6b0ec784ad8de53f8a681d39b66517ed250adb72fbb4ed78a802`; `LeanRows-v0.12.0-linux-x86_64-preview.AppImage`, 1,726,968 bytes, SHA-256 `d147288826096d22b505e167e4865c84c9c4d6e89c1809fc0901757a75861ec5`. |
+| macOS package | `LeanRows-v0.12.0-macos-universal-preview.zip`, 1,144,962 bytes, SHA-256 `8c519fb411d15c0bbea22f3323fea943a5d6bcc62103ed82c18d2b52dd496fac`. |
+| Public package | The four packages were downloaded from the release and each matched its `.sha256` sidecar. |
+| Build provenance | `gh attestation verify` passed for each of the four packages. |
+| Store package | `LeanRows-v0.12.0-x64.msix`, SHA-256 `9955c93c2206c5e79c1924afd4a02d3c78af4acbbbbff27ff7fb8f0153467b9a`, from the `.sha256` file of the Store package run. |
+
+The measurements in the release notes are from the pull request runs listed in
+`PROGRESS.md`. Not checked for 0.12.0: the full local QA receipt, the live
+installer cycle and checks by hand. The Linux preview has not run on a real
+GNOME or KDE desktop or with Orca, and nothing in the macOS preview has been
+checked on a real Mac. This status update is a post-release documentation
+change on `main`; it is not part of the `v0.12.0` tag.
+
 ## Published v0.11.0 verification
 
 LeanRows 0.11.0 makes columns resizable in the Linux preview (#145). It is
