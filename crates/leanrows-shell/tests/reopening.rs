@@ -190,15 +190,20 @@ fn an_edited_file_opens_at_the_same_row_number_with_the_right_rows() -> TestResu
     let folder = Folder::new()?;
     let path = folder.write("a.csv", &rows(300_000))?;
     folder.read_to(&path, view(250_000, 1))?;
-    // A new first row moves every byte after it.
-    fs::write(&path, format!("id,name,number\n{}", rows(300_000)))?;
+    // Three short rows at the start: the old row start now lies inside a row,
+    // and the rows after it have other numbers.
+    fs::write(&path, format!("a\nb\nc\n{}", rows(300_000)))?;
     let worker = folder.worker()?;
     let serial = worker.submit_path_resuming(path);
     let found = wait(&worker, |event| event.resumed.is_some())?;
     assert_eq!(found.resumed, Some(view(250_000, 1)));
+    // Rows that come with the place are the right ones too.
+    if found.cache.contains_row(250_000) {
+        assert_eq!(cell(&found, 250_000, 1).as_deref(), Some("249997"));
+    }
     worker.request_viewport(serial, 250_000);
     let shown = wait(&worker, |event| event.cache.contains_row(250_000))?;
-    assert_eq!(cell(&shown, 250_000, 1).as_deref(), Some("249999"));
+    assert_eq!(cell(&shown, 250_000, 1).as_deref(), Some("249997"));
     Ok(())
 }
 
@@ -213,7 +218,9 @@ fn a_row_number_an_edit_made_wrong_is_put_right_by_the_scan() -> TestResult {
     fs::write(&path, edited)?;
     let worker = folder.worker()?;
     let serial = worker.submit_path_resuming(path);
-    wait(&worker, |event| event.phase == WorkerPhase::Complete)?;
+    // The rows on screen are put right without being asked for.
+    let complete = wait(&worker, |event| event.phase == WorkerPhase::Complete)?;
+    assert_eq!(cell(&complete, 250_000, 1).as_deref(), Some("249999"));
     worker.request_viewport(serial, 250_000);
     let shown = wait(&worker, |event| {
         event.phase == WorkerPhase::ViewportReady && event.cache.contains_row(250_000)
@@ -235,6 +242,27 @@ fn rows_above_the_place_come_once_the_scan_has_them() -> TestResult {
     let shown = wait(&worker, |event| event.cache.contains_row(300_000))?;
     assert_eq!(cell(&shown, 300_000, 1).as_deref(), Some("300000"));
     assert!(shown.progress.available_rows > 450_000);
+    Ok(())
+}
+
+#[test]
+fn closing_before_the_place_is_found_keeps_it() -> TestResult {
+    let folder = Folder::new()?;
+    let path = folder.write("a.csv", &rows(3_000))?;
+    folder.read_to(&path, view(2_000, 1))?;
+    let saved = fs::read_to_string(folder.store())?;
+    // One row and a gigabyte of nothing: the scan is busy for a long time.
+    fs::write(&path, "x\n")?;
+    let file = fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_len(1 << 30)?;
+    drop(file);
+    let worker = folder.worker()?;
+    let serial = worker.submit_path_resuming(path);
+    let first = wait(&worker, |_| true)?;
+    assert_eq!(first.resumed, None);
+    worker.note_view(serial, view(0, 0));
+    drop(worker);
+    assert_eq!(fs::read_to_string(folder.store())?, saved);
     Ok(())
 }
 
