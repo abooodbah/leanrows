@@ -36,6 +36,10 @@ use leanrows_core::{
 };
 
 const PROGRESS_EVENT_BYTES: u64 = 4 * 1_024 * 1_024;
+/// The least time between two reports of the scan's progress. A scan can pass
+/// [`PROGRESS_EVENT_BYTES`] faster than a window draws a report, and the
+/// window would then have no idle moment until the scan ends.
+const PROGRESS_EVENT_INTERVAL: Duration = Duration::from_millis(33);
 const QUERY_READ_BYTES: usize = 64 * 1_024;
 const QUERY_CANCELLATION_CHECK_BYTES: usize = 16 * 1_024;
 const QUERY_PAGE_HITS: usize = 256;
@@ -717,6 +721,8 @@ struct ActiveDocument {
     cache: CacheState,
     scan_complete: bool,
     unreported_bytes: u64,
+    /// When the window last heard how far the scan is.
+    reported_at: Instant,
     query: Option<ActiveQuery>,
     sheets: Option<Arc<WorkerSheets>>,
     resume: Resume,
@@ -931,6 +937,7 @@ fn replace_document(
         cache,
         scan_complete: false,
         unreported_bytes: 0,
+        reported_at: Instant::now(),
         query: None,
         sheets,
         resume,
@@ -1483,6 +1490,11 @@ fn bounded_query_message(mut message: String) -> String {
     message
 }
 
+/// Whether the window should hear of the scan again.
+fn progress_is_due(unreported_bytes: u64, since_the_last: Duration) -> bool {
+    unreported_bytes >= PROGRESS_EVENT_BYTES && since_the_last >= PROGRESS_EVENT_INTERVAL
+}
+
 fn scan_once(runtime: &WorkerRuntime, document: &mut ActiveDocument) -> bool {
     let generation = runtime.cancellation.snapshot();
     let step = match document.engine.scan_step(&runtime.cancellation, generation) {
@@ -1523,9 +1535,11 @@ fn scan_once(runtime: &WorkerRuntime, document: &mut ActiveDocument) -> bool {
             emit_active(runtime, document, WorkerPhase::Complete, None)
         }
         DocumentScanStatus::Progress
-            if shown_changed || document.unreported_bytes >= PROGRESS_EVENT_BYTES =>
+            if shown_changed
+                || progress_is_due(document.unreported_bytes, document.reported_at.elapsed()) =>
         {
             document.unreported_bytes = 0;
+            document.reported_at = Instant::now();
             emit_active(runtime, document, WorkerPhase::Scanning, None)
         }
         DocumentScanStatus::Cancelled | DocumentScanStatus::Progress => true,
@@ -3476,6 +3490,20 @@ mod tests {
         assert!(Arc::ptr_eq(&first.cache, &complete.cache));
         assert_eq!(complete.cached_rows, 128);
         Ok(())
+    }
+
+    #[test]
+    fn a_fast_scan_leaves_the_window_time_between_two_reports() {
+        let bytes = super::PROGRESS_EVENT_BYTES;
+        let interval = super::PROGRESS_EVENT_INTERVAL;
+        assert!(super::progress_is_due(bytes, interval));
+        assert!(!super::progress_is_due(
+            u64::MAX,
+            interval.saturating_sub(Duration::from_millis(1))
+        ));
+        assert!(!super::progress_is_due(bytes - 1, Duration::MAX));
+        // Two frames of a 60 Hz screen, and still a report 10 times a second.
+        assert!((Duration::from_millis(32)..=Duration::from_millis(100)).contains(&interval));
     }
 
     #[test]
