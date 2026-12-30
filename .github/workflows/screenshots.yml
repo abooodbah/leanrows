@@ -42,7 +42,7 @@ jobs:
       matrix:
         # main is what the images show; the latest release is measured the
         # same way so that the figures can be compared with it.
-        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+        ref: ["${{ inputs.ref || 'main' }}", v0.12.0]
 
     steps:
       - name: Check out the capture scripts
@@ -110,7 +110,7 @@ jobs:
           retention-days: 30
 
       - name: Print the captures as base64
-        if: ${{ matrix.ref != 'v0.11.0' }}
+        if: ${{ matrix.ref != 'v0.12.0' }}
         shell: pwsh
         run: |
           foreach ($name in 'leanrows-20m-rows.png', 'leanrows-app.png') {
@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+        ref: ["${{ inputs.ref || 'main' }}", v0.12.0]
 
     steps:
       - name: Check out the capture scripts
@@ -167,7 +167,7 @@ jobs:
       - name: Upload the captures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: interface-windows-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          name: interface-windows-${{ matrix.ref == 'v0.12.0' && 'before' || 'after' }}
           path: screenshots/
           if-no-files-found: error
           retention-days: 30
@@ -183,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+        ref: ["${{ inputs.ref || 'main' }}", v0.12.0]
 
     steps:
       - name: Check out the capture scripts
@@ -217,7 +217,7 @@ jobs:
       - name: Upload the captures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: interface-linux-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          name: interface-linux-${{ matrix.ref == 'v0.12.0' && 'before' || 'after' }}
           path: screenshots/
           if-no-files-found: error
           retention-days: 30
@@ -233,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: ["${{ inputs.ref || 'main' }}", v0.11.0]
+        ref: ["${{ inputs.ref || 'main' }}", v0.12.0]
 
     steps:
       - name: Check out the capture scripts
@@ -260,7 +260,7 @@ jobs:
       - name: Upload the captures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: interface-macos-${{ matrix.ref == 'v0.11.0' && 'before' || 'after' }}
+          name: interface-macos-${{ matrix.ref == 'v0.12.0' && 'before' || 'after' }}
           path: screenshots/
           if-no-files-found: error
           retention-days: 30
