@@ -582,6 +582,8 @@ for (const host of externalHosts) {
     host !== "https://abooodbah.github.io" &&
     // A plain link to the AlternativeTo listing. The badge image is served from this site.
     host !== "https://alternativeto.net" &&
+    // A plain link to an article that lists LeanRows. The page loads nothing from it.
+    host !== "https://python.plainenglish.io" &&
     // Plain links for the Android closed test: the testers group and the Play opt-in page.
     host !== "https://groups.google.com" &&
     host !== "https://play.google.com"
