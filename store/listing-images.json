@@ -7,8 +7,8 @@
       "captions": {
         "en-us": "The last row of a CSV file with 20 million rows.",
         "ja-jp": "2,000 万行ある CSV ファイルの最後の行。",
-        "zh-cn": "一个有 2000 万行的 CSV 文件的最后一行。",
-        "zh-tw": "有 2000 萬筆資料的 CSV 檔案的最後一筆。"
+        "zh-hans": "一个有 2000 万行的 CSV 文件的最后一行。",
+        "zh-hant": "有 2000 萬筆資料的 CSV 檔案的最後一筆。"
       }
     },
     {
@@ -16,8 +16,8 @@
       "captions": {
         "en-us": "Excel workbooks open next to your CSV files, in tabs.",
         "ja-jp": "Excel ブックも CSV ファイルと並べてタブで開けます。",
-        "zh-cn": "Excel 工作簿也能和 CSV 文件一起在标签页中打开。",
-        "zh-tw": "Excel 活頁簿也能和 CSV 檔案一起在分頁中開啟。"
+        "zh-hans": "Excel 工作簿也能和 CSV 文件一起在标签页中打开。",
+        "zh-hant": "Excel 活頁簿也能和 CSV 檔案一起在分頁中開啟。"
       }
     },
     {
@@ -25,8 +25,8 @@
       "captions": {
         "en-us": "Click a column header to sort the whole file.",
         "ja-jp": "列見出しをクリックすると、ファイル全体を並べ替えます。",
-        "zh-cn": "点击列标题即可对整个文件排序。",
-        "zh-tw": "按一下欄標題即可排序整個檔案。"
+        "zh-hans": "点击列标题即可对整个文件排序。",
+        "zh-hant": "按一下欄標題即可排序整個檔案。"
       }
     },
     {
@@ -34,8 +34,8 @@
       "captions": {
         "en-us": "Find any text in the file.",
         "ja-jp": "ファイル内の文字を検索できます。",
-        "zh-cn": "在文件中查找任意文字。",
-        "zh-tw": "在檔案中尋找任何文字。"
+        "zh-hans": "在文件中查找任意文字。",
+        "zh-hant": "在檔案中尋找任何文字。"
       }
     },
     {
@@ -43,8 +43,8 @@
       "captions": {
         "en-us": "Five themes, including Dusk for the evening.",
         "ja-jp": "夜に使いやすい「夕暮れ」など、5 つのテーマ。",
-        "zh-cn": "五种主题，包括适合晚上使用的“暮色”。",
-        "zh-tw": "五種佈景主題，包括適合晚上使用的「暮色」。"
+        "zh-hans": "五种主题，包括适合晚上使用的“暮色”。",
+        "zh-hant": "五種佈景主題，包括適合晚上使用的「暮色」。"
       }
     }
   ]
