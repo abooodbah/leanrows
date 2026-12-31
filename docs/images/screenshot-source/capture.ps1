@@ -13,6 +13,14 @@ param(
     [ValidateRange(0, 50)][int]$PanelNotches = 0,
     # Before the capture, open the files once, scroll to this row and close.
     [ValidateRange(0, 1000000)][int]$LeaveAtRow = 0,
+    # For the Store captures: the zoom level, how many data columns fill the
+    # window, the data column to sort by (1 is the first), a text to find and
+    # a row to scroll to.
+    [ValidateRange(50, 300)][int]$ZoomPercent = 100,
+    [ValidateRange(0, 20)][int]$FitColumns = 0,
+    [ValidateRange(0, 20)][int]$SortColumn = 0,
+    [string]$Find = '',
+    [int]$ShowRow = -1,
     [ValidateRange(10, 1800)][int]$TimeoutSeconds = 900
 )
 
@@ -90,6 +98,59 @@ public static class LeanRowsCapture
         return found;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wparam, string lparam);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+
+    public static void Command(IntPtr window, int command)
+    {
+        SendMessageW(window, 0x0111, (IntPtr)command, IntPtr.Zero);
+    }
+
+    public static void SetFind(IntPtr window, string text)
+    {
+        IntPtr edit = FindWindowExW(window, IntPtr.Zero, "Edit", null);
+        if (edit == IntPtr.Zero) throw new InvalidOperationException("No search box.");
+        SendMessageW(edit, 0x000C, IntPtr.Zero, text);
+    }
+
+    private static IntPtr List(IntPtr window)
+    {
+        IntPtr list = FindWindowExW(window, IntPtr.Zero, "SysListView32", null);
+        if (list == IntPtr.Zero) throw new InvalidOperationException("No row list.");
+        return list;
+    }
+
+    // Makes the first data columns share the width beside the row numbers, as
+    // dragging the lines between the headers does.
+    public static void FitColumns(IntPtr window, int columns)
+    {
+        IntPtr list = List(window);
+        RECT rect;
+        GetWindowRect(list, out rect);
+        int numbers = (int)SendMessageW(list, 0x101D, IntPtr.Zero, null);
+        int width = (rect.Right - rect.Left - numbers - 30) / columns;
+        for (int column = 1; column <= columns; column++)
+            SendMessageW(list, 0x101E, (IntPtr)column, (IntPtr)width);
+    }
+
+    public static void ClickHeader(IntPtr window, int column)
+    {
+        IntPtr list = List(window);
+        RECT rect;
+        GetWindowRect(FindWindowExW(list, IntPtr.Zero, "SysHeader32", null), out rect);
+        int x = rect.Left + (int)SendMessageW(list, 0x101D, (IntPtr)column, null) / 2;
+        for (int before = 0; before < column; before++)
+            x += (int)SendMessageW(list, 0x101D, (IntPtr)before, null);
+        SetCursorPos(x, (rect.Top + rect.Bottom) / 2);
+        System.Threading.Thread.Sleep(300);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(300);
+        SetCursorPos(5, 5);
+    }
+
     public static string WindowText(IntPtr window)
     {
         var text = new StringBuilder(1024);
@@ -139,6 +200,10 @@ $null = New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($
 $savedKey = Get-Item -LiteralPath 'HKCU:\Software\LeanRows' -ErrorAction SilentlyContinue
 $savedTheme = if ($null -ne $savedKey) { $savedKey.GetValue('Theme', $null) } else { $null }
 Set-SavedTheme -Value $Theme
+$savedZoom = if ($null -ne $savedKey) { $savedKey.GetValue('ZoomPercent', $null) } else { $null }
+Set-ItemProperty -LiteralPath 'HKCU:\Software\LeanRows' -Name 'ZoomPercent' -Value $ZoomPercent -Type DWord
+# Per-monitor awareness, so that a scaled screen gives real pixels.
+$null = [LeanRowsCapture]::SetThreadDpiAwarenessContext([IntPtr](-4))
 
 $arguments = ($paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
 if ($LeaveAtRow -gt 0) {
@@ -162,14 +227,14 @@ try {
 
     # Size the window so that its visible frame is exactly Width x Height.
     $null = [LeanRowsCapture]::ShowWindow($window, 9)
-    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 40, 40, $Width, $Height, 0x0014)
+    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x0014)
     Start-Sleep -Milliseconds 300
     $outer = New-Object LeanRowsCapture+RECT
     $null = [LeanRowsCapture]::GetWindowRect($window, [ref]$outer)
     $frame = [LeanRowsCapture]::FrameBounds($window)
     $extraWidth = ($outer.Right - $outer.Left) - ($frame.Right - $frame.Left)
     $extraHeight = ($outer.Bottom - $outer.Top) - ($frame.Bottom - $frame.Top)
-    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 40, 40,
+    $null = [LeanRowsCapture]::SetWindowPos($window, [IntPtr]::Zero, 0, 0,
         $Width + $extraWidth, $Height + $extraHeight, 0x0014)
     $null = [LeanRowsCapture]::SetForegroundWindow($window)
 
@@ -197,7 +262,19 @@ try {
         if ($source -notmatch 'const ID_VIEW_SETTINGS: u16 = (\d+);') { throw 'No settings command.' }
         [LeanRowsCapture]::ShowSettings($window, [int]$Matches[1], $PanelNotches)
     }
+    if ($FitColumns -gt 0) { [LeanRowsCapture]::FitColumns($window, $FitColumns) }
+    if ($SortColumn -gt 0) {
+        [LeanRowsCapture]::ClickHeader($window, $SortColumn)
+        Start-Sleep -Seconds 8
+    }
+    if ($Find) {
+        [LeanRowsCapture]::SetFind($window, $Find)
+        [LeanRowsCapture]::Command($window, 112)
+        Start-Sleep -Seconds 4
+    }
+    if ($ShowRow -ge 0) { [LeanRowsCapture]::ShowRow($window, $ShowRow) }
     Start-Sleep -Milliseconds 1500
+    Write-Host ('Status: ' + (([LeanRowsCapture]::StaticTexts($window) | Where-Object { $_ }) -join ' / '))
 
     $outer = New-Object LeanRowsCapture+RECT
     $null = [LeanRowsCapture]::GetWindowRect($window, [ref]$outer)
@@ -252,4 +329,9 @@ finally {
         $null = $process.WaitForExit(10000)
     }
     Set-SavedTheme -Value $savedTheme
+    if ($null -ne $savedZoom) {
+        Set-ItemProperty -LiteralPath 'HKCU:\Software\LeanRows' -Name 'ZoomPercent' -Value $savedZoom -Type DWord
+    } else {
+        Remove-ItemProperty -LiteralPath 'HKCU:\Software\LeanRows' -Name 'ZoomPercent' -ErrorAction SilentlyContinue
+    }
 }

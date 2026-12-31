@@ -107,11 +107,12 @@ Copyright (c) 2026 Abdulfatah Bahbouh. Released under the MIT License.
 
 ## Screenshots
 
-Upload the files in `store/screenshots/` in this order (Desktop, 1920x1080). Each one is the packaged app running on Windows 11 with public sample files from this repository or generated sample data.
+`store/listing-images.json` holds the icon, the wide artwork, the five Desktop screenshots (1920x1080) and their captions. The "Store page pictures" workflow sends them to the Store: run it from `main` with `check`, then `publish`. The "Screenshots" workflow captures the real app with made-up files.
 
-| File | Caption |
-| --- | --- |
-| 01-weather-csv.png | A CSV file of weather station readings. |
-| 02-two-million-rows.png | A 147 MB CSV with 2,000,001 rows, fully indexed. |
-| 03-tabs-log.png | A CSV, a JSON Lines file, and a log file open as tabs. |
-| 04-jsonl-light.png | A JSON Lines file in the light theme. |
+| File | en-US | ja-JP | zh-CN | zh-TW |
+| --- | --- | --- | --- | --- |
+| `01-twenty-million-rows.png` | The last row of a CSV file with 20 million rows. | 2,000 万行ある CSV ファイルの最後の行。 | 一个有 2000 万行的 CSV 文件的最后一行。 | 有 2000 萬筆資料的 CSV 檔案的最後一筆。 |
+| `02-excel.png` | Excel workbooks open next to your CSV files, in tabs. | Excel ブックも CSV ファイルと並べてタブで開けます。 | Excel 工作簿也能和 CSV 文件一起在标签页中打开。 | Excel 活頁簿也能和 CSV 檔案一起在分頁中開啟。 |
+| `03-sort.png` | Click a column header to sort the whole file. | 列見出しをクリックすると、ファイル全体を並べ替えます。 | 点击列标题即可对整个文件排序。 | 按一下欄標題即可排序整個檔案。 |
+| `04-find.png` | Find any text in the file. | ファイル内の文字を検索できます。 | 在文件中查找任意文字。 | 在檔案中尋找任何文字。 |
+| `05-tabs.png` | Five themes, including Dusk for the evening. | 夜に使いやすい「夕暮れ」など、5 つのテーマ。 | 五种主题，包括适合晚上使用的“暮色”。 | 五種佈景主題，包括適合晚上使用的「暮色」。 |

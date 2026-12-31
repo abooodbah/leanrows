@@ -101,6 +101,31 @@ jobs:
             -Files ./store/samples/weather-stations.csv, (Join-Path $env:RUNNER_TEMP 'samples/weather-stations-semicolon.csv') `
             -OutputPng ./screenshots/leanrows-app.png -Width 1180 -Height 720 -Theme light
 
+      # The whole 1920x1080 screen at 150% scaling, so that the text is sharp
+      # and can be read in the Store's small previews.
+      - name: Capture the Microsoft Store screenshots
+        shell: pwsh
+        run: |
+          Add-Type -Namespace Win -Name Screen -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, int value, IntPtr data, uint flags);'
+          "150% scaling: $([Win.Screen]::SystemParametersInfoW(0x009F, 2, [IntPtr]::Zero, 1))"
+          Start-Sleep -Seconds 3
+          $samples = Join-Path $env:RUNNER_TEMP 'samples'
+          python ./store/samples/make-store-samples.py $samples
+          if ($LASTEXITCODE -ne 0) { throw 'Sample generation failed.' }
+          $common = @{ BinaryPath = './app/target/release/leanrows.exe'; Width = 1920; Height = 1080; ZoomPercent = 110; FitColumns = 6 }
+          $orders = Join-Path $samples 'coffee-orders.csv'
+          $budget = Join-Path $samples 'shop-budget.xlsx'
+          ./docs/images/screenshot-source/capture.ps1 @common -Files (Join-Path $samples 'demo_events_20M.csv') `
+            -Theme dark -ShowRow 20000000 -OutputPng ./screenshots/store/01-twenty-million-rows.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders, $budget `
+            -Theme light -OutputPng ./screenshots/store/02-excel.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders `
+            -Theme light -SortColumn 4 -OutputPng ./screenshots/store/03-sort.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders `
+            -Theme light -Find 'Hand grinder' -OutputPng ./screenshots/store/04-find.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $budget, $orders `
+            -Theme dusk -OutputPng ./screenshots/store/05-tabs.png
+
       - name: Upload the captures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,0 +1,42 @@
+name: Store page pictures
+
+# Puts the icon, artwork, screenshots and captions of store/listing-images.json
+# on the app's Microsoft Store page. Run it by hand from main; "check" changes
+# nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check reads the Store page; publish sends the new pictures to certification."
+        required: true
+        type: choice
+        default: check
+        options: ["check", "publish"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: microsoft-store
+  cancel-in-progress: false
+
+jobs:
+  pictures:
+    name: Store page pictures
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Update the Store page
+        env:
+          MODE: ${{ inputs.mode }}
+          PRODUCT_ID: 9NMV8GKJXSN0
+          TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+        run: python -I store/update-listing-images.py "$MODE"
