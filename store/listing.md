@@ -54,6 +54,8 @@ Free and MIT licensed. Install from the Microsoft Store, winget, Scoop or Chocol
 
 ## Search terms (7)
 
+The Store page takes its terms from `store/listing-text.json`, sent by the "Store page text" workflow. The file holds Japanese and Chinese. The English list below is the first version.
+
 - csv viewer
 - large csv
 - tsv

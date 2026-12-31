@@ -1,0 +1,29 @@
+name: Store page text
+
+# Puts the search terms of store/listing-text.json on the app's Microsoft Store
+# page. Run it by hand from main; "check" changes nothing. The steps are shared:
+# abooodbah/abooodbah.github.io, store-listing-text.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check shows what would change; publish sends it to certification."
+        required: true
+        type: choice
+        default: check
+        options: ["check", "publish"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: microsoft-store
+  cancel-in-progress: false
+
+jobs:
+  text:
+    uses: abooodbah/abooodbah.github.io/.github/workflows/store-listing-text.yml@bb6a6fbdd3c6e2cd3c0af7882c51ae221960cf38
+    secrets: inherit
+    with:
+      mode: ${{ inputs.mode }}
+      product_id: 9NMV8GKJXSN0
