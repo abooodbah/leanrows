@@ -155,7 +155,7 @@ jobs:
           CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
         run: |
-          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
+          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret ($env:CLIENT_SECRET -replace '[^\x21-\x7E]', '')
           if ($LASTEXITCODE -ne 0) { throw 'Sign-in failed. The client secret may have expired.' }
 
       - name: Check the current submission
