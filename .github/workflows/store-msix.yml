@@ -65,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
           VERSION: ${{ steps.release.outputs.version }}
-          WAIT_MINUTES: ${{ github.ref_type == 'tag' && github.event_name == 'push' && '120' || '0' }}
+          WAIT_MINUTES: ${{ (github.ref_type == 'tag' && github.event_name == 'push' || inputs.store == 'publish') && '120' || '0' }}
         run: |
           $pattern = (Import-PowerShellDataFile ./store/msix/app.psd1).ReleaseAssetPattern -f $env:VERSION
           $deadline = [DateTime]::UtcNow.AddMinutes([int]$env:WAIT_MINUTES)
