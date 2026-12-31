@@ -1,0 +1,29 @@
+name: Release on version change
+
+# A merge to main that changes the version in Cargo.toml releases it. It
+# needs docs/releases/vX.Y.Z.md and store/whats-new.json in the same merge.
+# The steps are shared: abooodbah/abooodbah.github.io, release-on-version.yml.
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-on-version
+
+jobs:
+  release:
+    uses: abooodbah/abooodbah.github.io/.github/workflows/release-on-version.yml@main
+    secrets: inherit
+    with:
+      version_file: "Cargo.toml"
+      build: "windows.yml linux.yml macos.yml"
+      whats_new: "store/whats-new.json"
+      publish: "store-msix.yml store=publish"
+      winget_id: "abooodbah.LeanRows"
+      choco_id: "leanrows"
