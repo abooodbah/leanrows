@@ -101,6 +101,27 @@ jobs:
             -Files ./store/samples/weather-stations.csv, (Join-Path $env:RUNNER_TEMP 'samples/weather-stations-semicolon.csv') `
             -OutputPng ./screenshots/leanrows-app.png -Width 1180 -Height 720 -Theme light
 
+      # 1366x768 with the rows zoomed in, so that the text can be read in the
+      # Store's small previews.
+      - name: Capture the Microsoft Store screenshots
+        shell: pwsh
+        run: |
+          $samples = Join-Path $env:RUNNER_TEMP 'samples'
+          python ./store/samples/make-store-samples.py $samples
+          if ($LASTEXITCODE -ne 0) { throw 'Sample generation failed.' }
+          $common = @{ BinaryPath = './app/target/release/leanrows.exe'; Width = 1366; Height = 768; ZoomSteps = 2 }
+          $orders = Join-Path $samples 'coffee-orders.csv'
+          ./docs/images/screenshot-source/capture.ps1 @common -Files (Join-Path $samples 'demo_events_20M.csv') `
+            -Theme dark -ShowRow 20000000 -OutputPng ./screenshots/store/01-twenty-million-rows.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders `
+            -Theme light -SortColumn 5 -Descending -OutputPng ./screenshots/store/02-sort.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders `
+            -Theme light -Find 'Espresso machine' -OutputPng ./screenshots/store/03-find.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files $orders, (Join-Path $samples 'shop-budget.xlsx') `
+            -Theme light -OutputPng ./screenshots/store/04-excel.png
+          ./docs/images/screenshot-source/capture.ps1 @common -Files (Join-Path $samples 'shop-budget.xlsx'), $orders `
+            -Theme dusk -OutputPng ./screenshots/store/05-tabs.png
+
       - name: Upload the captures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

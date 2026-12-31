@@ -13,6 +13,13 @@ param(
     [ValidateRange(0, 50)][int]$PanelNotches = 0,
     # Before the capture, open the files once, scroll to this row and close.
     [ValidateRange(0, 1000000)][int]$LeaveAtRow = 0,
+    # For the Store captures: zoom in this many steps, sort by a data column
+    # (1 is the first), find a text and scroll to a row.
+    [ValidateRange(0, 9)][int]$ZoomSteps = 0,
+    [ValidateRange(0, 20)][int]$SortColumn = 0,
+    [switch]$Descending,
+    [string]$Find = '',
+    [int]$ShowRow = -1,
     [ValidateRange(10, 1800)][int]$TimeoutSeconds = 900
 )
 
@@ -88,6 +95,39 @@ public static class LeanRowsCapture
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wparam, string lparam);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+
+    public static void Command(IntPtr window, int command)
+    {
+        SendMessageW(window, 0x0111, (IntPtr)command, IntPtr.Zero);
+    }
+
+    public static void SetFind(IntPtr window, string text)
+    {
+        IntPtr edit = FindWindowExW(window, IntPtr.Zero, "Edit", null);
+        if (edit == IntPtr.Zero) throw new InvalidOperationException("No search box.");
+        SendMessageW(edit, 0x000C, IntPtr.Zero, text);
+    }
+
+    // A click in the middle of a data column's header. The row number column
+    // is 112 pixels wide and the others 220, before the zoom.
+    public static void ClickHeader(IntPtr window, int column, double zoom)
+    {
+        IntPtr list = FindWindowExW(window, IntPtr.Zero, "SysListView32", null);
+        IntPtr header = FindWindowExW(list, IntPtr.Zero, "SysHeader32", null);
+        if (header == IntPtr.Zero) throw new InvalidOperationException("No column headers.");
+        RECT rect;
+        GetWindowRect(header, out rect);
+        SetCursorPos(rect.Left + (int)((112 + 220 * (column - 0.5)) * zoom), (rect.Top + rect.Bottom) / 2);
+        System.Threading.Thread.Sleep(200);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(200);
+        SetCursorPos(1900, 1060);
     }
 
     public static string WindowText(IntPtr window)
@@ -197,7 +237,22 @@ try {
         if ($source -notmatch 'const ID_VIEW_SETTINGS: u16 = (\d+);') { throw 'No settings command.' }
         [LeanRowsCapture]::ShowSettings($window, [int]$Matches[1], $PanelNotches)
     }
+    for ($step = 0; $step -lt $ZoomSteps; $step++) { [LeanRowsCapture]::Command($window, 123) }
+    if ($SortColumn -gt 0) {
+        $zoom = @(1.0, 1.1, 1.25, 1.5, 1.75, 2.0)[$ZoomSteps]
+        foreach ($click in 1..($(if ($Descending) { 2 } else { 1 }))) {
+            [LeanRowsCapture]::ClickHeader($window, $SortColumn, $zoom)
+            Start-Sleep -Seconds 6
+        }
+    }
+    if ($Find) {
+        [LeanRowsCapture]::SetFind($window, $Find)
+        [LeanRowsCapture]::Command($window, 112)
+        Start-Sleep -Seconds 4
+    }
+    if ($ShowRow -ge 0) { [LeanRowsCapture]::ShowRow($window, $ShowRow) }
     Start-Sleep -Milliseconds 1500
+    Write-Host ('Status: ' + (([LeanRowsCapture]::StaticTexts($window) | Where-Object { $_ }) -join ' / '))
 
     $outer = New-Object LeanRowsCapture+RECT
     $null = [LeanRowsCapture]::GetWindowRect($window, [ref]$outer)
