@@ -12,7 +12,7 @@ Neither file holds real people, shops or measurements.
 import os
 import sys
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 CITIES = ["Lisbon", "Osaka", "Toronto", "Berlin", "Nairobi", "Santiago", "Oslo", "Chennai"]
 ITEMS = [("Espresso beans 1 kg", 24), ("Milk jug", 18), ("Hand grinder", 65), ("Paper filters", 6),
@@ -34,7 +34,7 @@ def orders(path):
             item, price = ITEMS[(h >> 3) % 8]
             count = 1 + (h >> 9) % 6
             total = price * count + (h >> 14) % 100 / 100
-            out.write(f"{100000 + row},{date(2026, 1, 1) + timedelta(days=row // 560)},{CITIES[(h >> 21) % 8]},{item},{count},{total:.2f}\n")
+            out.write(f"{100000 + row},{datetime(2026, 1, 1, 8) + timedelta(seconds=row * 156 + h % 97):%Y-%m-%d %H:%M},{CITIES[(h >> 21) % 8]},{item},{count},{total:.2f}\n")
 
 
 def sheet(rows):
@@ -50,12 +50,10 @@ def sheet(rows):
 
 
 def workbook(path):
-    months = ["January", "February", "March", "April", "May", "June", "July", "August",
-              "September", "October", "November", "December"]
-    spending = [["Month", "Rent", "Wages", "Beans", "Repairs", "Total"]]
-    for i, month in enumerate(months):
-        row = [2400, 9800 + 150 * i, 3100 + (mix(i + 1) % 900), 120 + mix(i + 40) % 600]
-        spending.append([month, *row, sum(row)])
+    spending = [["Week of", "Rent", "Wages", "Beans", "Repairs", "Total"]]
+    for week in range(52):
+        row = [600, 2450 + 35 * (week // 4), 700 + mix(week + 1) % 260, 20 + mix(week + 90) % 180]
+        spending.append([str(date(2026, 1, 5) + timedelta(weeks=week)), *row, sum(row)])
     staff = [["Role", "Hours per week"], ["Barista", 38], ["Baker", 30], ["Manager", 40]]
     rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
