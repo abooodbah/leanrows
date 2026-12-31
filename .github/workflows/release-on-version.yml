@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   release:
-    uses: abooodbah/abooodbah.github.io/.github/workflows/release-on-version.yml@main
+    uses: abooodbah/abooodbah.github.io/.github/workflows/release-on-version.yml@9670cf9e590992f4cafa12c0ac1f2a099a3803ac
     secrets: inherit
     with:
       version_file: "Cargo.toml"
