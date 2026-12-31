@@ -9,6 +9,8 @@ loading it into memory. The Linux and macOS builds are previews.**
 
 <a href="https://apps.microsoft.com/detail/9NMV8GKJXSN0"><img src="site/assets/microsoft-store-badge.svg" width="201" height="55" alt="Download LeanRows from the Microsoft Store"></a> <a href="https://alternativeto.net/software/leanrows/about/?utm_source=badge&utm_medium=referral"><img src="site/assets/alternativeto-badge.svg" width="171" height="55" alt="LeanRows is listed on AlternativeTo"></a>
 
+Featured in [10 GitHub Repositories That Are Actually Worth Your Time](https://python.plainenglish.io/10-github-repositories-that-are-actually-worth-your-time-1725109336dd) (Python in Plain English) · Listed in [awesome-mac](https://github.com/jaywcjlove/awesome-mac) and [awesome-linux-apps](https://github.com/cuongtk8/awesome-linux-apps)
+
 ![LeanRows in the Dark theme with a generated 20 million row CSV open and fully indexed](docs/images/leanrows-20m-rows.png)
 
 <a href="https://www.youtube.com/watch?v=k9_Ybn_UFdM"><img src="site/assets/leanrows-video.jpg" width="480" alt="Watch the video: open a CSV file too big for Excel"></a>
