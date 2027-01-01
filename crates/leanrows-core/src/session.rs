@@ -136,6 +136,7 @@ impl ScanSessionProgress {
     }
 }
 
+#[derive(Clone)]
 enum SessionScanner {
     Delimited(CsvBoundaryScanner),
     Lines(LineBoundaryScanner),
@@ -199,6 +200,9 @@ pub struct ScanSession {
     format: ViewportFormat,
     snapshot: SourceFingerprint,
     scanner: Option<SessionScanner>,
+    /// The scanner and the record count just before the end of input was
+    /// applied, so that a longer snapshot can go on from there.
+    before_end: Option<(SessionScanner, u64)>,
     index: AdaptiveRowIndex,
     record_count: u64,
     diagnostic: Option<CsvDiagnostic>,
@@ -239,6 +243,7 @@ impl ScanSession {
             format,
             snapshot,
             scanner: Some(SessionScanner::new(format)),
+            before_end: None,
             index,
             record_count: 0,
             diagnostic: None,
@@ -354,6 +359,35 @@ impl ScanSession {
         })
     }
 
+    /// Goes on from a complete scan into `longer`, a later snapshot of the
+    /// same source that starts with every byte this session has read. A last
+    /// record that had no line end is scanned on, not counted twice.
+    ///
+    /// The caller vouches for the earlier bytes: this compares only the
+    /// fingerprints, which cannot tell an append from a longer rewrite.
+    ///
+    /// # Errors
+    /// Returns [`ScanSessionError::InvalidState`], and changes nothing, when
+    /// the scan is not complete, has failed, or `longer` is not a longer
+    /// state of the same object.
+    pub fn extend(&mut self, longer: SourceFingerprint) -> Result<(), ScanSessionError> {
+        if self.scanner.is_some()
+            || self.source_failure.is_some()
+            || self.snapshot.compare(longer) != SourceChange::Grew
+        {
+            return Err(ScanSessionError::InvalidState);
+        }
+        let (scanner, records) = self
+            .before_end
+            .take()
+            .ok_or(ScanSessionError::InvalidState)?;
+        self.scanner = Some(scanner);
+        self.record_count = records;
+        self.diagnostic = None;
+        self.snapshot = longer;
+        Ok(())
+    }
+
     /// Returns the boundary rules used by this session.
     #[must_use]
     pub const fn format(&self) -> ViewportFormat {
@@ -466,6 +500,7 @@ impl ScanSession {
 
     fn finalize(&mut self) -> Result<(), ScanSessionError> {
         let scanner = self.scanner.take().ok_or(ScanSessionError::InvalidState)?;
+        self.before_end = Some((scanner.clone(), self.record_count));
         let mut observer_error = None;
         let diagnostic = scanner.finish(|span| {
             observe_record(
@@ -1017,6 +1052,61 @@ mod tests {
             })
         ));
         assert_eq!(session.progress().scanned_bytes(), 0);
+        Ok(())
+    }
+
+    /// Scans `whole` in two parts cut at every byte, and compares the result
+    /// with one scan of the whole.
+    fn growth_matches_one_scan(
+        whole: &[u8],
+        format: DocumentFormat,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let token = CancellationToken::new();
+        for cut in 0..whole.len() {
+            let source = MutableSizeSource::new(whole.to_vec());
+            let expected = run_to_completion(&source, format, 5)?;
+            source.resize_visible(cut);
+            let mut grown = run_to_completion(&source, format, 5)?;
+            source.resize_visible(whole.len());
+            grown.extend(SourceFingerprint::capture(&source)?)?;
+            assert!(!grown.is_complete());
+            while grown.step(&source, 5, &token, token.snapshot())?.status()
+                != ScanStepStatus::Complete
+            {}
+            assert_eq!(grown.record_count(), expected.record_count(), "cut {cut}");
+            assert_eq!(grown.diagnostic(), expected.diagnostic(), "cut {cut}");
+            assert_eq!(
+                grown.index().checkpoints(),
+                expected.index().checkpoints(),
+                "cut {cut}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_grown_source_scans_on_from_any_byte() -> Result<(), Box<dyn std::error::Error>> {
+        growth_matches_one_scan(
+            b"\xEF\xBB\xBFa,b\r\n1,\"two\r\nlines\"\r3,\"x\"\"y\"\n\n4,\"open",
+            DocumentFormat::Csv,
+        )?;
+        growth_matches_one_scan(b"one\r\ntwo\rthree\n\nfour", DocumentFormat::Log)
+    }
+
+    #[test]
+    fn only_a_complete_scan_of_a_longer_source_extends() -> Result<(), Box<dyn std::error::Error>> {
+        let source = MutableSizeSource::new(b"a\nb\nc\n".to_vec());
+        source.resize_visible(4);
+        let longer = SourceFingerprint::new(6);
+        let mut started = ScanSession::new(&source, DocumentFormat::Log, config(7))?;
+        assert!(started.extend(longer).is_err());
+        let mut complete = run_to_completion(&source, DocumentFormat::Log, 5)?;
+        assert!(complete.extend(SourceFingerprint::new(4)).is_err());
+        assert!(complete.extend(SourceFingerprint::new(3)).is_err());
+        assert_eq!(complete.record_count(), 2);
+        assert!(complete.is_complete());
+        complete.extend(longer)?;
+        assert_eq!(complete.progress().remaining_bytes(), 2);
         Ok(())
     }
 }

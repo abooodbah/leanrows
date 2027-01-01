@@ -111,6 +111,7 @@ use leanrows_shell::find::{
     ActiveFind, MAX_COPY_BYTES, MAX_COPY_ROWS, MAX_FIND_UTF16_UNITS, RevealedMatch, find_requested,
     parse_one_based_row, query_match_to_reveal, query_mode_description,
 };
+use leanrows_shell::scroll::ShownRows;
 use leanrows_shell::status::worker_status;
 use leanrows_shell::tabs::{MAX_OPEN_TABS, is_supported_document_path};
 
@@ -284,6 +285,8 @@ struct WindowState {
     theme: ThemeResources,
     grid_visible: bool,
     progress_visible: bool,
+    /// The file was read to its end once, so more rows are new ones.
+    read_to_end: bool,
     rows: SlidingRowWindow,
     cache: Arc<ImmutableRowCache>,
     accessibility: AccessibilityBridge,
@@ -452,6 +455,7 @@ impl BackgroundTab {
         self.chrome.grid_visible = chrome.grid_visible;
         self.chrome.progress_visible = chrome.progress_visible;
         self.chrome.progress_percent = chrome.progress_percent;
+        self.chrome.read_to_end |= event.progress.complete;
         if let Some(kind) = chrome.empty_state {
             self.chrome.empty = kind;
         }
@@ -511,6 +515,7 @@ struct TabChrome {
     grid_visible: bool,
     progress_visible: bool,
     progress_percent: u64,
+    read_to_end: bool,
 }
 
 impl WindowState {
@@ -649,6 +654,7 @@ pub(crate) fn run(options: ShellOptions) -> Result<ShellOutcome, ShellError> {
         theme,
         grid_visible: shell_smoke,
         progress_visible: false,
+        read_to_end: false,
         rows: SlidingRowWindow::new(u64::from(shell_smoke), u32::from(shell_smoke)),
         cache,
         accessibility,
@@ -7008,6 +7014,7 @@ fn queue_path_with(
     state.encoding = None;
     state.grid_visible = false;
     state.progress_visible = true;
+    state.read_to_end = false;
     set_file_identity(state, &path, None)?;
     show_empty_state(state, EmptyKind::Opening)?;
     state.current_path = Some(path);
@@ -7459,6 +7466,7 @@ fn show_welcome(window: HWND, state: &mut WindowState) -> Result<(), ShellError>
     set_welcome_text(state)?;
     state.grid_visible = false;
     state.progress_visible = false;
+    state.read_to_end = false;
     progress::update_position(state.chrome.progress, 0);
     apply_shell_visibility(state);
     initialize_window_title(window)
@@ -7475,6 +7483,7 @@ fn capture_chrome(state: &WindowState) -> TabChrome {
         grid_visible: state.grid_visible,
         progress_visible: state.progress_visible,
         progress_percent: u64::try_from(progress).unwrap_or_default(),
+        read_to_end: state.read_to_end,
     }
 }
 
@@ -7485,6 +7494,7 @@ fn apply_chrome(state: &mut WindowState, chrome: &TabChrome) -> Result<(), Shell
     set_status_handle(state.status, &chrome.status);
     state.grid_visible = chrome.grid_visible;
     state.progress_visible = chrome.progress_visible;
+    state.read_to_end = chrome.read_to_end;
     progress::update_position(state.chrome.progress, chrome.progress_percent);
     apply_shell_visibility(state);
     Ok(())
@@ -7851,6 +7861,9 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
 
     let changed_order = state.sort.as_ref().and_then(|s| s.committed)
         != event.sort.as_ref().and_then(|s| s.committed);
+    let follows_end = !changed_order
+        && shown_rows(state).is_some_and(|shown| shown.follows_to(event.progress.available_rows));
+    state.read_to_end |= event.progress.complete;
     update_document_chrome(state, event);
     state.sheets.clone_from(&event.sheets);
     state.separator = event.separator;
@@ -7900,6 +7913,13 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
         };
         scroll_to_top(state.list, 0, state.rows.visible_rows());
         places::moved_by_window(state);
+    }
+    if follows_end && let Err(error) = show_last_row(state) {
+        set_status_handle(
+            state.status,
+            &failed(strings().status_accessibility_failed, &error),
+        );
+        return state.document_smoke;
     }
     if let Err(error) = places::show_resumed(state, event.resumed) {
         set_status_handle(
@@ -7976,6 +7996,36 @@ fn apply_document_event(window: HWND, event: &WorkerEvent) -> bool {
         Err(poisoned) => *poisoned.into_inner() = Some(evidence),
     }
     true
+}
+
+/// The rows in view, before an event changes them.
+fn shown_rows(state: &WindowState) -> Option<ShownRows> {
+    let first = top_visible_row(state).filter(|_| state.grid_visible)?;
+    // SAFETY: LVM_GETCOUNTPERPAGE is a pointer-free query of the live list.
+    let page = unsafe { SendMessageW(state.list, LVM_GETCOUNTPERPAGE, None, None) }.0;
+    Some(ShownRows {
+        read_to_end: state.read_to_end,
+        first,
+        last: first.saturating_add(u64::try_from(page).unwrap_or(0).saturating_sub(1)),
+        rows: state.rows.total_rows(),
+    })
+}
+
+/// Scrolls to the newest row. The selection stays where it is.
+fn show_last_row(state: &mut WindowState) -> Result<(), ShellError> {
+    let Some(last) = state.rows.total_rows().checked_sub(1) else {
+        return Ok(());
+    };
+    if state.rows.absolute_to_local(last).is_none() {
+        let mut rows = state.rows;
+        rows.center_on(last);
+        state.replace_cache(rows, Arc::clone(&state.cache))?;
+        set_native_item_count(state.list, state.rows.visible_rows());
+    }
+    if let Some(local) = state.rows.absolute_to_local(last) {
+        scroll_to_top(state.list, local, state.rows.visible_rows());
+    }
+    Ok(())
 }
 
 fn begin_reveal(state: &mut WindowState, absolute_row: u64) -> Result<(), ShellError> {

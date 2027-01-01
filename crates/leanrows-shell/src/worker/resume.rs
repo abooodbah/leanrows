@@ -67,6 +67,12 @@ impl Resume {
         self.known_rows
     }
 
+    /// Forgets rows that were known before the file changed.
+    pub(super) fn only_known_rows(&mut self, cache: &CacheState) {
+        self.known_rows = 0;
+        self.grow_known_rows(cache);
+    }
+
     /// Remembers that the rows of `cache` exist.
     pub(super) fn grow_known_rows(&mut self, cache: &CacheState) {
         let end = cache.first_row.saturating_add(u64::from(cache.row_count));
@@ -208,7 +214,7 @@ pub(super) fn follow_scan(
     Ok(changed)
 }
 
-fn show(
+pub(super) fn show(
     runtime: &WorkerRuntime,
     document: &mut ActiveDocument,
     row: u64,

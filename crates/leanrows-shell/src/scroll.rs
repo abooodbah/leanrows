@@ -99,9 +99,33 @@ pub fn page_direction(thumb: Thumb, at: i32) -> i32 {
     }
 }
 
+/// What the grid showed before an event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShownRows {
+    /// The file was read to its end once, so more rows are new ones.
+    pub read_to_end: bool,
+    /// The first and the last row in view.
+    pub first: u64,
+    pub last: u64,
+    pub rows: u64,
+}
+
+impl ShownRows {
+    /// Whether the view goes to the new last row when the file now has
+    /// `rows`: the reader had scrolled to the end, and rows were added. A
+    /// reader at the top of a short file, or anywhere else, is left alone.
+    #[must_use]
+    pub const fn follows_to(self, rows: u64) -> bool {
+        self.read_to_end
+            && self.first > 0
+            && self.last.saturating_add(1) >= self.rows
+            && rows > self.rows
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ScrollRange, Thumb, page_direction, position_at, thumb};
+    use super::{ScrollRange, ShownRows, Thumb, page_direction, position_at, thumb};
 
     fn rows(count: i32, page: u32, pos: i32) -> ScrollRange {
         ScrollRange {
@@ -215,5 +239,28 @@ mod tests {
         assert_eq!(page_direction(thumb, 100), 0);
         assert_eq!(page_direction(thumb, 149), 0);
         assert_eq!(page_direction(thumb, 150), 1);
+    }
+
+    #[test]
+    fn only_a_reader_at_the_end_follows_new_rows() {
+        let at_end = ShownRows {
+            read_to_end: true,
+            first: 80,
+            last: 99,
+            rows: 100,
+        };
+        assert!(at_end.follows_to(101));
+        assert!(!at_end.follows_to(100));
+        assert!(!at_end.follows_to(99));
+        assert!(!ShownRows { last: 98, ..at_end }.follows_to(101));
+        assert!(!ShownRows { first: 0, ..at_end }.follows_to(101));
+        // Rows found while the file is first read are not new ones.
+        assert!(
+            !ShownRows {
+                read_to_end: false,
+                ..at_end
+            }
+            .follows_to(101)
+        );
     }
 }
