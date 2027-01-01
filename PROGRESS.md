@@ -1,6 +1,6 @@
 # Progress
 
-Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, 0.9.0, 0.10.0, its 0.10.1 patch, 0.11.0, and 0.12.0. This file is updated with every merge.
+Work for LeanRows desktop 0.5.0, its 0.5.1 patch, 0.6.0, its 0.6.1 patch, 0.7.0, 0.8.0, 0.9.0, 0.10.0, its 0.10.1 patch, 0.11.0, 0.12.0, and 0.13.0. This file is updated with every merge.
 
 ## Goal for 0.5.0
 
@@ -133,7 +133,9 @@ measured the same way.
 | 48. Column widths on Linux (0.11.0) | [#145](https://github.com/abooodbah/leanrows/pull/145) | Drag the line between two headers; each tab keeps its widths. |
 | 49. Version 0.11.0 | [#146](https://github.com/abooodbah/leanrows/pull/146) | `docs/releases/v0.11.0.md`. |
 | 50. Reopening where you stopped (0.12.0) | [#152](https://github.com/abooodbah/leanrows/pull/152) | Same row, column and sheet on all three systems; faster CSV indexing. |
-| 51. Version 0.12.0 | this pull request | `docs/releases/v0.12.0.md`. |
+| 51. Version 0.12.0 | [#153](https://github.com/abooodbah/leanrows/pull/153) | `docs/releases/v0.12.0.md`. |
+| 52. Rows added while a file is open (0.13.0) | [#162](https://github.com/abooodbah/leanrows/pull/162) | Text files are followed on all three systems and can be written while open. |
+| 53. Version 0.13.0 | this pull request | `docs/releases/v0.13.0.md`, `store/whats-new.json`. |
 
 ## In progress
 
