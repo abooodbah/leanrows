@@ -26,6 +26,7 @@ use leanrows_shell::find::{
 use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::places::{ResumeGate, ViewPlace};
 use leanrows_shell::platform::portable_platform;
+use leanrows_shell::scroll::ShownRows;
 use leanrows_shell::sorting::next_header_sort;
 use leanrows_shell::worker::{QueryDirection, Worker, WorkerEvent, WorkerResult, WorkerSortState};
 use objc2::rc::Retained;
@@ -359,9 +360,21 @@ impl Doc {
             self.layout = Some(columns);
             self.data_columns = usize::from(columns.data_columns());
         }
+        let follows_end = self.grid.visible_rows().is_some_and(|(first, last)| {
+            let shown = ShownRows {
+                read_to_end: self.scan_complete,
+                first,
+                last,
+                rows: self.rows,
+            };
+            shown.follows_to(event.progress.available_rows)
+        });
         self.rows = event.progress.available_rows;
         self.grid.set_view(self.rows, self.column_view());
         self.grid.set_cache(Arc::clone(&event.cache));
+        if follows_end {
+            self.grid.scroll_to_row(self.rows.saturating_sub(1));
+        }
         self.cached = CachedRange {
             first: event.cache_first_row,
             count: u64::from(event.cached_rows),

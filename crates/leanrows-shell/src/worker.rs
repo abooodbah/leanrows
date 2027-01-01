@@ -1,7 +1,9 @@
 //! One bounded document worker with coalesced document, query, and event slots.
 
+mod follow;
 mod resume;
 mod sorting;
+use follow::{Follow, follow_source};
 use resume::{Resume, UnsavedView, ViewCommand};
 use sorting::{advance_sort, default_sort_directory, start_sort};
 
@@ -730,11 +732,15 @@ struct ActiveDocument {
     unsaved: Option<UnsavedView>,
     /// A viewport the scan has not reached yet.
     waiting: Option<ViewportCommand>,
+    follow: Follow,
 }
 
 struct ActiveQuery {
     serial: u64,
     generation: CancellationGeneration,
+    /// What is searched for, as UTF-8 text, to search a changed file again.
+    needle: Vec<u8>,
+    mode: LiteralMatchMode,
     session: Option<QuerySession<DocumentQuerySource>>,
     demand_hit: Option<u64>,
     unreported_bytes: u64,
@@ -819,8 +825,13 @@ fn run_worker(runtime: &WorkerRuntime) {
     let _ = default_sort_directory();
     let mut active: Option<ActiveDocument> = None;
     loop {
-        let save_at = active.as_ref().and_then(ActiveDocument::save_at);
-        match runtime.signals.wait_take_until(save_at) {
+        let wake_at = active.as_ref().and_then(|document| {
+            [document.save_at(), document.follow_at()]
+                .into_iter()
+                .flatten()
+                .min()
+        });
+        match runtime.signals.wait_take_until(wake_at) {
             TimedTake::Closed => break,
             TimedTake::TimedOut | TimedTake::Value(()) => {}
         }
@@ -892,7 +903,13 @@ fn run_until_idle(runtime: &WorkerRuntime, active: &mut Option<ActiveDocument>) 
             if document.sort.is_some() {
                 continue;
             }
-            return true;
+            if !follow_source(runtime, document) {
+                return false;
+            }
+            if document.scan_complete {
+                return true;
+            }
+            continue;
         }
         if !scan_once(runtime, document) {
             return false;
@@ -943,6 +960,7 @@ fn replace_document(
         resume,
         unsaved: None,
         waiting: None,
+        follow: Follow::new(command.choices),
     };
     if !command.resume {
         // A reload or another choice starts at the top, and that is the
@@ -1014,6 +1032,11 @@ fn apply_viewport_request(
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,
         Err(DocumentEngineError::Cancelled) => return true,
+        Err(_) if document.takes_source_loss() => {
+            // Shown when the file has been opened again.
+            document.waiting = Some(request);
+            return true;
+        }
         Err(error) => {
             invalidate_query(runtime, document);
             return emit_active(
@@ -1113,6 +1136,7 @@ fn start_document_query(
     }
 
     document.query = None;
+    let text = needle;
     // The query is text; the file is searched as bytes in its own encoding.
     let encoding = document
         .engine
@@ -1124,6 +1148,7 @@ fn start_document_query(
             document.query = Some(failed_query(
                 query_serial,
                 generation,
+                (text, mode),
                 document.engine.progress().source_bytes(),
                 crate::localization::fill(
                     crate::localization::english().search_not_encodable,
@@ -1165,6 +1190,8 @@ fn start_document_query(
             ActiveQuery {
                 serial: query_serial,
                 generation,
+                needle: text.to_vec(),
+                mode,
                 session: Some(session),
                 demand_hit: Some(0),
                 unreported_bytes: 0,
@@ -1185,6 +1212,7 @@ fn start_document_query(
         Err(error) => failed_query(
             query_serial,
             generation,
+            (text, mode),
             document.engine.progress().source_bytes(),
             crate::localization::fill(
                 crate::localization::english().search_could_not_start,
@@ -1216,6 +1244,26 @@ fn navigate_document_query(
     else {
         return true;
     };
+    if direction == QueryDirection::Next
+        && let Some(target) = query.next_in_changed_file(document.engine.progress().source_bytes())
+    {
+        let (needle, mode) = (std::mem::take(&mut query.needle), query.mode);
+        let sent = start_document_query(
+            runtime,
+            document,
+            document_serial,
+            query_serial,
+            &needle,
+            mode,
+            generation,
+        );
+        if let Some(query) = document.query.as_mut()
+            && query.session.is_some()
+        {
+            query.demand_hit = Some(target);
+        }
+        return sent;
+    }
     query.generation = generation;
     query.demand_hit = None;
     query.unreported_bytes = 0;
@@ -1233,6 +1281,25 @@ fn navigate_document_query(
         );
     }
     emit_active(runtime, document, current_document_phase(document), None)
+}
+
+impl ActiveQuery {
+    /// The match that Find next wants when this search cannot give it
+    /// because the file has changed since: the first one of a file written
+    /// anew, or the one after the last match of a file that grew.
+    fn next_in_changed_file(&self, source_bytes: u64) -> Option<u64> {
+        let Some(session) = self.session.as_ref() else {
+            return Some(0);
+        };
+        let target = self
+            .state
+            .active_hit_index
+            .map_or(0, |index| index.saturating_add(1));
+        (session.status() == QueryStepStatus::Complete
+            && target >= session.hit_count()
+            && session.progress().source_bytes() < source_bytes)
+            .then_some(target)
+    }
 }
 
 fn navigate_to_previous_hit(query: &mut ActiveQuery) -> Result<(), QueryError> {
@@ -1440,12 +1507,15 @@ fn fail_query(query: &mut ActiveQuery, message: String) {
 fn failed_query(
     query_serial: u64,
     generation: CancellationGeneration,
+    (needle, mode): (&[u8], LiteralMatchMode),
     source_bytes: u64,
     message: String,
 ) -> ActiveQuery {
     ActiveQuery {
         serial: query_serial,
         generation,
+        needle: needle.to_vec(),
+        mode,
         session: None,
         demand_hit: None,
         unreported_bytes: 0,
@@ -1500,6 +1570,7 @@ fn scan_once(runtime: &WorkerRuntime, document: &mut ActiveDocument) -> bool {
     let step = match document.engine.scan_step(&runtime.cancellation, generation) {
         Ok(step) => step,
         Err(DocumentEngineError::Cancelled) => return true,
+        Err(_) if document.takes_source_loss() => return true,
         Err(error) => {
             document.scan_complete = true;
             invalidate_query(runtime, document);
@@ -1514,29 +1585,41 @@ fn scan_once(runtime: &WorkerRuntime, document: &mut ActiveDocument) -> bool {
     document.unreported_bytes = document
         .unreported_bytes
         .saturating_add(u64::try_from(step.processed_bytes()).unwrap_or(u64::MAX));
-    let shown_changed = match resume::follow_scan(runtime, document, generation) {
-        Ok(changed) => changed,
-        Err(DocumentEngineError::Cancelled) => false,
-        Err(error) => {
-            document.scan_complete = true;
-            invalidate_query(runtime, document);
-            return emit_active(
-                runtime,
-                document,
-                WorkerPhase::Failed,
-                Some(error.to_string()),
-            );
-        }
+    let followed = if step.status() == DocumentScanStatus::Complete {
+        document.finish_following(runtime, generation)
+    } else {
+        Ok(())
     };
+    let shown_changed =
+        match followed.and_then(|()| resume::follow_scan(runtime, document, generation)) {
+            Ok(changed) => changed,
+            Err(DocumentEngineError::Cancelled) => false,
+            Err(_) if document.takes_source_loss() => return true,
+            Err(error) => {
+                document.scan_complete = true;
+                invalidate_query(runtime, document);
+                return emit_active(
+                    runtime,
+                    document,
+                    WorkerPhase::Failed,
+                    Some(error.to_string()),
+                );
+            }
+        };
     let sent = match step.status() {
         DocumentScanStatus::Complete => {
             document.scan_complete = true;
             document.unreported_bytes = 0;
             emit_active(runtime, document, WorkerPhase::Complete, None)
         }
+        // A changed file is shown at the end of its scan, not on the way.
         DocumentScanStatus::Progress
             if shown_changed
-                || progress_is_due(document.unreported_bytes, document.reported_at.elapsed()) =>
+                || !document.rescans()
+                    && progress_is_due(
+                        document.unreported_bytes,
+                        document.reported_at.elapsed(),
+                    ) =>
         {
             document.unreported_bytes = 0;
             document.reported_at = Instant::now();

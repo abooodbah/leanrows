@@ -33,8 +33,9 @@ The 0.10 implementation applies the following controls:
 - source handles are opened without write access;
 - remote and UNC paths, device paths, reparse points, symbolic links, and
   non-regular files are rejected;
-- the retained Windows handle does not share in-place write access, preventing
-  bytes from changing under indexed offsets;
+- the retained Windows handle of a workbook does not share in-place write
+  access; a text file may be written while it is open, and no row or match is
+  shown before the file's identity, size, time and edge bytes were checked;
 - file identity, size, and revision evidence are revalidated while work is in
   progress and stale operations fail closed;
 - checked 64-bit offsets and bounded scanners, indexes, caches, fields, and
@@ -54,10 +55,10 @@ The 0.10 implementation applies the following controls:
   update check described below.
 
 On Windows, the open handle shares deletion so applications that save through
-atomic replacement can continue. LeanRows detects that replacement and
-requires a controlled reload. Applications that append, truncate, or rewrite
-the same file in place may receive a sharing violation until the document is
-closed.
+atomic replacement can continue. LeanRows detects that replacement: it opens a
+text file again and requires a controlled reload of a workbook. Applications
+that write into an open workbook in place may receive a sharing violation until
+it is closed.
 
 ## Network use
 

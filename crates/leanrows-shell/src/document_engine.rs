@@ -52,6 +52,9 @@ const MAX_PATH_STORAGE_BYTES: usize = 64 * 1_024;
 const STRONG_PATH_CHECK_BYTES: u64 = 4 * 1_024 * 1_024;
 /// The bytes on each side of an anchor that its evidence covers.
 const ANCHOR_EVIDENCE_BYTES: usize = 128;
+/// The first and the last bytes of a snapshot that are compared again when
+/// the file has grown, to tell an append from a longer rewrite.
+const GROWTH_EVIDENCE_BYTES: usize = 4 * 1_024;
 
 /// Target representation produced by the engine for display cell payloads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -181,11 +184,10 @@ impl DocumentQuerySource {
             ));
         }
 
-        // The Windows open deliberately excludes FILE_SHARE_WRITE. The
-        // retained handle's bytes therefore cannot be changed in place, and
-        // the worker performs the expensive path/file-ID validation after
-        // every fixed query quantum. Returning the captured evidence here
-        // avoids one metadata syscall for every short logical record.
+        // The worker performs the expensive path/file-ID validation after
+        // every fixed query quantum and publishes no match before it, so a
+        // rewritten file is caught there. Returning the captured evidence
+        // here avoids one metadata syscall for every short logical record.
         #[cfg(windows)]
         return Ok(self.source_snapshot);
 
@@ -197,7 +199,7 @@ impl DocumentQuerySource {
             handle_fingerprint.size(),
         )?;
         #[cfg(not(windows))]
-        Ok(handle_fingerprint)
+        Ok(self.source_snapshot)
     }
 
     fn verify_strong_source(&self) -> io::Result<SourceFingerprint> {
@@ -222,7 +224,7 @@ impl DocumentQuerySource {
                 handle_evidence.map_or(self.source_snapshot.size(), SourceFingerprint::size);
             self.reject_change(change, actual_size)?;
 
-            let path_file = open_source_file(&self.path)?;
+            let path_file = open_source_file(&self.path, DocumentAccess::Shared)?;
             let path_metadata = path_file.metadata()?;
             if !path_metadata.is_file() || metadata_is_reparse(&path_metadata) {
                 self.integrity_failed.set(true);
@@ -249,6 +251,9 @@ impl DocumentQuerySource {
         )?;
 
         let handle_fingerprint = self.source.fingerprint()?;
+        if handle_fingerprint.size() < path_fingerprint.size() {
+            self.reject_change(SourceChange::IdentityChanged, path_fingerprint.size())?;
+        }
         self.reject_change(
             self.source_snapshot.compare(handle_fingerprint),
             handle_fingerprint.size(),
@@ -258,7 +263,9 @@ impl DocumentQuerySource {
     }
 
     fn reject_change(&self, change: SourceChange, actual_size: u64) -> io::Result<()> {
-        if !change.is_changed() {
+        // A search covers the snapshot it began with. Rows appended since are
+        // after its end.
+        if matches!(change, SourceChange::Unchanged | SourceChange::Grew) {
             return Ok(());
         }
         self.integrity_failed.set(true);
@@ -491,7 +498,6 @@ fn read_sample(
 enum DocumentContent {
     Text {
         /// The extension's format; the separator decides how it is read.
-        #[cfg(test)]
         format: DocumentFormat,
         separator: Option<DocumentSeparator>,
         encoding: DocumentEncoding,
@@ -519,6 +525,12 @@ pub struct DocumentEngine {
     projection_limits: FieldProjectionLimits,
     integrity_failed: Cell<bool>,
     bytes_since_strong_path_check: u64,
+    /// The reader's choices, to decide the rest again as the file grows.
+    choices: OpenChoices,
+    /// The hash of the snapshot's first and last bytes, for a text file.
+    growth_evidence: u64,
+    /// The size the file was last seen at with `growth_evidence` unchanged.
+    proven_size: Cell<u64>,
     /// Fields the next viewports leave empty instead of decoding.
     hidden: HiddenColumns,
     /// What recognises the file when it opens again.
@@ -526,6 +538,86 @@ pub struct DocumentEngine {
     /// A row start from the last time this file was open, while the scan has
     /// not reached it. Viewports at and after it start from it.
     anchor: Option<Checkpoint>,
+}
+
+/// What [`DocumentEngine::follow`] found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceUpdate {
+    Unchanged,
+    /// Bytes were added. The scan goes on with them.
+    Grew,
+    /// Bytes were added and the first bytes now say another separator or
+    /// encoding, so the file has to be opened again.
+    Reopen,
+}
+
+/// What other programs may do to a file while it is open here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DocumentAccess {
+    /// Text files: others may write, and the engine follows or notices.
+    Shared,
+    /// Workbooks: a part is read from offsets the package's directory gave,
+    /// so nobody may write on Windows. Saving replaces the file.
+    NoWriters,
+}
+
+impl DocumentAccess {
+    const fn of(kind: DocumentKind) -> Self {
+        match kind {
+            DocumentKind::Text(_) => Self::Shared,
+            DocumentKind::Xlsx => Self::NoWriters,
+        }
+    }
+}
+
+/// The first bytes of a text file, as many as the snapshot has. To the scan
+/// and the viewports a file that only grew is the file they started with.
+struct SnapshotSource<'a> {
+    source: &'a FileSource,
+    snapshot: SourceFingerprint,
+}
+
+impl PositionedRead for SnapshotSource<'_> {
+    fn size(&self) -> io::Result<u64> {
+        self.fingerprint().map(SourceFingerprint::size)
+    }
+
+    fn fingerprint(&self) -> io::Result<SourceFingerprint> {
+        let current = self.source.fingerprint()?;
+        Ok(match self.snapshot.compare(current) {
+            SourceChange::Grew => self.snapshot,
+            _ => current,
+        })
+    }
+
+    fn read_at(&self, offset: u64, destination: &mut [u8]) -> io::Result<usize> {
+        let left = self.snapshot.size().saturating_sub(offset);
+        let count = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(destination.len());
+        self.source.read_at(offset, &mut destination[..count])
+    }
+}
+
+/// The hash of the first and the last bytes of the first `size` bytes.
+fn growth_evidence(source: &FileSource, size: u64) -> io::Result<u64> {
+    let reach = u64::try_from(GROWTH_EVIDENCE_BYTES).map_err(io::Error::other)?;
+    let mut hash = Hash::default();
+    let mut buffer = [0_u8; GROWTH_EVIDENCE_BYTES];
+    for start in [0, size.saturating_sub(reach)] {
+        let length = usize::try_from((size - start).min(reach)).map_err(io::Error::other)?;
+        let mut filled = 0;
+        while filled < length {
+            let offset = start + u64::try_from(filled).map_err(io::Error::other)?;
+            let count = source.read_at(offset, &mut buffer[filled..length])?;
+            if count == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            filled += count;
+        }
+        hash = hash.with(&buffer[..length]);
+    }
+    Ok(hash.value())
 }
 
 /// The scan's index and, before the scan reaches it, the anchor.
@@ -614,7 +706,8 @@ impl DocumentEngine {
     ) -> Result<Self, DocumentEngineError> {
         let kind = infer_format(path)?;
         let path = validate_local_regular_path_with(path, platform.as_ref())?;
-        let file = open_source_file(&path).map_err(|source| DocumentEngineError::Io {
+        let access = DocumentAccess::of(kind);
+        let file = open_source_file(&path, access).map_err(|source| DocumentEngineError::Io {
             operation: "open file read-only",
             source,
         })?;
@@ -643,6 +736,14 @@ impl DocumentEngine {
                 operation: "capture opened file fingerprint",
                 source,
             })?;
+        let evidence = match access {
+            DocumentAccess::Shared => growth_evidence(&source, source_snapshot.size()),
+            DocumentAccess::NoWriters => Ok(0),
+        }
+        .map_err(|source| DocumentEngineError::Io {
+            operation: "read the ends of the opened file",
+            source,
+        })?;
         let path_hash = Hash::of(path.as_os_str().as_encoded_bytes()).value();
         let (content, key) = match kind {
             DocumentKind::Text(format) => {
@@ -676,10 +777,90 @@ impl DocumentEngine {
             projection_limits,
             integrity_failed: Cell::new(false),
             bytes_since_strong_path_check: 0,
+            choices,
+            growth_evidence: evidence,
+            proven_size: Cell::new(source_snapshot.size()),
             hidden: HiddenColumns::NONE,
             key,
             anchor: None,
         })
+    }
+
+    /// Whether the document shows rows that are written while it is open.
+    #[must_use]
+    pub const fn can_follow(&self) -> bool {
+        matches!(self.content, DocumentContent::Text { .. })
+    }
+
+    /// Whether the file is no longer the one that was opened. Only opening
+    /// it again helps.
+    #[must_use]
+    pub const fn source_failed(&self) -> bool {
+        self.integrity_failed.get()
+    }
+
+    /// Looks whether a completely scanned text file has grown, and if so lets
+    /// the scan go on with the new bytes.
+    ///
+    /// # Errors
+    /// Returns [`DocumentEngineError`] when the file was rewritten, replaced,
+    /// cut short or cannot be read.
+    pub fn follow(&mut self) -> Result<SourceUpdate, DocumentEngineError> {
+        if !self.can_follow() || !self.progress().is_complete() {
+            return Ok(SourceUpdate::Unchanged);
+        }
+        self.verify_source(true)?;
+        let read_error = |source| DocumentEngineError::Io {
+            operation: "read the bytes added to the file",
+            source,
+        };
+        let longer = SourceFingerprint::capture(&self.source).map_err(read_error)?;
+        if self.source_snapshot.compare(longer) != SourceChange::Grew {
+            return Ok(SourceUpdate::Unchanged);
+        }
+        let handle_snapshot = self
+            .platform
+            .capture_handle_fingerprint(self.source.as_file())
+            .map_err(read_error)?;
+        let evidence = growth_evidence(&self.source, longer.size()).map_err(read_error)?;
+        let decided_early = usize::try_from(self.source_snapshot.size())
+            .is_ok_and(|size| size < SEPARATOR_SAMPLE_BYTES);
+        let DocumentContent::Text {
+            format,
+            separator,
+            encoding,
+            scan,
+        } = &mut self.content
+        else {
+            return Ok(SourceUpdate::Unchanged);
+        };
+        if decided_early {
+            let sample = read_sample(&self.source, longer.size(), SEPARATOR_SAMPLE_BYTES)?;
+            let now = DocumentSeparator::decide(*format, self.choices.separator, Some(&sample));
+            let encoding_now = DocumentEncoding::decide(self.choices.encoding, Some(&sample));
+            if now.map(|now| now.separator) != separator.map(|then| then.separator)
+                || encoding_now.encoding != encoding.encoding
+            {
+                return Ok(SourceUpdate::Reopen);
+            }
+            // The same answer may have better reasons now.
+            *separator = now;
+            *encoding = encoding_now;
+        }
+        scan.extend(longer)?;
+        self.source_snapshot = longer;
+        self.handle_snapshot = handle_snapshot;
+        self.growth_evidence = evidence;
+        self.proven_size.set(longer.size());
+        Ok(SourceUpdate::Grew)
+    }
+
+    /// The text file as the scan and the viewports see it.
+    const fn snapshot_source(&self) -> SnapshotSource<'_> {
+        SnapshotSource {
+            source: &self.source,
+            snapshot: self.source_snapshot,
+        }
     }
 
     /// What recognises this file when it opens again.
@@ -779,7 +960,7 @@ impl DocumentEngine {
             return Ok(true);
         }
         let viewport = read_viewport(
-            &self.source,
+            &self.snapshot_source(),
             DocumentSeparator::rules(*separator),
             scan.index(),
             anchor.row(),
@@ -883,7 +1064,11 @@ impl DocumentEngine {
         self.verify_source(false)?;
         let (processed_bytes, discovered_rows, status) = match &mut self.content {
             DocumentContent::Text { scan, .. } => {
-                let step = match scan.step(&self.source, MAX_SCAN_STEP_BYTES, token, generation) {
+                let source = SnapshotSource {
+                    source: &self.source,
+                    snapshot: self.source_snapshot,
+                };
+                let step = match scan.step(&source, MAX_SCAN_STEP_BYTES, token, generation) {
                     Ok(step) => step,
                     Err(error) => {
                         if error.is_source_integrity_failure() {
@@ -1007,7 +1192,7 @@ impl DocumentEngine {
             }
         };
         let viewport = match read_viewport(
-            &self.source,
+            &self.snapshot_source(),
             rules,
             &IndexAndAnchor {
                 index: scan.index(),
@@ -1208,7 +1393,7 @@ impl DocumentEngine {
                 source: io::Error::other(e),
             })?;
             let record = leanrows_core::RecordPreview::read_at(
-                &self.source,
+                &self.snapshot_source(),
                 descriptor.source_row,
                 descriptor.span,
                 MAX_RECORD_PREVIEW_BYTES,
@@ -1331,6 +1516,8 @@ impl DocumentEngine {
             path_fingerprint.size(),
         )?;
 
+        // The open file is looked at after the path, so it is at least as long
+        // when both are one file. A shorter one is not the file at the path.
         let handle_fingerprint = match SourceFingerprint::capture(&self.source) {
             Ok(fingerprint) => fingerprint,
             Err(source) => {
@@ -1341,6 +1528,9 @@ impl DocumentEngine {
                 });
             }
         };
+        if handle_fingerprint.size() < path_fingerprint.size() && self.can_follow() {
+            return self.reject_change(SourceChange::IdentityChanged, path_fingerprint.size());
+        }
         self.reject_change(
             self.source_snapshot.compare(handle_fingerprint),
             handle_fingerprint.size(),
@@ -1379,7 +1569,11 @@ impl DocumentEngine {
             return Ok(());
         }
 
-        let path_file = match open_source_file(&self.path) {
+        let access = match self.content {
+            DocumentContent::Text { .. } => DocumentAccess::Shared,
+            DocumentContent::Xlsx(_) => DocumentAccess::NoWriters,
+        };
+        let path_file = match open_source_file(&self.path, access) {
             Ok(file) => file,
             Err(source) => {
                 self.integrity_failed.set(true);
@@ -1427,16 +1621,28 @@ impl DocumentEngine {
         change: SourceChange,
         actual_size: u64,
     ) -> Result<(), DocumentEngineError> {
-        if change.is_changed() {
-            self.integrity_failed.set(true);
-            Err(DocumentEngineError::SourceChanged {
-                change,
-                expected_size: self.source_snapshot.size(),
-                actual_size,
-            })
-        } else {
-            Ok(())
+        if !change.is_changed() {
+            return Ok(());
         }
+        let change = match change {
+            SourceChange::Grew if self.can_follow() => {
+                if actual_size == self.proven_size.get()
+                    || growth_evidence(&self.source, self.source_snapshot.size())
+                        .is_ok_and(|now| now == self.growth_evidence)
+                {
+                    self.proven_size.set(actual_size);
+                    return Ok(());
+                }
+                SourceChange::RevisionChanged
+            }
+            change => change,
+        };
+        self.integrity_failed.set(true);
+        Err(DocumentEngineError::SourceChanged {
+            change,
+            expected_size: self.source_snapshot.size(),
+            actual_size,
+        })
     }
 }
 
@@ -2155,7 +2361,6 @@ fn open_text(
         ),
     )?;
     let content = DocumentContent::Text {
-        #[cfg(test)]
         format,
         separator,
         encoding,
@@ -2258,24 +2463,30 @@ pub(crate) fn infer_format(path: &Path) -> Result<DocumentKind, DocumentEngineEr
 }
 
 #[cfg(windows)]
-fn open_source_file(path: &Path) -> io::Result<File> {
+fn open_source_file(path: &Path, access: DocumentAccess) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
 
     const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
     const FILE_SHARE_DELETE: u32 = 0x0000_0004;
 
-    // Excluding FILE_SHARE_WRITE prevents in-place writers from changing bytes
-    // under the retained snapshot. FILE_SHARE_DELETE remains enabled so
-    // editors can perform atomic replace saves; path identity checks then
-    // reject the rotated object and request a clean reload.
+    // FILE_SHARE_WRITE lets a program go on writing to a text file that is
+    // open here, and lets one open here that is being written. Without it no
+    // in-place writer can change a workbook under the retained snapshot.
+    // FILE_SHARE_DELETE is always there, so that editors can replace the file
+    // when they save; the path identity checks then notice the new one.
+    let writers = match access {
+        DocumentAccess::Shared => FILE_SHARE_WRITE,
+        DocumentAccess::NoWriters => 0,
+    };
     OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE | writers)
         .open(path)
 }
 
 #[cfg(not(windows))]
-fn open_source_file(path: &Path) -> io::Result<File> {
+fn open_source_file(path: &Path, _access: DocumentAccess) -> io::Result<File> {
     File::open(path)
 }
 
@@ -3411,31 +3622,36 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn retained_snapshot_denies_in_place_append_truncate_and_rewrite()
+    fn an_open_text_file_can_be_written_and_an_open_workbook_cannot()
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = TempFixture::file("log", b"original\nsecond\n")?;
         let (engine, first) = open(&fixture)?;
         assert_eq!(cell_text(&first, 0, 1)?, "original");
+        OpenOptions::new()
+            .append(true)
+            .open(fixture.path())?
+            .write_all(b"third\n")?;
+        let token = CancellationToken::new();
+        let unchanged = engine.snapshot(0, &token, token.snapshot())?;
+        assert_eq!(unchanged.len(), 2);
+        assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
 
-        require_write_sharing_violation(OpenOptions::new().append(true).open(fixture.path()))?;
+        let book = TempFixture::file("xlsx", b"PK")?;
+        let held = super::open_source_file(book.path(), super::DocumentAccess::NoWriters)?;
+        require_write_sharing_violation(OpenOptions::new().append(true).open(book.path()))?;
         require_write_sharing_violation(
             OpenOptions::new()
                 .write(true)
                 .truncate(true)
-                .open(fixture.path()),
+                .open(book.path()),
         )?;
-        require_write_sharing_violation(OpenOptions::new().write(true).open(fixture.path()))?;
-
-        let token = CancellationToken::new();
-        let unchanged = engine.snapshot(0, &token, token.snapshot())?;
-        assert_eq!(cell_text(&unchanged, 0, 1)?, "original");
-        assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
+        drop(held);
         Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn unix_retained_snapshot_detects_in_place_append_truncate_and_rewrite()
+    fn unix_retained_snapshot_keeps_an_append_out_and_detects_truncate_and_rewrite()
     -> Result<(), Box<dyn std::error::Error>> {
         let token = CancellationToken::new();
 
@@ -3448,18 +3664,9 @@ mod tests {
         append_writer.write_all(b"third\n")?;
         append_writer.flush()?;
         drop(append_writer);
-        assert!(matches!(
-            append_engine.snapshot(0, &token, token.snapshot()),
-            Err(DocumentEngineError::SourceChanged {
-                change: leanrows_core::SourceChange::Grew,
-                expected_size: 16,
-                actual_size: 22,
-            })
-        ));
-        assert!(matches!(
-            append_engine.snapshot(0, &token, token.snapshot()),
-            Err(DocumentEngineError::SourceIntegrityLost)
-        ));
+        let unchanged = append_engine.snapshot(0, &token, token.snapshot())?;
+        assert_eq!(unchanged.len(), 2);
+        assert_eq!(cell_text(&unchanged, 1, 1)?, "second");
 
         let truncate_fixture = TempFixture::file("log", b"original\nsecond\n")?;
         let (truncate_engine, _) = open(&truncate_fixture)?;
@@ -3511,17 +3718,15 @@ mod tests {
         scan_append.write_all(b"extra\n")?;
         scan_append.flush()?;
         drop(scan_append);
-        assert!(matches!(
-            scan_engine.scan_step(&token, token.snapshot()),
-            Err(DocumentEngineError::SourceChanged {
-                change: leanrows_core::SourceChange::Grew,
-                ..
-            })
-        ));
-        assert!(matches!(
-            scan_engine.snapshot(0, &token, token.snapshot()),
-            Err(DocumentEngineError::SourceIntegrityLost)
-        ));
+        while scan_engine.scan_step(&token, token.snapshot())?.status()
+            != super::DocumentScanStatus::Complete
+        {}
+        assert_eq!(scan_engine.progress().row_count(), 20_000);
+        assert_eq!(scan_engine.follow()?, super::SourceUpdate::Grew);
+        while scan_engine.scan_step(&token, token.snapshot())?.status()
+            != super::DocumentScanStatus::Complete
+        {}
+        assert_eq!(scan_engine.progress().row_count(), 20_001);
         Ok(())
     }
 

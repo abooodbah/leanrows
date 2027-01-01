@@ -210,3 +210,53 @@ fn a_killed_app_keeps_the_place_and_the_settings_panel_forgets_it() -> Result<()
     assert_eq!(place(&app.open(&long)?), (0, 0));
     app.finish()
 }
+
+/// Asks for the place until `done`, as the file is looked at now and then.
+fn place_when(app: &mut App, done: impl Fn((u64, u64)) -> bool) -> Result<u64, String> {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = place(&app.run("place")?);
+        if done(now) {
+            return Ok(now.0);
+        }
+        if std::time::Instant::now() > until {
+            return Err(format!("the rows stayed at {now:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "needs an X display and a session bus"]
+fn a_reader_at_the_end_follows_added_rows_and_another_one_stays() -> Result<(), String> {
+    let scratch = Scratch::new("follow")?;
+    let path = scratch.csv("live.csv", 5_000)?;
+    let add = |rows: u32| {
+        let text = (0..rows).fold(String::new(), |text, row| text + &format!("new {row}\n"));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|error| error.to_string())
+    };
+    let mut app = App::start(&scratch)?;
+    app.open(&path)?;
+    app.run("scroll-to 4999 0")?;
+    let end = place_when(&mut app, |(row, _)| row > 4_900)?;
+    add(300)?;
+    assert_eq!(
+        place_when(&mut app, |(row, _)| row >= end + 300)?,
+        end + 300
+    );
+
+    app.run("scroll-to 1000 0")?;
+    add(300)?;
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(place(&app.run("place")?).0, 1_000);
+    app.run("scroll-to 9999 0")?;
+    assert_eq!(
+        place_when(&mut app, |(row, _)| row >= end + 600)?,
+        end + 600
+    );
+    app.finish()
+}

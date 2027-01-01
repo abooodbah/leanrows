@@ -24,6 +24,7 @@ use leanrows_shell::document_engine::CellEncoding;
 use leanrows_shell::localization::{english, fill, strings, translate_message};
 use leanrows_shell::places::ResumeGate;
 use leanrows_shell::platform::portable_platform;
+use leanrows_shell::scroll::ShownRows;
 use leanrows_shell::sort_coordinator::SortPermit;
 use leanrows_shell::status::worker_status;
 use leanrows_shell::tabs::{
@@ -275,6 +276,9 @@ struct TabDoc {
     pending: Option<u64>,
     /// The latest event, kept to show the tab again and for the smoke.
     latest: Option<WorkerEvent>,
+    /// The serial of the file that was read to its end once. More rows in
+    /// it are new ones.
+    read_to_end: Option<u64>,
     view: TabView,
     /// Whether the tab may still move to the remembered place.
     resume: ResumeGate,
@@ -302,6 +306,7 @@ impl Default for TabDoc {
             cached: CachedRange::default(),
             pending: None,
             latest: None,
+            read_to_end: None,
             view: TabView::default(),
             resume: ResumeGate::default(),
             chrome: TabChrome::welcome(),
@@ -315,6 +320,14 @@ impl Default for TabDoc {
 }
 
 impl TabDoc {
+    /// Keeps the latest event.
+    fn keep(&mut self, event: WorkerEvent) {
+        if event.progress.complete {
+            self.read_to_end = Some(event.serial);
+        }
+        self.latest = Some(event);
+    }
+
     fn is_blank(&self) -> bool {
         self.path.is_none()
     }
@@ -1105,7 +1118,7 @@ impl Shell {
         }
         if !active {
             if let Some(tab) = self.tabs.borrow_mut().get_mut(id) {
-                tab.latest = Some(event);
+                tab.keep(event);
             }
             return;
         }
@@ -1126,7 +1139,7 @@ impl Shell {
         }
         let complete = event.progress.complete;
         let unusable_and_done = complete && !event_is_usable(&event);
-        self.tabs.borrow_mut().active_mut().latest = Some(event);
+        self.tabs.borrow_mut().active_mut().keep(event);
         if complete {
             let mut probe = self.probe.borrow_mut();
             if probe.scan_complete.is_none() {
@@ -1155,6 +1168,16 @@ impl Shell {
         let Some(grid) = self.grid() else {
             return;
         };
+        let follows_end = !changed_order
+            && grid.visible_rows().is_some_and(|(first, last)| {
+                let shown = ShownRows {
+                    read_to_end: self.tabs.borrow().active().read_to_end == Some(event.serial),
+                    first,
+                    last,
+                    rows: grid.shape().0,
+                };
+                shown.follows_to(event.progress.available_rows)
+            });
         self.placing.set(true);
         grid.set_shape(event.progress.available_rows, view);
         grid.set_cache(Arc::clone(&event.cache));
@@ -1164,6 +1187,9 @@ impl Shell {
             if let Some(chrome) = self.chrome() {
                 chrome.scrolled.vadjustment().set_value(0.0);
             }
+        }
+        if follows_end {
+            grid.scroll_to_last_row();
         }
         self.placing.set(false);
         self.show_resumed(&grid, event.resumed);
