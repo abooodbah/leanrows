@@ -397,7 +397,7 @@ display strings use bounded previews and are marked when truncated.
 
 LeanRows 0.10 deliberately excludes editing, saving, export, filtering,
 regular expressions, SQL, charts, archives, remote or UNC paths, reparse points,
-tail/follow mode, plug-ins, scripts, and arbitrary JSON documents.
+plug-ins, scripts, and arbitrary JSON documents.
 
 ## Column sorting
 
@@ -454,17 +454,32 @@ status bar marks the sorted column as hidden. Find still searches whole rows,
 hidden columns included, and the status bar says so while a search result is
 shown.
 
-## Snapshot behavior
+## Watching a file that is still being written
 
-An open document is a read-only snapshot. On Windows, the retained file handle
-allows reads and atomic replacement but does not share in-place writes. An
-editor that appends to, truncates, or rewrites the same file may receive a
-sharing violation while it remains open in LeanRows. Editors that save by
-atomic replacement can proceed; LeanRows detects the changed path identity and
-requires a reload before continuing.
+LeanRows shows what other programs do to an open CSV, TSV, JSON Lines, log or
+text file, and does not stop them from writing to it. There is nothing to turn
+on.
 
-This behavior prevents indexed offsets from being combined with different file
-bytes. Closing the document releases the retained handle.
+- New rows appear within about half a second while the file is changing, and
+  within about two seconds after it was quiet. Only the new bytes are read.
+- Scroll to the last row to stay with the newest one. Anywhere else, the view
+  does not move.
+- A last row that was only half written is completed when the rest arrives.
+- A file that is cut short, rewritten or replaced is read again and shown at
+  the same row, or at its last row when it is shorter now. A file that was
+  deleted is shown again when it comes back.
+- A sorted view keeps its rows. Clear the sort to see the new ones.
+- **Find next** goes on into rows that were added after the last match.
+
+An `.xlsx` workbook stays a fixed snapshot, because its parts are read at
+offsets its directory gave. On Windows, other programs cannot write into it
+while it is open, but can replace it, as most programs do when they save;
+LeanRows then asks for a reload.
+
+Rows are never shown from a mix of old and new bytes: LeanRows compares the
+file's identity, size and time, and the first and last bytes it has read,
+before it uses an index again. [ADR 0009](docs/adr/0009-following-a-growing-file.md)
+gives the rules.
 
 ## Memory model
 

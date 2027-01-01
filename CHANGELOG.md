@@ -6,6 +6,19 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Rows that another program adds to an open CSV, TSV, JSON Lines, log or text
+  file appear on their own. At the last row, the view stays with the newest
+  one; anywhere else it does not move. A file that is rewritten, cut short or
+  replaced is read again and shown at the same row.
+- Find next goes on into rows that were added after the last match.
+
+### Changed
+
+- On Windows, an open text file no longer keeps other programs from writing to
+  it.
+
 ## [0.12.0] - 2026-12-30
 
 LeanRows opens a file where you stopped, and reads large CSV files to the end

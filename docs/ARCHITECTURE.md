@@ -54,17 +54,22 @@ The document engine accepts regular files on local Windows volumes. UNC and
 remote paths, device-path syntax, reparse points, symbolic links, directories,
 and other non-regular inputs are rejected before document work begins.
 
-The application opens one retained handle with read access. On Windows, its
-sharing mode permits reads and deletion but excludes writes. This prevents an
-in-place append, truncate, or rewrite from changing bytes below an existing
-row index. The delete share allows the common atomic-save pattern in which an
-editor replaces the path with a new file.
+The application opens one retained handle with read access. On Windows, the
+handle of a text file shares reads, writes and deletion, so another program can
+go on writing to it. The handle of a workbook does not share writes. The delete
+share allows the common atomic-save pattern in which an editor replaces the
+path with a new file.
 
 LeanRows records evidence for both the retained handle and the selected path.
 It rechecks size and revision information during bounded read steps and also
 uses Windows volume, file-index, and change-time evidence. If the handle or path
-no longer represents the opened snapshot, the operation stops and the document
-must be reloaded. Old offsets are not used against replacement bytes.
+no longer represents the opened snapshot, the operation stops. Old offsets are
+not used against replacement bytes.
+
+A completely read text file is looked at again every 0.5 to 2 seconds. When it
+only grew, the scan goes on from where it ended, with its index. Otherwise the
+worker opens it again under the same document. A workbook must be reloaded by
+the reader. [ADR 0009](adr/0009-following-a-growing-file.md) gives the rules.
 
 ## Record boundaries
 
@@ -347,7 +352,7 @@ and registry registrations.
 
 Editing and saving, export, automatic type coercion, global in-memory sort, filtering, regular
 expressions, SQL, joins, charts, statistics, arbitrary JSON documents, remote
-sources, tail/follow, archives, compression, multiple-file merge, plug-ins,
+sources, archives, compression, multiple-file merge, plug-ins,
 scripts, and AI features are outside the 0.12 boundary. The Linux and macOS
 previews in 0.10 are separate window programs (`leanrows-gtk` and
 `leanrows-macos`) on the same portable crates; this document covers the
