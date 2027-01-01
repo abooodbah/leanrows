@@ -1,0 +1,9 @@
+{
+  "version": "0.13.0",
+  "notes": {
+    "en-us": "Watch a CSV or log file while it is still being written.\n\n- New rows appear on their own, and the program that writes them is not blocked.\n- Scroll to the last row to stay with the newest one. Anywhere else, the view stays where you are.\n- A file that is rewritten or replaced is read again and shown at the same row.\n- Find next goes on into rows that were just added.",
+    "zh-hans": "可以边写入边查看 CSV 和日志文件。\n\n- 新行会自动出现，也不会阻止正在写入的程序。\n- 滚动到最后一行，就会一直显示最新的行；停在其他位置时，视图不会移动。\n- 文件被重写或替换后，会重新读取并显示在同一行。\n- “查找下一个”会继续搜索刚添加的行。",
+    "zh-hant": "可以邊寫入邊檢視 CSV 和記錄檔。\n\n- 新的資料列會自動出現，也不會阻擋正在寫入的程式。\n- 捲動到最後一列，就會一直顯示最新的資料列；停在其他位置時，畫面不會移動。\n- 檔案被重寫或取代後，會重新讀取並顯示在同一列。\n- 「尋找下一個」會繼續搜尋剛新增的資料列。",
+    "ja-jp": "書き込み中の CSV やログファイルを、そのまま見られるようになりました。\n\n- 新しい行が自動で表示されます。書き込み中のプログラムを止めることもありません。\n- 最後の行までスクロールすると、常に最新の行が表示されます。ほかの位置では表示は動きません。\n- 書き直されたり置き換えられたりしたファイルは読み直され、同じ行が表示されます。\n- 「次を検索」は、追加されたばかりの行も検索します。"
+  }
+}

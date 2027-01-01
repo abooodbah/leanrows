@@ -6,6 +6,10 @@ All notable changes to LeanRows are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
+LeanRows shows the rows other programs add to a file while it is open.
+
 ### Added
 
 - Rows that another program adds to an open CSV, TSV, JSON Lines, log or text
@@ -551,6 +555,7 @@ Column sorting, contributed by @w3bgr3p in #9.
 - File content is displayed as inert native text and no network or telemetry
   path is included.
 
+[0.13.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.13.0
 [0.12.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.12.0
 [0.11.0]: https://github.com/abooodbah/leanrows/releases/tag/v0.11.0
 [0.10.1]: https://github.com/abooodbah/leanrows/releases/tag/v0.10.1
